@@ -54,7 +54,7 @@ day new                      # interactive: scaffold an app, a piece, or a part
 day new app my-app           # scaffold a new app non-interactively (--no-website: no site config; --no-github: no git repository, .gitignore or workflow)
 day project add-target android-material   # add a target to an existing app
 day project add-extension widget           # add an iOS/macOS app extension
-day localize list|add|remove # survey the project's locales, or add/remove one on every surface at once
+day localize list|check|add|remove # add --workspace to include member crates’ Fluent catalogs
 day prepare                  # render the derived host files (icon catalogs, mipmaps) under build/day/host (--check: CI gate)
 day open -t <target>         # prepare, then open the host project in Xcode / Android Studio / DevEco
 day icon build              # render platform icons from the source icon

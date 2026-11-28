@@ -3937,8 +3937,13 @@ private workspace catalogs separately from app-global references. The
 translation review. The CLI's starter translation table covers navigation labels and the
 Items empty-state and untitled-item text in all twenty supported starter locales. Only keys
 present in the source locale are translated; app-specific text remains available for review.
-`day localize add/remove` updates the app root's locale surfaces;
-dependency catalogs and CI locale lists require separate edits. Structural lint does not
+`day localize add/remove` updates the app root's locale surfaces. Its optional `--workspace`
+flag also maintains existing Fluent catalog trees of Cargo workspace members, including siblings of the app package.
+Each catalog retains its own default language and namespace. Add fills missing files from that
+default without overwriting translations. Remove protects every affected default.
+`day localize list --workspace` reports drift and `day localize check --workspace` enforces
+locale, file and message coverage. External dependencies and explicit CI locale lists are
+maintained independently. Structural lint does not
 track source-text revisions or determine whether a translation's wording is current. See
 [Private catalogs](docs/localization.md#private-catalogs-for-reusable-crates-and-source-modules),
 `day-build/src/scoped_locales.rs` and `day-localization`'s `scoped_tests` for contracts and regressions.

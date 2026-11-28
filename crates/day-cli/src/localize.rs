@@ -14,7 +14,10 @@
 //! (`values-iw`, `values-in`) where android resources are emitted, never earlier, so no
 //! checked-in tree carries a second spelling of the same locale.
 
+mod workspace;
+
 use std::collections::BTreeSet;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::meta::Project;
@@ -331,6 +334,9 @@ fn copy_locale_files(
     let mut copied = 0usize;
     for p in files {
         let Some(name) = p.file_name() else { continue };
+        if dst.join(name).is_file() {
+            continue;
+        }
         let body = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         let (body, translated) = match starter {
             Some(t) => apply_starter(&body, t),
@@ -350,7 +356,16 @@ fn copy_locale_files(
             None => body,
         };
         let to = dst.join(name);
-        std::fs::write(&to, body).map_err(|e| format!("{}: {e}", to.display()))?;
+        let mut file = match std::fs::File::create_new(&to) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && to.is_file() => continue,
+            Err(e) => return Err(format!("{}: {e}", to.display())),
+        };
+        if let Err(e) = file.write_all(body.as_bytes()) {
+            drop(file);
+            std::fs::remove_file(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+            return Err(format!("{}: {e}", to.display()));
+        }
         copied += 1;
     }
     Ok(copied)
@@ -370,7 +385,7 @@ pub fn add(project_root: &Path, tag: &str) -> Result<Vec<String>, String> {
     // rather than an empty directory nothing checks.
     let fluent_dir = project_root.join("resource/locales");
     let dst = fluent_dir.join(tag);
-    if !dst.is_dir() {
+    if tag != default || !dst.is_dir() {
         let header =
             format!("# TODO: translate — copied from {default}/ by `day localize add {tag}`.\n");
         let starter = crate::starter_l10n::starter_for(tag);
@@ -381,9 +396,11 @@ pub fn add(project_root: &Path, tag: &str) -> Result<Vec<String>, String> {
             Some(&header),
             starter,
         )?;
-        done.push(format!(
-            "created resource/locales/{tag}/ ({n} file(s) copied from {default}/)"
-        ));
+        if n > 0 {
+            done.push(format!(
+                "copied {n} file(s) from {default}/ to resource/locales/{tag}/"
+            ));
+        }
     }
 
     // Store listing text, only when the project keeps one at all (store.rs's rule: an app
@@ -415,6 +432,7 @@ pub fn add(project_root: &Path, tag: &str) -> Result<Vec<String>, String> {
 /// it is the root of the fallback chain (`res::locales::DEFAULT`) and the source `add` copies
 /// from, so removing it strands every other locale, and the only locale is by definition it.
 pub fn remove(project_root: &Path, tag: &str) -> Result<Vec<String>, String> {
+    validate_tag(tag)?;
     let s = survey(project_root);
     if crate::store::default_locale(&s.fluent).as_deref() == Some(tag) {
         return Err(format!(
@@ -520,7 +538,7 @@ pub fn sync_findings(survey: &LocaleSurvey) -> Vec<(String, String)> {
 
 /// `day localize list`: each surface's locales, then the drift warnings. Informational: the
 /// exit code is 0 even with findings (`day lint --strict` is the enforcing form).
-fn list(project: &Project) {
+fn list(project: &Project) -> usize {
     let s = survey(&project.root);
     let show = |v: &[String]| -> String {
         if v.is_empty() {
@@ -556,6 +574,7 @@ fn list(project: &Project) {
             findings.len()
         );
     }
+    findings.len()
 }
 
 /// Apply [`add`] or [`remove`] to each requested tag, narrating what changed. The first
@@ -564,7 +583,8 @@ fn list(project: &Project) {
 fn edit(
     project: &Project,
     raw: &[String],
-    op: fn(&Path, &str) -> Result<Vec<String>, String>,
+    members: &[PathBuf],
+    removing: bool,
 ) -> Result<(), crate::cli::CliError> {
     let tags = crate::cli::split_list(raw);
     if tags.is_empty() {
@@ -573,7 +593,7 @@ fn edit(
         ));
     }
     for tag in &tags {
-        match op(&project.root, tag) {
+        match workspace::edit(&project.root, members, tag, removing) {
             Ok(lines) if lines.is_empty() => {
                 crate::ops::status("Localize", &format!("{tag}: every surface already agrees"));
             }
@@ -590,15 +610,50 @@ fn edit(
     Ok(())
 }
 
-/// `day localize <list|add|remove>`.
-pub fn run(project: &Project, cmd: &crate::cli::LocalizeCmd) -> Result<(), crate::cli::CliError> {
+/// Dispatch locale maintenance for the app and its selected workspace catalogs.
+pub fn run(
+    project: &Project,
+    cmd: &crate::cli::LocalizeCmd,
+    workspace: bool,
+) -> Result<(), crate::cli::CliError> {
+    use crate::cli::{CliError, LocalizeCmd};
+    let members = if workspace {
+        workspace::members(&project.root).map_err(CliError::failure)?
+    } else {
+        Vec::new()
+    };
     match cmd {
-        crate::cli::LocalizeCmd::List => {
-            list(project);
+        LocalizeCmd::List | LocalizeCmd::Check => {
+            let check = matches!(cmd, LocalizeCmd::Check);
+            let mut issues = list(project);
+            for member in &members {
+                let (tags, findings) =
+                    workspace::inspect(&project.root, member).map_err(CliError::failure)?;
+                crate::ops::status(
+                    "Localize",
+                    &format!(
+                        "{}: {}",
+                        member
+                            .strip_prefix(&project.root)
+                            .unwrap_or(member)
+                            .display(),
+                        tags.join(", ")
+                    ),
+                );
+                for issue in &findings {
+                    crate::ops::status("Warning", issue);
+                }
+                issues += findings.len();
+            }
+            if check && issues > 0 {
+                return Err(CliError::failure(format!(
+                    "{issues} localization finding(s)"
+                )));
+            }
             Ok(())
         }
-        crate::cli::LocalizeCmd::Add { locales } => edit(project, locales, add),
-        crate::cli::LocalizeCmd::Remove { locales } => edit(project, locales, remove),
+        LocalizeCmd::Add { locales } => edit(project, locales, &members, false),
+        LocalizeCmd::Remove { locales } => edit(project, locales, &members, true),
     }
 }
 
@@ -641,6 +696,73 @@ mod tests {
         )
         .expect("site.toml");
         root
+    }
+
+    #[test]
+    fn workspace_catalogs_follow_membership_and_preserve_translations() {
+        let root = fixture("workspace-members");
+        let manifest =
+            "[workspace]\nmembers = ['pieces/*']\nexclude = ['pieces/excluded']\nresolver = '2'\n";
+        std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
+        for name in ["board", "reader", "excluded"] {
+            let member = root.join("pieces").join(name);
+            std::fs::create_dir_all(member.join("src")).unwrap();
+            std::fs::write(member.join("src/lib.rs"), "").unwrap();
+            std::fs::write(
+                member.join("Cargo.toml"),
+                format!("[package]\nname = '{name}'\nversion = '0.1.0'\nedition = '2024'\n"),
+            )
+            .unwrap();
+            let dir = member.join("resource/locales/en");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("app.ftl"), "title = Board\n").unwrap();
+            std::fs::write(dir.join("moves.ftl"), "count = { $count } moves\n").unwrap();
+        }
+        let member = root.join("pieces/board");
+        // The app may itself be a workspace member, with sibling catalogs outside its directory.
+        let app = root.join("pieces/reader");
+        let siblings = workspace::members(&app).unwrap();
+        assert_eq!(siblings, [member.canonicalize().unwrap()]);
+        let members = workspace::members(&root).unwrap();
+        assert_eq!(members, [member.clone(), app]);
+        let fr = member.join("resource/locales/fr");
+        std::fs::create_dir_all(&fr).unwrap();
+        std::fs::write(fr.join("app.ftl"), "title = Plateau\n").unwrap();
+        assert!(
+            workspace::inspect(&root, &member)
+                .unwrap()
+                .1
+                .iter()
+                .any(|s| s.contains("moves.ftl"))
+        );
+        workspace::edit(&root, &members, "fr", false).unwrap();
+        assert_eq!(
+            workspace::edit(&root, &members, "fr", false).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            std::fs::read_to_string(fr.join("app.ftl")).unwrap(),
+            "title = Plateau\n"
+        );
+        assert!(fr.join("moves.ftl").exists());
+        assert!(!root.join("pieces/excluded/resource/locales/fr").exists());
+        assert_eq!(
+            workspace::inspect(&root, &member).unwrap().1,
+            Vec::<String>::new()
+        );
+        std::fs::write(fr.join("moves.ftl"), "other = Extra\n").unwrap();
+        assert!(
+            workspace::inspect(&root, &member)
+                .unwrap()
+                .1
+                .iter()
+                .any(|s| s.contains("moves.ftl"))
+        );
+        assert!(workspace::edit(&root, &members, "../en", true).is_err());
+        assert!(workspace::edit(&root, &members, "en", true).is_err());
+        workspace::edit(&root, &members, "fr", true).unwrap();
+        assert!(!fr.exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

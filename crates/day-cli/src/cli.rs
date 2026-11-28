@@ -535,6 +535,9 @@ enum Cmd {
     /// Manage locales across the app, store listings, and website
     #[command(after_help = "Docs: https://daybrite.dev/docs/how-to/localization")]
     Localize {
+        /// Include Fluent catalogs owned by Cargo workspace members
+        #[arg(long, global = true)]
+        workspace: bool,
         #[command(subcommand)]
         cmd: LocalizeCmd,
     },
@@ -823,6 +826,8 @@ pub enum ScreenshotCmd {
 
 #[derive(Subcommand)]
 pub enum LocalizeCmd {
+    /// Report locale drift and exit unsuccessfully when translations are missing
+    Check,
     /// List locales and report differences between app, store, and website
     #[command(after_help = "Docs: https://daybrite.dev/docs/how-to/localization")]
     List,
@@ -1736,8 +1741,8 @@ fn dispatch(cli: Cli) -> Result<i32, CliError> {
                 .map(|()| 0)
                 .map_err(CliError::failure),
         },
-        Cmd::Localize { cmd } => with_project(cli.project.as_deref(), |project| {
-            crate::localize::run(project, &cmd).map(|()| 0)
+        Cmd::Localize { cmd, workspace } => with_project(cli.project.as_deref(), |project| {
+            crate::localize::run(project, &cmd, workspace).map(|()| 0)
         }),
         Cmd::Clean { dry_run } => with_project(cli.project.as_deref(), |project| {
             crate::clean::run(project, dry_run)

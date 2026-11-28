@@ -302,14 +302,8 @@ persistent `project.xcproj` localization, and a locale in `website/site.toml` wh
 starter messages receive translations; other app messages keep the copied text under a
 `TODO: translate` comment. Store text is copied without that comment because it may be uploaded.
 
-The command edits the app root. It does not visit private catalogs in dependency crates or
-update CI's locale list. For each crate you maintain, copy the reference files into a new
-locale directory, then translate them. For example, from a workspace containing `blockblast`:
-
-```sh
-mkdir -p games/blockblast/resource/locales/fr
-cp games/blockblast/resource/locales/en/*.ftl games/blockblast/resource/locales/fr/
-```
+Add `--workspace` to seed the same language in the member crates. An explicit CI locale
+list is maintained separately.
 
 Keep the same files, keys, and parameter names across the languages you support. Translate
 complete messages, including accessibility text and instructions. A file added later needs a
@@ -323,8 +317,30 @@ those catalogs. Store descriptions and release notes live separately in `store/s
 See [store listings](/docs/how-to/store) and [permission reasons](/docs/how-to/guide-permissions).
 
 `day localize remove fr` removes the locale from the app surfaces that `add` manages. It refuses
-to remove the default locale. Remove the corresponding dependency catalogs and CI entries
-separately.
+to remove the default locale. Use `--workspace` to include member catalogs. Explicit CI locale lists are maintained separately.
+
+### Maintain translations across a workspace
+
+Run these commands from the Day app that declares the supported languages:
+
+```sh
+day localize list --workspace
+day localize add fr --workspace
+day localize check --workspace
+day localize remove fr --workspace
+```
+
+Cargo identifies the workspace members, including glob matches and implicit path members.
+Day includes other members with a `resource/locales/` directory, including siblings of the app crate.
+Each member supplies its own default Fluent files. Adding a language copies missing files,
+including named catalogs such as `board.ftl`, and preserves files a translator has already
+edited. Review the copies before shipping. Removal also updates the app's store, website
+and platform locale declarations where present. A member's default language is protected.
+
+Use `check --workspace` in CI when every member should ship the app's languages. It reports
+locale drift across the app surfaces and checks each member's languages, filenames,
+message and attribute IDs, and private catalog generation. Run `day lint` for app string
+usage and formatting diagnostics. Packages outside the Cargo workspace keep their own release schedules.
 
 ## Check missing and stale translations
 

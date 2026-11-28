@@ -382,10 +382,10 @@ The JSON5 format requires Xcode 27 or newer. The development language is include
 the survey even when omitted from `supported`; locale edits preserve project comments. `day localize add <tags>` copies the default Fluent
 files and updates the other surfaces when present. It translates recognized scaffold
 messages where a starter translation exists; the remaining messages need translation.
-Store text is copied verbatim. Existing locale directories are left in place.
+Store text is copied verbatim. Existing translations are preserved.
 
 `day localize remove <tags>` removes the corresponding root surfaces. It refuses to remove
-the default locale. Neither command edits private catalogs in dependency crates or the CI
+the default locale. By default these commands edit the app surfaces. They do not edit the CI
 locale matrix. Those changes belong in the app's translation workflow.
 
 Project tags use a lowercase language, optional titlecase script, and optional uppercase or
@@ -416,6 +416,29 @@ revision or review state for each translation. An unchanged key with changed Eng
 can pass every structural check. Copied text can pass too. Review reference-catalog diffs,
 resolve translation TODOs, and check the rendered screens. Remove obsolete keys from all
 locales; extra translated keys are not a reliable signal of a current catalog.
+
+### Maintain translations across a workspace
+
+Run these commands from the Day app that declares the supported languages:
+
+```sh
+day localize list --workspace
+day localize add fr --workspace
+day localize check --workspace
+day localize remove fr --workspace
+```
+
+Cargo identifies the workspace members, including glob matches and implicit path members.
+Day includes other members with a `resource/locales/` directory, including siblings of the app crate.
+Each member supplies its own default Fluent files. Adding a language copies missing files,
+including named catalogs such as `board.ftl`, and preserves files a translator has already
+edited. Review the copies before shipping. Removal also updates the app's store, website
+and platform locale declarations where present. A member's default language is protected.
+
+Use `check --workspace` in CI when every member should ship the app's languages. It reports
+locale drift across the app surfaces and checks each member's languages, filenames,
+message and attribute IDs, and private catalog generation. Run `day lint` for app string
+usage and formatting diagnostics. Packages outside the Cargo workspace keep their own release schedules.
 
 ## Right-to-left locales
 
