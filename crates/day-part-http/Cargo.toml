@@ -22,7 +22,10 @@ license.workspace = true
 # See docs/http.md.
 
 [dependencies]
-day-part-connectivity = { path = "../day-part-connectivity", version = "0.*" }
+# The reading of the network's cost and data-saving state, behind the `connectivity` feature.
+# It is optional because the part declares a permission on Android and on HarmonyOS, and `day
+# build` adds the declarations of every crate an app links.
+day-part-connectivity = { path = "../day-part-connectivity", version = "0.*", optional = true }
 # The bridge's runtime half (docs/bridge.md "Streams"): the Android, HarmonyOS and web arms in
 # `src/bridge.rs` report each exchange as a stream of frames.
 day-bridge = { workspace = true }
@@ -118,6 +121,12 @@ libc = { workspace = true }
 
 [features]
 default = []
+# Checks `Request::allow_expensive(false)` and `allow_constrained(false)` against the network's
+# state before a request opens, on the platforms where the HTTP stack does not apply the two
+# allowances itself (everything but macOS and iOS). It links day-part-connectivity, which adds
+# `android.permission.ACCESS_NETWORK_STATE` and `ohos.permission.GET_NETWORK_INFO` to the app.
+# Without the feature the state is unknown, and an unknown state permits the request.
+connectivity = ["dep:day-part-connectivity"]
 reqwest = ["dep:reqwest", "dep:tokio", "dep:futures-util", "dep:tokio-tungstenite", "dep:rustls", "dep:webpki-roots"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

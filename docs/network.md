@@ -113,7 +113,9 @@ A snapshot is a point-in-time poll; a change-notification rail ([`SCNetworkReach
 is a v2 follow-up.
 
 Connectivity says whether traffic *could* flow; to actually move bytes through the platform's HTTP
-stack (proxies, VPN, platform TLS), see its sibling part [`day-part-http`](http.md).
+stack (proxies, VPN, platform TLS), see its sibling part [`day-part-http`](http.md). That part
+sends a request without consulting this one. Its `connectivity` feature links this part, to check
+a request that [refuses expensive or constrained networks](http.md#network-policy).
 
 ## Extension integration
 

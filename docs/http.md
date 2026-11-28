@@ -29,7 +29,8 @@ The implementation is selected by the compilation target; no toolkit feature fla
 or dependency entry in `Day.toml` are needed.
 
 The optional `reqwest` feature selects the alternative Rust transport; it is not required
-for the native platform transports.
+for the native platform transports. The optional `connectivity` feature adds the check behind
+the [network policy](#network-policy) allowances.
 
 [`Request::new`](https://docs.rs/day-part-http/latest/day_part_http/struct.Request.html#method.new)
 also accepts `Method::Options`, `Propfind`, `Proppatch`, `Mkcol`, `Copy`,
@@ -83,6 +84,19 @@ check the available [cost and data-saving signals](network.md#cost-and-data-savi
 each HTTP exchange or WebSocket. A later route change can affect an exchange already in progress.
 An unknown signal permits the attempt. Explicit loopback addresses bypass the default-route check.
 Allowing a request still leaves the operating system in control of connectivity.
+
+The check outside macOS and iOS reads the signals through
+[`day-part-connectivity`](network.md), which is the crate's `connectivity` feature:
+
+```toml
+day-part-http = { version = "0.*", features = ["connectivity"] }
+```
+
+The feature is off by default because that part declares a permission on two platforms:
+`android.permission.ACCESS_NETWORK_STATE` on Android and `ohos.permission.GET_NETWORK_INFO` on
+HarmonyOS. Without the feature the signals are unknown, so a request that sets an allowance to
+false is sent like any other, and fails with `HttpError::Connect` when the network cannot carry
+it. An app that leaves both allowances at true has no use for the feature.
 
 A refusal returns `HttpError::NetworkRestricted` with a
 [`NetworkRestriction`](https://docs.rs/day-part-http/latest/day_part_http/enum.NetworkRestriction.html).

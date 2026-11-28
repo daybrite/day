@@ -48,7 +48,8 @@
 //! continuation runs on the UI thread, so results are plain signal writes (docs/async.md).
 //!
 //! Every option is **best-effort per platform** (docs/http.md has the matrix):
-//! `allow_expensive`/`allow_constrained` are enforced by `URLSession` on Apple and checked against available platform signals elsewhere; HTTP 4xx/5xx
+//! `allow_expensive`/`allow_constrained` are enforced by `URLSession` on Apple and, with the
+//! `connectivity` feature, checked against available platform signals elsewhere; HTTP 4xx/5xx
 //! are `Ok` responses (check [`Response::status`]), not errors.
 
 use std::borrow::Cow;
@@ -64,7 +65,6 @@ mod session;
 pub mod simulation;
 mod statistics;
 mod validators;
-pub use day_part_connectivity::{NetworkConditions, network_conditions};
 pub use session::{Provider, Session};
 pub use statistics::{Statistics, TransferStatistics};
 pub use validators::CacheValidators;
@@ -299,7 +299,8 @@ impl Request {
 
     /// Whether the request may use "expensive" paths (cellular / personal hotspot). Default
     /// `true`. `URLSession` enforces this during path selection. Other built-in providers check
-    /// the reported cost before each exchange. An unknown cost permits the attempt.
+    /// the reported cost before each exchange, which needs the crate's `connectivity` feature
+    /// ([`network_conditions`]). An unknown cost permits the attempt.
     pub fn allow_expensive(mut self, allowed: bool) -> Self {
         self.allow_expensive = allowed;
         self
@@ -307,7 +308,8 @@ impl Request {
 
     /// Whether the request may use a connection marked for reduced data use. Default `true`.
     /// `URLSession` enforces Low Data Mode during path selection. Other built-in providers check
-    /// available data-saving signals before each exchange. Unknown permits the attempt.
+    /// available data-saving signals before each exchange, which needs the crate's
+    /// `connectivity` feature ([`network_conditions`]). Unknown permits the attempt.
     pub fn allow_constrained(mut self, allowed: bool) -> Self {
         self.allow_constrained = allowed;
         self
@@ -403,6 +405,40 @@ pub struct Download {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub bytes_written: u64,
+}
+
+/// Cost and data-saving signals for the current default route. Each field is independent.
+/// `None` means there is no reading.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NetworkConditions {
+    /// The platform marks this connection expensive or metered.
+    pub expensive: Option<bool>,
+    /// The platform requests reduced data use on this connection for this app.
+    pub constrained: Option<bool>,
+}
+
+/// The current cost and data-saving signals, which the built-in providers outside macOS and iOS
+/// read before a request that sets [`Request::allow_expensive`] or
+/// [`Request::allow_constrained`] to `false`.
+///
+/// The reading comes from `day-part-connectivity`, through the crate's `connectivity` feature.
+/// That part declares a permission on Android and on HarmonyOS, so the feature is off by
+/// default. Without it both signals are `None`, and an unknown signal permits the request: it
+/// is sent, and fails as any request does when the network cannot carry it.
+#[must_use]
+pub fn network_conditions() -> NetworkConditions {
+    #[cfg(feature = "connectivity")]
+    {
+        let read = day_part_connectivity::network_conditions();
+        NetworkConditions {
+            expensive: read.expensive,
+            constrained: read.constrained,
+        }
+    }
+    #[cfg(not(feature = "connectivity"))]
+    {
+        NetworkConditions::default()
+    }
 }
 
 /// Why network policy prevented a request. Platforms can report one reason even when

@@ -9496,6 +9496,9 @@ inspect individual 207 outcomes, and respect platform method support and browser
 HTTP requests carry independent expensive-path and data-saving allowances. URLSession selects
 an eligible Apple path and returns a typed refusal when the OS supplies a reason. Other built-in
 providers sample the default route before dispatch. Unknown observations permit a request.
+The sample comes from `day-part-connectivity`, which `day-part-http` links only under its
+`connectivity` feature: that part declares a permission on Android and on HarmonyOS, and an app
+that makes plain requests should not carry it. With the feature off every observation is unknown.
 The simulator supplies its own two signals, including on redirects and WebSocket opens.
 [Network connectivity](docs/network.md#cost-and-data-saving) describes the observations on each
 target. [HTTP](docs/http.md#network-policy) documents the request contract.
