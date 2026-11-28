@@ -722,7 +722,9 @@ mod tests {
         // The app may itself be a workspace member, with sibling catalogs outside its directory.
         let app = root.join("pieces/reader");
         let siblings = workspace::members(&app).unwrap();
-        assert_eq!(siblings, [member.canonicalize().unwrap()]);
+        // A sibling outside the app comes back canonical, without Windows' `\\?\` prefix.
+        let outside = crate::meta::strip_verbatim(member.canonicalize().unwrap());
+        assert_eq!(siblings, [outside]);
         let members = workspace::members(&root).unwrap();
         assert_eq!(members, [member.clone(), app]);
         let fr = member.join("resource/locales/fr");

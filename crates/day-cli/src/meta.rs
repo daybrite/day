@@ -1088,7 +1088,7 @@ impl Project {
 /// `cannot find \\symbols.o`), and a build script may run one. De-verbatim the path so every subtool gets a plain
 /// absolute path, still absolute, so the xcodebuild-SYMROOT need in `find_project` holds. No-op
 /// off Windows, where canonicalize never adds a verbatim prefix.
-fn strip_verbatim(p: PathBuf) -> PathBuf {
+pub(crate) fn strip_verbatim(p: PathBuf) -> PathBuf {
     #[cfg(windows)]
     if let Some(s) = p.to_str() {
         // `\\?\UNC\server\share` → `\\server\share`; `\\?\D:\path` → `D:\path`.

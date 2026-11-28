@@ -42,22 +42,29 @@ pub(super) fn members(root: &Path) -> Result<Vec<PathBuf>, String> {
     }
     let meta: Metadata =
         serde_json::from_slice(&output.stdout).map_err(|e| format!("cargo metadata: {e}"))?;
-    let base = root
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", root.display()))?;
+    // Cargo reports each manifest under the directory as it was spelled, which on Windows differs
+    // from the canonical form by the `\\?\` prefix and by any short (`RUNNER~1`) name. Both sides
+    // are canonicalized, so the app is recognized as itself and a member below it as below it.
+    let canonical = |p: &Path| {
+        p.canonicalize()
+            .map(crate::meta::strip_verbatim)
+            .map_err(|e| format!("{}: {e}", p.display()))
+    };
+    let base = canonical(root)?;
     let mut dirs = Vec::new();
     for pkg in meta.packages {
         if !meta.workspace_members.contains(&pkg.id) {
             continue;
         }
-        if let Some(dir) = pkg.manifest_path.parent()
-            && dir != base
-            && dir.join("resource/locales").is_dir()
-        {
-            dirs.push(
-                dir.strip_prefix(&base)
-                    .map_or_else(|_| dir.to_owned(), |rel| root.join(rel)),
-            );
+        let Some(dir) = pkg.manifest_path.parent() else {
+            continue;
+        };
+        let dir = canonical(dir)?;
+        if dir != base && dir.join("resource/locales").is_dir() {
+            dirs.push(match dir.strip_prefix(&base) {
+                Ok(rel) => root.join(rel),
+                Err(_) => dir,
+            });
         }
     }
     dirs.sort();
