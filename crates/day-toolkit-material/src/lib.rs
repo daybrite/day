@@ -2316,7 +2316,7 @@ mod imp {
         static fn makeButton(id: jlong, title: JString) -> android.view.View,
         static fn makeCanvas(id: jlong) -> android.view.View,
         static fn makeContainer() -> android.view.View,
-        static fn makeCover(node: jlong, half: jboolean) -> android.view.View,
+        static fn makeCover(node: jlong, half: jboolean, outside: jboolean) -> android.view.View,
         static fn makeDivider(vertical: jboolean) -> android.view.View,
         static fn makeImage(name: JString, mode: jint, tint: jint) -> android.view.View,
         static fn makeImageBitmap(id: jlong, mode: jint) -> android.view.View,
@@ -5091,11 +5091,12 @@ mod imp {
                 // A half sheet (`CoverProps::half`) is the same shell as a Material bottom
                 // sheet over the bottom half of the window.
                 Some(Builtin::Cover) => {
-                    let half = day_spec::props_of::<CoverProps>(kind, "android", props)
-                        .is_some_and(|p| p.half);
+                    let cover = day_spec::props_of::<CoverProps>(kind, "android", props);
+                    let half = cover.is_some_and(|p| p.half);
+                    let outside = cover.is_some_and(|p| p.dismiss_on_outside_tap);
                     with_env(|env| {
                         AHandle(bridge_view(env, "makeCover", |env| {
-                            DayBridge::makeCover(env, idj, half)
+                            DayBridge::makeCover(env, idj, half, outside)
                         }))
                     })
                 }

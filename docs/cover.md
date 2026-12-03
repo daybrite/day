@@ -261,8 +261,8 @@ as every cover does, so the content lays out inside the sheet.
 
 | Toolkit | Presentation | Dismissal |
 |---|---|---|
-| [uikit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | `PageSheet` with the medium and large detents, medium selected and undimmed, so the content underneath stays interactive; a grabber | the pull-down gesture (reported as the cover's back request), programmatic |
-| [android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | the `DayCover` shell as a Material [`BottomSheetBehavior`](https://developer.android.com/reference/com/google/android/material/bottomsheet/BottomSheetBehavior) child of a [`CoordinatorLayout`](https://developer.android.com/reference/androidx/coordinatorlayout/widget/CoordinatorLayout) over the content root, sized to the bottom half, rounded with a drag handle; the host consumes no touch outside the sheet | pulled down past the hide threshold (the back request), system back, programmatic |
+| [uikit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | `PageSheet` with the medium and large detents, medium selected, a grabber, and an undimmed backdrop unless outside-tap dismissal is enabled | the pull-down gesture, native backdrop taps when dimmed (reported as the cover's back request), programmatic |
+| [android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | the `DayCover` shell as a Material [`BottomSheetBehavior`](https://developer.android.com/reference/com/google/android/material/bottomsheet/BottomSheetBehavior) child of a [`CoordinatorLayout`](https://developer.android.com/reference/androidx/coordinatorlayout/widget/CoordinatorLayout) over the content root, initially half-height, expandable by dragging the handle upward to the available window height; outside touches pass through unless dismissal is enabled | pulled down past the hide threshold (the back request), system back, programmatic |
 | [dom](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom") | the cover element anchored to the bottom at half the viewport (`.day-half`), rounded, lifted, with a grabber strip | programmatic |
 | [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui"), [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk"), [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt"), [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | the emulated cover placed over the bottom half of its layer or content area | programmatic (Android-style back on [HarmonyOS](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui")) |
 | [appkit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | the native-sheet tier: a window sheet as for [`.sheet()`](https://docs.rs/day-pieces/latest/day_pieces/trait.CoverBuilder.html#tymethod.sheet), standing half the parent window's height | the sheet's own controls, programmatic |
@@ -271,3 +271,19 @@ The [`interactive_dismiss_disabled`](https://docs.rs/day-pieces/latest/day_piece
 has no toolbar strip of its own on Web; put the sheet's controls in its content.
 
 Half-sheet geometry has not been verified on HarmonyOS, GTK, Qt, or WinUI.
+
+## Outside taps
+
+[`.dismiss_on_outside_tap()`](https://docs.rs/day-pieces/latest/day_pieces/trait.CoverBuilder.html#tymethod.dismiss_on_outside_tap)
+opts a sheet into dismissal when the user taps the content outside it. The tap closes the
+sheet through its binding and is consumed: it cannot also turn a book page or activate a
+control underneath. Taps inside the sheet keep their normal behavior. The
+[`interactive_dismiss_disabled`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.interactive_dismiss_disabled)
+shield blocks this dismissal too, while still consuming the outside tap.
+
+UIKit sheets, Android half sheets, and composed wide-window cards support this option.
+On UIKit, the option keeps the system's default dimmed backdrop, which consumes outside taps
+and dismisses the sheet natively. The existing presentation delegate updates the binding;
+no custom gesture recognizer is needed. Other native sheet tiers retain their existing
+behavior. Full-window covers have no outside region. Without this option, half sheets retain
+their existing outside-touch behavior; composed cards keep the page beneath them blocked.

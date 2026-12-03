@@ -13458,3 +13458,55 @@ fn stack_immersive_is_per_page_and_survives_path_replacement() {
     flush_sync();
     assert!(page_created("settings", false));
 }
+
+/// Synthetic sheet content exercises the binding and shield, without a platform gesture.
+#[test]
+fn composed_sheet_outside_tap_respects_opt_in_and_dismissal_shield() {
+    for enabled in [false, true] {
+        let open = Signal::new(false);
+        let protected = Signal::new(false);
+        let probe = boot(move || {
+            let sheet = cover(open, move |_| {
+                when(
+                    move || protected.get(),
+                    || label("Fixture shield").interactive_dismiss_disabled(),
+                )
+            })
+            .sheet();
+            if enabled {
+                sheet.dismiss_on_outside_tap()
+            } else {
+                sheet
+            }
+        });
+        day_core::set_size_class(day_spec::SizeClass::from_size(1000.0, 800.0));
+        open.set(true);
+        flush_sync();
+        let scrim = probe
+            .find_by_kind(day_spec::kinds::CONTAINER)
+            .into_iter()
+            .find(|(_, w)| w.surface_role == Some(day_spec::SurfaceRole::Scrim))
+            .expect("a wide sheet has a scrim")
+            .1
+            .node;
+        let tap = || {
+            probe.emit(NodeId(scrim), Event::Tap(day_spec::Point::ZERO));
+            flush_sync();
+        };
+        protected.set(true);
+        flush_sync();
+        tap();
+        assert!(
+            open.get_untracked(),
+            "shielded outside tap keeps sheet open"
+        );
+        protected.set(false);
+        flush_sync();
+        tap();
+        assert_eq!(
+            open.get_untracked(),
+            !enabled,
+            "outside dismissal is opt-in"
+        );
+    }
+}

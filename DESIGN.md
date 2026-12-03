@@ -9435,6 +9435,20 @@ Escape closes a modal sheet on every desktop toolkit, as the cover's back reques
 `.large_sheet()` is the same sheet grown for a document or web page: up to
 `props::LARGE_SHEET_MAX` (1040 by 880) on AppKit and the composed card, PageSheet on UIKit.
 This hint does not change Cap::Cover.
+Android half sheets use a full-height Material shell with half-expanded and expanded resting
+positions. Its Day content viewport follows the visible height and system insets during a drag,
+so controls and scroll ranges fit both positions. Opening starts at half height.
+`cover(...).dismiss_on_outside_tap()` opts into consuming outside taps and closing through the
+same binding as manual dismissal. UIKit leaves the sheet's dimming at its native default when
+this option is enabled. UIKit consumes backdrop taps and dismisses the sheet itself; the existing
+`presentationControllerDidDismiss` delegate clears the binding and confirms the hidden cover.
+No custom tap recognizer is installed. Half sheets without this option retain their undimmed,
+interactive medium detent. Android half sheets use a transparent sibling touch barrier;
+composed wide sheets use their scrim. Every path honors the interactive-dismiss shield; UIKit
+uses `isModalInPresentation`.
+Other native sheet tiers retain their existing behavior; see [Outside taps](docs/cover.md#outside-taps).
+Regression coverage includes the composed-sheet mock dismissal test and Android's native
+`CoverInstrumentation` gesture and viewport checks.
 AppKit scripted snapshots capture the active attached sheet, including the offscreen fallback.
 Dialogs opened from a sheet attach to that modal surface, and dismissal uses the actual sheet parent.
 Day-News uses an unrouted subscription sheet for toolbar/menu/URL activation, explicit Verify,

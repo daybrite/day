@@ -4452,7 +4452,7 @@ public final class DayBridge extends DayRuntime {
     public static void navSetGuard(View host, boolean on) { ((DayNavHost) host).setGuard(on); }
 
     // --- fullscreen cover (docs/cover.md) ---
-    public static View makeCover(long node, boolean half) { return new DayCover(ctx, node, half); }
+    public static View makeCover(long node, boolean half, boolean outside) { return new DayCover(ctx, node, half, outside); }
     public static void coverPresent(View cover, int bg, boolean hasBg, boolean dismissDisabled) {
         DayCover c = (DayCover) cover;
         if (hasBg) {

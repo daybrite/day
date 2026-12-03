@@ -8652,6 +8652,9 @@ pub mod props {
         /// A large sheet: most of the window, less a margin, for a document or web page that
         /// needs the room (docs/cover.md "Large sheet"). Implies `sheet`.
         pub large: bool,
+        /// Consume taps outside a presented sheet and request dismissal, honoring the
+        /// interactive-dismiss shield. Supported by UIKit, Android half sheets, and composed cards.
+        pub dismiss_on_outside_tap: bool,
     }
 
     /// Applied to a `kinds::COVER` node as its bound signal opens and closes it.

@@ -19,14 +19,15 @@ import android.widget.FrameLayout;
  *
  *  A half sheet (`CoverProps::half`, docs/cover.md "Half sheet") is the same shell presented
  *  as a Material bottom sheet: a `BottomSheetBehavior` in a `CoordinatorLayout` over the
- *  content root sizes it to the bottom half of the window, animates it in and out, and lets
- *  the user pull it down; the window content above it stays on show and takes touches, since
- *  the host consumes nothing outside the sheet. */
+ *  content root starts it at half height and allows expansion to the available window height.
+ *  Outside taps pass through unless the cover opts into dismissal; that tap is then consumed. */
 public class DayCover extends FrameLayout {
     final DayFixed content;
     final long node;
     /** Presented as a half sheet (see the class comment). */
     final boolean half;
+    private final boolean dismissOnOutsideTap;
+    private View sheetOutside;
     boolean dismissDisabled;
     /** The half sheet's host and behavior, built on the first present. */
     private androidx.coordinatorlayout.widget.CoordinatorLayout sheetHost;
@@ -50,10 +51,11 @@ public class DayCover extends FrameLayout {
         return true;
     }
 
-    public DayCover(android.content.Context ctx, final long node, boolean half) {
+    public DayCover(android.content.Context ctx, final long node, boolean half, boolean outside) {
         super(ctx);
         this.node = node;
         this.half = half;
+        this.dismissOnOutsideTap = outside;
         // An opaque surface by default (the theme's window background): the shell overlays
         // the whole UI, and a transparent shell composites the presented app over the page
         // beneath it. An app-specified color (CoverPatch::Present) overrides this.
@@ -106,7 +108,7 @@ public class DayCover extends FrameLayout {
                         androidx.core.view.WindowInsetsCompat.Type.systemBars()
                         | androidx.core.view.WindowInsetsCompat.Type.displayCutout());
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) content.getLayoutParams();
-                // A half sheet never reaches the top edge: its content starts under the handle.
+                // Expanded sheets stop below the status bar; content starts under the handle.
                 int top = half ? handlePx : bars.top;
                 if (lp.leftMargin != bars.left || lp.topMargin != top
                         || lp.rightMargin != bars.right || lp.bottomMargin != bars.bottom) {
@@ -116,6 +118,7 @@ public class DayCover extends FrameLayout {
                     lp.bottomMargin = bars.bottom;
                     content.setLayoutParams(lp);
                 }
+                scheduleSheetContent();
                 return androidx.core.view.WindowInsetsCompat.CONSUMED;
             }
         });
@@ -165,13 +168,18 @@ public class DayCover extends FrameLayout {
             backCb = new androidx.activity.OnBackPressedCallback(!dismissDisabled) {
                 @Override public void handleOnBackPressed() {
                     // Not popped natively: Rust decides and answers with the Dismiss patch.
-                    DayBridge.nativeOnEvent(node, DayBridge.K_NAV_BACK, 0.0, "");
+                    requestDismiss();
                 }
             };
             ((androidx.activity.ComponentActivity) DayBridge.ctx)
                     .getOnBackPressedDispatcher().addCallback(backCb);
         }
         backCb.setEnabled(!dismissDisabled);
+    }
+
+    /** Report a request; the binding owns dismissal and the content lifetime. */
+    void requestDismiss() {
+        DayBridge.nativeOnEvent(node, DayBridge.K_NAV_BACK, 0.0, "");
     }
 
     void setDismissDisabled(boolean d) {
@@ -181,18 +189,31 @@ public class DayCover extends FrameLayout {
     }
 
     /** The half sheet's present: a `BottomSheetBehavior` host over the content root (built
-     *  once), the shell sized to the bottom half of the window, and the behavior's own slide
-     *  from hidden to expanded. The host consumes no touch outside the sheet, so the window
-     *  content above stays interactive. */
+     *  once), a full-height shell with half and expanded resting positions, and the behavior's
+     *  own slide from hidden to half-expanded. */
     private void presentSheet(ViewGroup root) {
         boolean fresh = sheetHost == null;
         if (fresh) {
             sheetHost = new androidx.coordinatorlayout.widget.CoordinatorLayout(getContext());
             sheet = new com.google.android.material.bottomsheet.BottomSheetBehavior<DayCover>();
-            sheet.setFitToContents(true);
+            sheet.setFitToContents(false);
+            sheet.setHalfExpandedRatio(0.5f);
             sheet.setSkipCollapsed(true);
             sheet.setHideable(!dismissDisabled);
             sheet.setState(com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_HIDDEN);
+            if (dismissOnOutsideTap) {
+                sheetOutside = new View(getContext());
+                sheetOutside.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                sheetOutside.setOnClickListener(v -> {
+                    if (presented && !dismissDisabled) {
+                        requestDismiss();
+                    }
+                });
+                sheetHost.addView(sheetOutside, new androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            sheetHost.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> scheduleSheetContent());
+            addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> scheduleSheetContent());
             final DayCover self = this;
             sheet.addBottomSheetCallback(
                     new com.google.android.material.bottomsheet.BottomSheetBehavior.BottomSheetCallback() {
@@ -207,7 +228,7 @@ public class DayCover extends FrameLayout {
                         } else if (self.presented) {
                             // The user pulled it down: the back request every cover answers.
                             // Rust writes `None` and the Dismiss patch confirms the hide.
-                            DayBridge.nativeOnEvent(node, DayBridge.K_NAV_BACK, 0.0, "");
+                            requestDismiss();
                         }
                     } else if (state == com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
                             || state == com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_COLLAPSED
@@ -222,7 +243,7 @@ public class DayCover extends FrameLayout {
                         }
                     }
                 }
-                @Override public void onSlide(View v, float offset) {}
+                @Override public void onSlide(View v, float offset) { scheduleSheetContent(); }
             });
             root.addView(sheetHost, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -233,24 +254,25 @@ public class DayCover extends FrameLayout {
             }
             androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams lp =
                     new androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, sheetHeight(root));
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
             lp.setBehavior(sheet);
             sheetHost.addView(this, lp);
         } else {
             ViewGroup.LayoutParams lp = getLayoutParams();
-            int h = sheetHeight(root);
+            int h = ViewGroup.LayoutParams.MATCH_PARENT;
             if (lp.height != h) {
                 lp.height = h;
                 setLayoutParams(lp);
             }
         }
         presented = true;
+        if (sheetOutside != null) sheetOutside.setVisibility(View.VISIBLE);
         setVisibility(View.VISIBLE);
         requestApplyInsets();
         if (backCb == null) {
             backCb = new androidx.activity.OnBackPressedCallback(!dismissDisabled) {
                 @Override public void handleOnBackPressed() {
-                    DayBridge.nativeOnEvent(node, DayBridge.K_NAV_BACK, 0.0, "");
+                    requestDismiss();
                 }
             };
             ((androidx.activity.ComponentActivity) DayBridge.ctx)
@@ -258,7 +280,7 @@ public class DayCover extends FrameLayout {
         }
         backCb.setEnabled(!dismissDisabled);
         sheet.setHideable(!dismissDisabled);
-        final int expanded = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED;
+        final int expanded = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_HALF_EXPANDED;
         if (DayBridge.skipTransitions()) {
             sheetSettled = null;
             sheet.setState(expanded);
@@ -282,10 +304,43 @@ public class DayCover extends FrameLayout {
     /** A present's slide in flight (the behavior's own animation). */
     private boolean sheetPresenting;
 
-    /** Half the window content height: the half sheet's own height. */
-    private static int sheetHeight(ViewGroup root) {
-        int h = root.getHeight() > 0 ? root.getHeight() : 2000;
-        return h / 2;
+    private boolean sheetContentPending;
+
+    /** CoordinatorLayout first lays the shell at zero, then the behavior offsets it.
+     *  Measure after that pass, coalescing slide and layout callbacks into one update. */
+    private void scheduleSheetContent() {
+        if (sheetHost == null || sheetContentPending) return;
+        sheetContentPending = true;
+        postOnAnimation(() -> {
+            sheetContentPending = false;
+            updateSheetContent();
+        });
+    }
+
+    /** Report and lay out only the visible pane at every detent and during a drag.
+     *  The shell stays full-height for BottomSheetBehavior; a full-height content pane at the
+     *  half detent would strand the bottom of its scroll views below the window. */
+    private void updateSheetContent() {
+        if (sheetHost == null || sheet == null || sheetHost.getHeight() == 0) return;
+        androidx.core.view.WindowInsetsCompat insets =
+                androidx.core.view.ViewCompat.getRootWindowInsets(sheetHost);
+        androidx.core.graphics.Insets bars = insets == null ? androidx.core.graphics.Insets.NONE
+                : insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()
+                        | androidx.core.view.WindowInsetsCompat.Type.displayCutout());
+        if (sheet.getExpandedOffset() != bars.top) sheet.setExpandedOffset(bars.top);
+        int peek = sheetHost.getHeight() / 2;
+        if (sheet.getPeekHeight() != peek) sheet.setPeekHeight(peek);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) content.getLayoutParams();
+        int height = Math.max(0, sheetHost.getHeight() - getTop() - handlePx - bars.bottom);
+        if (lp.height != height || lp.leftMargin != bars.left || lp.rightMargin != bars.right
+                || lp.topMargin != handlePx || lp.bottomMargin != bars.bottom) {
+            lp.height = height;
+            lp.leftMargin = bars.left;
+            lp.rightMargin = bars.right;
+            lp.topMargin = handlePx;
+            lp.bottomMargin = bars.bottom;
+            content.setLayoutParams(lp);
+        }
     }
 
     /** Slide out, hide, and report K_COVER_HIDDEN so Rust can dispose the content.
@@ -326,6 +381,7 @@ public class DayCover extends FrameLayout {
         final Runnable done = new Runnable() {
             @Override public void run() {
                 self.presented = false;
+                if (sheetOutside != null) sheetOutside.setVisibility(View.GONE);
                 self.setVisibility(View.GONE);
                 DayBridge.nativeOnEvent(node, DayBridge.K_COVER_HIDDEN, 0.0, "");
             }

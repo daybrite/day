@@ -5781,6 +5781,7 @@ pub struct Cover<S, R: Route> {
     sheet: bool,
     half: bool,
     large: bool,
+    dismiss_on_outside_tap: bool,
     open: S,
     build: Rc<dyn Fn(&R) -> AnyPiece>,
     background: Option<CoverBackground<R>>,
@@ -5870,6 +5871,7 @@ pub fn cover<R: Route, M, O: IntoCoverOpen<R, M>, P: Piece>(
         sheet: false,
         half: false,
         large: false,
+        dismiss_on_outside_tap: false,
         open: open.into_open(),
         // The stored builder is erased because a `Cover` holds one closure for every route it
         // presents; the parameter stays generic so callers never write `.any()` for us.
@@ -5902,12 +5904,22 @@ impl<S: Binding<Option<R>>, R: Route> Cover<S, R> {
     /// Present as a half-height sheet rising from the bottom edge, the window content above
     /// it staying on show: an inspector over the canvas it describes, a transport over the
     /// media it controls (docs/cover.md "Half sheet"). iOS presents a medium-detent sheet that
-    /// leaves the content interactive, Android a Material bottom sheet, the web, HarmonyOS and
+    /// leaves the content interactive, Android a Material bottom sheet that expands when
+    /// dragged upward, the web, HarmonyOS and
     /// the emulated desktop tiers a bottom-anchored half panel, and macOS its window sheet at
     /// half the window's height. Implies [`Cover::sheet`].
     pub fn half_sheet(mut self) -> Self {
         self.sheet = true;
         self.half = true;
+        self
+    }
+
+    /// Dismiss a sheet when the user taps outside it, without activating the content beneath.
+    /// Honors [`Decorate::interactive_dismiss_disabled`]. UIKit uses its native dimmed backdrop.
+    /// Android half sheets and composed wide-window cards also support this; other native sheet tiers keep their
+    /// existing behavior. See docs/cover.md "Outside taps".
+    pub fn dismiss_on_outside_tap(mut self) -> Self {
+        self.dismiss_on_outside_tap = true;
         self
     }
 
@@ -5958,6 +5970,7 @@ impl<S: Binding<Option<R>>, R: Route> Piece for Cover<S, R> {
             sheet,
             half,
             large,
+            dismiss_on_outside_tap,
             open,
             build,
             background,
@@ -5975,7 +5988,12 @@ impl<S: Binding<Option<R>>, R: Route> Piece for Cover<S, R> {
         let size: Rc<RefCell<Option<Size>>> = Rc::default();
         let node = cx.native(
             kinds::COVER,
-            &CoverProps { sheet, half, large },
+            &CoverProps {
+                sheet,
+                half,
+                large,
+                dismiss_on_outside_tap,
+            },
             Rc::new(day_core::CoverLayout { size: size.clone() }),
             Flex::default(),
             Boundary::Yes,
@@ -6010,6 +6028,7 @@ impl<S: Binding<Option<R>>, R: Route> Piece for Cover<S, R> {
 
         // Reconcile the presented surface to the signal.
         let reconcile = {
+            let open = open.clone();
             let (current, closing, dispose_content) =
                 (current.clone(), closing.clone(), dispose_content.clone());
             let layer = layer.clone();
@@ -6048,7 +6067,20 @@ impl<S: Binding<Option<R>>, R: Route> Piece for Cover<S, R> {
                             let content = (build)(r);
                             let mut c = BuildCx::new(node);
                             if card {
-                                let _ = day_core::ComposedSheet { content, large }.build(&mut c);
+                                let outside = open.clone();
+                                let on_outside_tap = dismiss_on_outside_tap.then(|| {
+                                    Rc::new(move || {
+                                        if !day_core::shield::dismiss_disabled() {
+                                            outside.write(None);
+                                        }
+                                    }) as Rc<dyn Fn()>
+                                });
+                                let _ = day_core::ComposedSheet {
+                                    content,
+                                    large,
+                                    on_outside_tap,
+                                }
+                                .build(&mut c);
                             } else {
                                 let _ = content.build(&mut c);
                             }

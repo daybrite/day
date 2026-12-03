@@ -67,18 +67,41 @@ themselves, and only its release and Pages jobs use the grants. Any job you add 
 therefore runs read-only. Fork pull requests receive a read-only token and no repository
 secrets.
 
-Dependencies must resolve on the runner, so use crates.io versions instead of paths to another
-local checkout. The scaffolded workflow builds against two versions of Day, chosen by the event:
+## Choose which Day version CI tests
 
-- A push or a pull request builds against the `main` branch of every Day repository, so a Day
-  change that breaks your app shows up before it is released.
-- The nightly run, a version tag and a manual run build against the newest Day release your
-  version requirements accept: what someone who builds your app gets. Tick **day-main** when you
-  start a run by hand to build against `main` instead.
+The shared workflow detects an App Fair app by `Day-appfair.toml` in the project directory.
+Other Day apps can opt into the same policy with `day-deps: app`. The caller's triggers
+determine which dependencies and CLI the workflow uses.
 
-The runner installs the day CLI that matches, the release's binary or a build of that `main`
-commit. The run summary says which Day it built. To build exactly what `Cargo.lock` pins, set
-`day-deps: locked`.
+| App Fair workflow event | Dependencies and CLI |
+| --- | --- |
+| Branch push, pull request, or ordinary manual run | Checked-in crates.io lock and matching published Day CLI |
+| Scheduled run, if the caller configures one | Newest compatible published Day crates and matching published CLI |
+| Manual branch run with **day-main** selected | Day main and its CLI |
+| Tag, release event, or manual run on a tag | Checked-in crates.io lock and matching published CLI |
+
+For a new App Fair app, run `cargo generate-lockfile` once in a clean checkout and include
+`Cargo.lock` in the first commit. Keep external pre-1.0 Day requirements at `"0.*"`.
+Release CI validates the committed graph with `cargo metadata --locked`. A missing or stale
+lock, an external Git or path dependency, or a local source override fails the build.
+App Fair submission rebuilds use the same lock and CLI.
+
+With its default crates.io dependencies, the built-in Day app template uses the general
+development defaults. Branch pushes and pull
+requests test Day main. Scheduled runs, version-tag pushes, and ordinary manual runs test
+compatible published releases. The run summary records which Day revision was used.
+
+### Keep the App Fair lock current
+
+The App Fair template generates `.github/dependabot.yml` with weekly checks for Cargo and
+GitHub Actions. Dependabot proposes lockfile-only Cargo updates in two groups, `day-*` crates
+and other crates, including transitive dependencies. Each PR exercises its proposed lock in CI.
+Existing apps can copy the template configuration to their default branch.
+[App Fair Dependabot configuration](https://github.com/appfair/day-appfair/blob/main/_github/dependabot.yml)
+
+Before tagging, stage the version or build-number change, run `git day-lock refresh`, review and
+stage `Cargo.lock`, and run `git day-lock check`. The shared hooks provide these commands.
+[Hook setup and release policy](https://github.com/daybrite/actions/blob/v1/README.md#app-release-dependencies)
 
 > [!NOTE] Runner requirements
 > The current shared workflow requests the `xcode-27` runner label for macOS builds, iOS builds
@@ -92,9 +115,9 @@ commit. The run summary says which Day it built. To build exactly what `Cargo.lo
 Open the repository's **Actions** tab and select a run. The jobs execute in this order:
 
 1. **Preflight** checks formatting and prepares the build matrix. `preflight-checks` selects the
-   Rust checks from `fmt`, `clippy`, `check` and `test`. The workflow's default is `fmt` alone; the
-   `ci.yml` that `day new` writes sets `fmt, clippy, test`, so a Clippy warning or a failing test
-   stops the run before any target builds.
+   Rust checks from `fmt`, `clippy`, `check` and `test`. The shared workflow defaults to
+   `fmt test` for App Fair apps and `fmt` for other apps. Both app templates explicitly select
+   `fmt, clippy, test`, so a Clippy warning or a failing test stops the run before any target builds.
 2. **Build jobs** run `day lint`, build, package and execute the selected dayscripts. Each selected
    locale/theme combination runs separately. Mobile targets use phone and tablet profiles by default.
 3. **Release and deployment jobs** consume the packages and screenshots after the required builds succeed.

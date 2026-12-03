@@ -13,7 +13,7 @@ p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--serial',required=True)
 p.add_argument('--package',required=True)
 p.add_argument('--classes',required=True,type=pathlib.Path)
-p.add_argument('--test',default='ContextMenu',choices=['ContextMenu','DragHold','Feedback'])
+p.add_argument('--test',default='ContextMenu',choices=['ContextMenu','DragHold','Feedback','Cover'])
 p.add_argument('--sdk',type=pathlib.Path,default=os.environ.get('ANDROID_HOME'))
 p.add_argument('--keystore',type=pathlib.Path,default=pathlib.Path.home()/'.android/debug.keystore')
 a=p.parse_args()
@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix='day-context-menu-') as tmp:
     adb=[a.sdk/'platform-tools/adb','-s',a.serial]
     run(*adb,'install','-r','-t',signed)
     try:
-        result=run(*adb,'shell','am','instrument','-w','dev.daybrite.day.contextmenutest/dev.daybrite.day.bridge.'+name,capture_output=True,text=True)
+        result=run(*adb,'shell','am','instrument','-w','dev.daybrite.day.contextmenutest/dev.daybrite.day.bridge.'+name,capture_output=True,text=True,timeout=120)
         print(result.stdout)
         if 'PASS Android native ' not in result.stdout:raise SystemExit(1)
     finally:

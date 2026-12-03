@@ -1150,6 +1150,7 @@ fn open_as_cover(
                 let _ = crate::ComposedSheet {
                     content: piece,
                     large: false,
+                    on_outside_tap: None,
                 }
                 .build(&mut cx);
             } else {

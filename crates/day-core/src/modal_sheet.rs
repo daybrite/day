@@ -18,6 +18,8 @@ pub struct ComposedSheet {
     pub content: AnyPiece,
     /// The large card (docs/cover.md "Large sheet"), for a document or web page.
     pub large: bool,
+    /// An opt-in action for taps on the scrim, never taps inside the card.
+    pub on_outside_tap: Option<Rc<dyn Fn()>>,
 }
 
 impl Piece for ComposedSheet {
@@ -35,7 +37,7 @@ impl Piece for ComposedSheet {
             Boundary::Yes,
         );
         cx.under(node, |cx| {
-            cx.native(
+            let scrim = cx.native(
                 kinds::CONTAINER,
                 &day_spec::props::ContainerProps {
                     fill: Some(SHEET_SCRIM.into()),
@@ -46,6 +48,14 @@ impl Piece for ComposedSheet {
                 fill,
                 Boundary::No,
             );
+            if let Some(action) = self.on_outside_tap {
+                crate::with_tree(|t| t.enable_gesture(scrim, day_spec::GestureKind::Tap));
+                cx.on(scrim, move |event| {
+                    if matches!(event, day_spec::Event::Tap(_)) {
+                        action();
+                    }
+                });
+            }
             let card = cx.native(
                 kinds::CONTAINER,
                 &day_spec::props::ContainerProps {

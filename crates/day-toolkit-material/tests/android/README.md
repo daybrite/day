@@ -1,3 +1,8 @@
+<!--
+Copyright © The Daybrite Project
+SPDX-License-Identifier: CC-BY-SA-4.0
+-->
+
 # Native Android instrumentation tests
 
 These instrumentation tests open real Android popups inside an installed debug Day app.
@@ -45,3 +50,11 @@ python3 crates/day-toolkit-material/tests/android/run-native.py --test DragHold 
 Use `--test Feedback` to check that setting and clearing a tooltip preserves an existing
 long-click listener and that a Material Snackbar appears inside the activity and expires.
 Run this case on API 24 or 25 to exercise the AndroidX compatibility listener.
+
+## Expandable sheets and outside taps
+
+`--test Cover` injects real taps and handle drags into a Material half sheet. It checks the
+initial half height, expansion and visible content viewport, inside touch ownership,
+opt-in outside dismissal, the dismissal shield, release of the touch barrier after closing,
+and reopening at half height. The fixture records dismissal requests; app-level tests must
+also verify that the binding closes the sheet and retains the reader's position.

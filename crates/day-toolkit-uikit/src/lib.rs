@@ -8532,6 +8532,7 @@ mod imp {
         node: Cell<u64>,
         sheet: Cell<bool>,
         half: Cell<bool>,
+        dismiss_on_outside_tap: bool,
     }
 
     define_class!(
@@ -8543,8 +8544,8 @@ mod imp {
 
         unsafe impl NSObjectProtocol for DayCoverVC {}
 
-        /// A sheet-style cover (`CoverProps::sheet`, the half sheet included) can be pulled
-        /// down by the user. UIKit has already dismissed it when this arrives, so it is reported
+        /// UIKit reports native sheet dismissal here, including a pull-down gesture or a tap
+        /// on its dimmed backdrop. It has already dismissed the sheet, so this is reported
         /// as the back request every cover answers (docs/cover.md): the piece writes `None`,
         /// the Dismiss patch finds no presentation left and confirms `CoverHidden` at once.
         /// `isModalInPresentation` (the dismissal shield) keeps the gesture from completing,
@@ -8609,11 +8610,18 @@ mod imp {
     );
 
     impl DayCoverVC {
-        fn new(mtm: MainThreadMarker, node: NodeId, sheet: bool, half: bool) -> Retained<Self> {
+        fn new(
+            mtm: MainThreadMarker,
+            node: NodeId,
+            sheet: bool,
+            half: bool,
+            dismiss_on_outside_tap: bool,
+        ) -> Retained<Self> {
             let this = Self::alloc(mtm).set_ivars(CoverVcIvars {
                 node: Cell::new(node.0),
                 sheet: Cell::new(sheet),
                 half: Cell::new(half),
+                dismiss_on_outside_tap,
             });
             // SAFETY: `this` is a fresh DayCoverVC with ivars set; UIViewController's `init` takes
             // no arguments and returns the initialized controller.
@@ -8622,10 +8630,10 @@ mod imp {
 
         /// Dress the presentation this VC is about to get, every time it is presented (see
         /// `CoverVcIvars`). A sheet can be pulled down, so the VC hears about it as the
-        /// presentation controller's delegate. The half sheet (docs/cover.md): the medium
-        /// detent, with the large one a pull away, and nothing dimmed at medium so the content
-        /// the sheet describes stays interactive underneath it, the way an iOS inspector sheet
-        /// does; the grabber says it can be pulled.
+        /// presentation controller's delegate. A half sheet starts at the medium detent, with
+        /// the large one a pull away. Outside-tap dismissal keeps UIKit's default dimmed
+        /// backdrop; otherwise, the medium detent is undimmed for an interactive inspector.
+        /// The grabber says it can be pulled (docs/cover.md "Half sheet").
         fn configure_sheet(&self, mtm: MainThreadMarker) {
             if !self.ivars().sheet.get() {
                 return;
@@ -8646,7 +8654,9 @@ mod imp {
                         Detent::largeDetent(mtm),
                     ]));
                     sheet.setSelectedDetentIdentifier(Some(medium));
-                    sheet.setLargestUndimmedDetentIdentifier(Some(medium));
+                    if !self.ivars().dismiss_on_outside_tap {
+                        sheet.setLargestUndimmedDetentIdentifier(Some(medium));
+                    }
                     sheet.setPrefersGrabberVisible(true);
                     sheet.setPrefersScrollingExpandsWhenScrolledToEdge(false);
                 }
@@ -16585,7 +16595,13 @@ mod imp {
                     let cover_props = props.downcast_ref::<CoverProps>();
                     let half = cover_props.is_some_and(|p| p.half);
                     let sheet = half || cover_props.is_some_and(|p| p.sheet);
-                    let vc = DayCoverVC::new(mtm, id, sheet, half);
+                    let vc = DayCoverVC::new(
+                        mtm,
+                        id,
+                        sheet,
+                        half,
+                        cover_props.is_some_and(|p| p.dismiss_on_outside_tap),
+                    );
                     {
                         vc.setView(Some(&outer));
                         // A large sheet is the page sheet at its full detent: the wider
