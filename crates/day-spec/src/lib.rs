@@ -7931,34 +7931,9 @@ pub mod props {
 
     impl ButtonStyleSpec {
         /// The label color to draw on a [`ButtonStyleSpec::Tinted`] fill: whichever of black or
-        /// white contrasts better against it, by WCAG's contrast ratio.
-        ///
-        /// Comparing the two ratios rather than thresholding the luminance is the difference
-        /// between right and nearly right. A mid amber (`#F0A64C`) has a relative luminance of
-        /// 0.44; under a "brighter than half" test it reads as dark and takes white text, at a
-        /// hopeless 2.2:1. Its contrast against black is 9.7:1. The two ratios cross at a
-        /// luminance of 0.179, not 0.5, and everything between those two numbers is a button
-        /// nobody can read.
+        /// white contrasts better against it ([`Color::on_fill`]).
         pub fn on_tint(fill: Color) -> Color {
-            // WCAG relative luminance: sRGB channels linearized, then weighted by the eye's
-            // sensitivity to each.
-            let lin = |c: f64| {
-                let c = c.clamp(0.0, 1.0);
-                if c <= 0.04045 {
-                    c / 12.92
-                } else {
-                    ((c + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            let l = 0.2126 * lin(fill.r) + 0.7152 * lin(fill.g) + 0.0722 * lin(fill.b);
-            // Contrast ratio is (lighter + 0.05) / (darker + 0.05); white is 1.0, black is 0.0.
-            let against_white = 1.05 / (l + 0.05);
-            let against_black = (l + 0.05) / 0.05;
-            if against_black >= against_white {
-                Color::BLACK
-            } else {
-                Color::WHITE
-            }
+            fill.on_fill()
         }
     }
 

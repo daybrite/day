@@ -55,16 +55,19 @@ pub fn ensure_android(project: &Project) -> Result<PathBuf, String> {
 
 fn ignored_android_config(project: &Project) -> Option<String> {
     let config = &project.manifest.android;
+    let tint = project.manifest.resolve("android-material").tint.is_some();
     let configured = config.declared
         || config.cleartext_traffic
         || config.edge_to_edge
         || !config.cleartext_domains.is_empty()
-        || !config.resource_overlays.is_empty();
+        || !config.resource_overlays.is_empty()
+        || tint;
     (configured && android_dir(project) == project.root.join("platform/android")).then(|| {
         format!(
-            "{} has a persistent Gradle project: Day.toml [android] settings are not applied; \
+            "{} has a persistent Gradle project: Day.toml [android] settings are not applied{}; \
              configure that native project directly or migrate to a generated host (docs/native-project-migration.md)",
-            project.root.display()
+            project.root.display(),
+            if tint { ", and neither is [app] tint" } else { "" }
         )
     })
 }
@@ -221,6 +224,29 @@ fn customize_android(
     use std::collections::BTreeMap;
     let config = &project.manifest.android;
     let mut files: BTreeMap<_, _> = files.into_iter().collect();
+    // Before the overlays, so an app's own `styles.xml` or colors still replace Day's.
+    if let Some(tint) = project.manifest.resolve("android-material").tint {
+        let theme = files
+            .get_mut("app/src/main/res/values/styles.xml")
+            .ok_or("Android template is missing app/src/main/res/values/styles.xml")?;
+        let text = String::from_utf8(theme.clone()).map_err(|e| e.to_string())?;
+        let scheme = android_tint(tint);
+        if !text.contains("</style>") {
+            return Err("Android template styles.xml declares no theme".into());
+        }
+        // The first style is the app theme; the roles go last in it.
+        *theme = text
+            .replacen("</style>", &format!("{}    </style>", scheme.items), 1)
+            .into_bytes();
+        files.insert(
+            "app/src/main/res/values/day_tint.xml".into(),
+            scheme.light.into_bytes(),
+        );
+        files.insert(
+            "app/src/main/res/values-night/day_tint.xml".into(),
+            scheme.dark.into_bytes(),
+        );
+    }
     for overlay in &config.resource_overlays {
         let path = Path::new(overlay);
         if path.as_os_str().is_empty()
@@ -289,6 +315,154 @@ fn customize_android(
     }
     files.insert("app/src/main/AndroidManifest.xml".into(), text.into_bytes());
     Ok(files.into_iter().collect())
+}
+
+/// The app's tint as a Material 3 color scheme: theme items for the app theme, and the colors
+/// they name for the light and the dark (`values-night`) configuration.
+struct AndroidTint {
+    items: String,
+    light: String,
+    dark: String,
+}
+
+/// Build the Material 3 color roles from the app's tint (docs/color.md "The app tint").
+///
+/// `colorPrimary` is the tint itself in each appearance. Every other role is a tone of one of
+/// five palettes that share its hue, the way Material derives a scheme from a seed color, so
+/// nothing in the theme is left on the baseline purple: the primary palette at the tint's own
+/// chroma, a muted secondary, a tertiary 60 degrees around the wheel, and two near-neutrals for
+/// surfaces and outlines. A tone is Material's 0 to 100 lightness scale; the palettes are
+/// computed in OKLCH, where a lighter blue stays blue.
+fn android_tint(tint: day_geometry::Tint) -> AndroidTint {
+    use day_geometry::Color;
+    #[derive(Clone, Copy)]
+    enum Palette {
+        Primary,
+        Secondary,
+        Tertiary,
+        Neutral,
+        NeutralVariant,
+    }
+    use Palette::{Neutral, NeutralVariant, Primary, Secondary, Tertiary};
+    // The role, its palette, and its tone in the light and the dark scheme.
+    const TONAL: &[(&str, Palette, f64, f64)] = &[
+        ("colorPrimaryContainer", Primary, 90.0, 30.0),
+        ("colorOnPrimaryContainer", Primary, 10.0, 90.0),
+        ("colorPrimaryFixed", Primary, 90.0, 90.0),
+        ("colorPrimaryFixedDim", Primary, 80.0, 80.0),
+        ("colorOnPrimaryFixed", Primary, 10.0, 10.0),
+        ("colorOnPrimaryFixedVariant", Primary, 30.0, 30.0),
+        ("colorSecondary", Secondary, 40.0, 80.0),
+        ("colorOnSecondary", Secondary, 100.0, 20.0),
+        ("colorSecondaryContainer", Secondary, 90.0, 30.0),
+        ("colorOnSecondaryContainer", Secondary, 10.0, 90.0),
+        ("colorSecondaryFixed", Secondary, 90.0, 90.0),
+        ("colorSecondaryFixedDim", Secondary, 80.0, 80.0),
+        ("colorOnSecondaryFixed", Secondary, 10.0, 10.0),
+        ("colorOnSecondaryFixedVariant", Secondary, 30.0, 30.0),
+        ("colorTertiary", Tertiary, 40.0, 80.0),
+        ("colorOnTertiary", Tertiary, 100.0, 20.0),
+        ("colorTertiaryContainer", Tertiary, 90.0, 30.0),
+        ("colorOnTertiaryContainer", Tertiary, 10.0, 90.0),
+        ("colorTertiaryFixed", Tertiary, 90.0, 90.0),
+        ("colorTertiaryFixedDim", Tertiary, 80.0, 80.0),
+        ("colorOnTertiaryFixed", Tertiary, 10.0, 10.0),
+        ("colorOnTertiaryFixedVariant", Tertiary, 30.0, 30.0),
+        ("android:colorBackground", Neutral, 98.0, 6.0),
+        ("colorOnBackground", Neutral, 10.0, 90.0),
+        ("colorSurface", Neutral, 98.0, 6.0),
+        ("colorOnSurface", Neutral, 10.0, 90.0),
+        ("colorSurfaceVariant", NeutralVariant, 90.0, 30.0),
+        ("colorOnSurfaceVariant", NeutralVariant, 30.0, 80.0),
+        ("colorSurfaceInverse", Neutral, 20.0, 90.0),
+        ("colorOnSurfaceInverse", Neutral, 95.0, 20.0),
+        ("colorOutline", NeutralVariant, 50.0, 60.0),
+        ("colorOutlineVariant", NeutralVariant, 80.0, 30.0),
+        ("colorSurfaceBright", Neutral, 98.0, 24.0),
+        ("colorSurfaceDim", Neutral, 87.0, 6.0),
+        ("colorSurfaceContainer", Neutral, 94.0, 12.0),
+        ("colorSurfaceContainerLow", Neutral, 96.0, 10.0),
+        ("colorSurfaceContainerLowest", Neutral, 100.0, 4.0),
+        ("colorSurfaceContainerHigh", Neutral, 92.0, 17.0),
+        ("colorSurfaceContainerHighest", Neutral, 90.0, 22.0),
+    ];
+    let tone = |source: Color, palette: Palette, tone: f64| {
+        let (_, chroma, hue) = source.to_oklch();
+        let (chroma, hue) = match palette {
+            Primary => (chroma, hue),
+            Secondary => (chroma.min(0.04), hue),
+            Tertiary => ((chroma * 0.5).min(0.07), hue + 60.0),
+            Neutral => (chroma.min(0.012), hue),
+            NeutralVariant => (chroma.min(0.022), hue),
+        };
+        // A tone is CIE L*; for a gray, OKLab lightness is the same curve rescaled.
+        let lightness = if tone <= 0.0 {
+            0.0
+        } else {
+            (tone + 16.0) / 116.0
+        };
+        Color::oklch(lightness, chroma, hue)
+    };
+    let scheme = |dark: bool| {
+        let primary = tint.of(dark);
+        let mut roles = vec![
+            ("colorPrimary", primary),
+            ("colorOnPrimary", primary.on_fill()),
+            ("colorPrimaryInverse", tint.of(!dark)),
+        ];
+        roles.extend(TONAL.iter().map(|&(role, palette, light, night)| {
+            (
+                role,
+                tone(primary, palette, if dark { night } else { light }),
+            )
+        }));
+        roles
+    };
+    let color_name = |role: &str| {
+        let role = role
+            .trim_start_matches("android:")
+            .trim_start_matches("color");
+        let mut name = String::from("day_tint");
+        for c in role.chars() {
+            if c.is_ascii_uppercase() {
+                name.push('_');
+            }
+            name.push(c.to_ascii_lowercase());
+        }
+        name
+    };
+    let colors = |dark: bool| {
+        let mut xml = String::from(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Generated by `day build` from \
+             Day.toml [app] tint. -->\n<resources>\n",
+        );
+        for (role, color) in scheme(dark) {
+            let _ = writeln!(
+                xml,
+                "    <color name=\"{}\">{}</color>",
+                color_name(role),
+                color.to_hex_string()
+            );
+        }
+        xml.push_str("</resources>\n");
+        xml
+    };
+    let mut items = String::from(
+        "    <!-- The app's tint (Day.toml [app] tint) as the Material 3 color roles; the colors \
+         are in values/day_tint.xml and values-night/day_tint.xml. -->\n",
+    );
+    for (role, _) in scheme(false) {
+        let _ = writeln!(
+            items,
+            "        <item name=\"{role}\">@color/{}</item>",
+            color_name(role)
+        );
+    }
+    AndroidTint {
+        items,
+        light: colors(false),
+        dark: colors(true),
+    }
 }
 
 fn write_default(project: &Project, platform: &str, dir: &Path, check: bool) -> Result<(), String> {
@@ -531,6 +705,106 @@ mod tests {
             "synthetic customized project"
         );
     }
+    #[test]
+    fn android_tint_becomes_a_legible_material_scheme() {
+        use day_geometry::{Color, Tint};
+        let tint = Tint::pair(Color::hex(0x00_6E_1C), Color::hex(0x7B_DB_82));
+        let scheme = android_tint(tint);
+        let color = |xml: &str, name: &str| {
+            let open = format!("<color name=\"{name}\">");
+            let at = xml.find(&open).unwrap_or_else(|| panic!("{name} missing")) + open.len();
+            Color::parse(&xml[at..at + 7]).unwrap()
+        };
+        // The tint itself is the primary color of each appearance, and the other's inverse.
+        assert_eq!(color(&scheme.light, "day_tint_primary"), tint.light);
+        assert_eq!(color(&scheme.dark, "day_tint_primary"), tint.dark);
+        assert_eq!(color(&scheme.light, "day_tint_primary_inverse"), tint.dark);
+        for xml in [&scheme.light, &scheme.dark] {
+            // Every pair that carries text is readable.
+            for (ground, text) in [
+                ("primary", "on_primary"),
+                ("primary_container", "on_primary_container"),
+                ("secondary_container", "on_secondary_container"),
+                ("surface", "on_surface"),
+                ("surface_container", "on_surface_variant"),
+                ("background", "on_background"),
+            ] {
+                let ratio = color(xml, &format!("day_tint_{ground}"))
+                    .contrast(color(xml, &format!("day_tint_{text}")));
+                assert!(ratio >= 4.5, "{text} on {ground}: {ratio:.2}");
+            }
+            // Surfaces lean toward the tint's hue, not the baseline's purple.
+            let (_, chroma, hue) = color(xml, "day_tint_surface_container").to_oklch();
+            assert!(chroma < 0.02, "a surface is nearly neutral, got {chroma}");
+            let green = tint.light.to_oklch().2;
+            assert!((hue - green).abs() < 25.0, "surface hue {hue} vs {green}");
+        }
+        // One theme item per color, each naming a color both files define.
+        for line in scheme.items.lines().filter(|l| l.contains("<item")) {
+            let name = line
+                .split("@color/")
+                .nth(1)
+                .unwrap()
+                .split('<')
+                .next()
+                .unwrap();
+            color(&scheme.light, name);
+            color(&scheme.dark, name);
+        }
+        assert!(
+            scheme.items.contains(
+                "<item name=\"android:colorBackground\">@color/day_tint_background</item>"
+            )
+        );
+        assert!(scheme.items.contains(
+            "<item name=\"colorSurfaceContainerHighest\">@color/day_tint_surface_container_highest</item>"
+        ));
+    }
+
+    #[test]
+    fn android_tint_joins_the_generated_theme_and_an_app_theme_still_replaces_it() {
+        let mut fixture = Fixture::new();
+        let p = &mut fixture.0;
+        p.manifest.app.tint = Some(day_geometry::Tint::new(day_geometry::Color::hex(
+            0xB0_00_20,
+        )));
+        let dir = ensure_android(p).unwrap();
+        let styles = dir.join("app/src/main/res/values/styles.xml");
+        let theme = std::fs::read_to_string(&styles).unwrap();
+        // Inside the app theme, which is the first style in the file.
+        let item = theme
+            .find("<item name=\"colorPrimary\">@color/day_tint_primary</item>")
+            .expect("the tint's roles are in the theme");
+        assert!(item < theme.find("</style>").unwrap());
+        let light = dir.join("app/src/main/res/values/day_tint.xml");
+        let night = dir.join("app/src/main/res/values-night/day_tint.xml");
+        assert!(
+            std::fs::read_to_string(&light)
+                .unwrap()
+                .contains("<color name=\"day_tint_primary\">#b00020</color>")
+        );
+        assert!(night.exists());
+        // An app-owned theme replaces the generated one; the colors stay available to it.
+        p.manifest.android =
+            toml::from_str("resource-overlays = [\"platform/android/res\"]\n").unwrap();
+        let resources = p.root.join("platform/android/res/values");
+        std::fs::create_dir_all(&resources).unwrap();
+        std::fs::write(resources.join("styles.xml"), "<resources/>").unwrap();
+        ensure_android(p).unwrap();
+        assert_eq!(std::fs::read_to_string(&styles).unwrap(), "<resources/>");
+        assert!(light.exists());
+        // Without a tint the theme is the template's again and the colors are pruned.
+        std::fs::remove_file(resources.join("styles.xml")).unwrap();
+        p.manifest.app.tint = None;
+        ensure_android(p).unwrap();
+        assert!(
+            !std::fs::read_to_string(&styles)
+                .unwrap()
+                .contains("day_tint")
+        );
+        assert!(!light.exists() && !night.exists());
+    }
+
     #[test]
     fn android_policy_and_overlays_survive_generation_and_removed_inputs_are_pruned() {
         let mut fixture = Fixture::new();

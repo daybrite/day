@@ -13460,10 +13460,26 @@ mod imp {
     /// The platform color for a role (color brief §1.4), dynamic as UIKit's own system
     /// colors are. What `Toolkit::system_color` answers too, resolved, so a role shows exactly
     /// what `day::resolve` returns for it.
+    /// The app's tint (`Day.toml [app] tint`, docs/color.md "The app tint") where it declares
+    /// one: `day build` compiles it into the bundle's asset catalog as the global accent color,
+    /// which UIKit makes every window's tint. Read from that same color set, so custom artwork
+    /// and the native controls cannot disagree, and looked up once. `None` leaves UIKit's
+    /// default tint, system blue.
+    fn app_tint_color() -> Option<Retained<UIColor>> {
+        thread_local! {
+            static TINT: std::cell::OnceCell<Option<Retained<UIColor>>> =
+                const { std::cell::OnceCell::new() };
+        }
+        TINT.with(|tint| {
+            tint.get_or_init(|| UIColor::colorNamed(&NSString::from_str("DayTint")))
+                .clone()
+        })
+    }
+
     fn role_uicolor(role: day_spec::SystemColor) -> Retained<UIColor> {
         use day_spec::SystemColor as R;
         match role {
-            R::Accent => UIColor::systemBlueColor(),
+            R::Accent => app_tint_color().unwrap_or_else(UIColor::systemBlueColor),
             R::Text => UIColor::labelColor(),
             R::SecondaryText => UIColor::secondaryLabelColor(),
             R::TertiaryText => UIColor::tertiaryLabelColor(),

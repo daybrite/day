@@ -3654,6 +3654,67 @@ fn has_context_menu(w: &gtk4::Widget) -> bool {
         || MENU_POPOVERS.with(|m| m.borrow().contains_key(&key))
 }
 
+/// The stylesheet that puts the app's tint in place of libadwaita's accent for one appearance
+/// (docs/color.md "The app tint").
+///
+/// libadwaita 1.6 and later read the accent from CSS variables and derive the standalone
+/// accent, the one legible as text on a window, from the background one; 1.5 has three named
+/// colors, so the standalone one is worked out here.
+fn tint_css(tint: day_spec::Tint, dark: bool, variables: bool) -> String {
+    let fill = tint.of(dark);
+    let css = |c: day_spec::Color| c.to_hex_string();
+    if variables {
+        format!(
+            ":root {{ --accent-bg-color: {}; --accent-fg-color: {}; }}",
+            css(fill),
+            css(fill.on_fill())
+        )
+    } else {
+        let ground = if dark {
+            day_spec::Tint::DARK_GROUND
+        } else {
+            day_spec::Color::WHITE
+        };
+        format!(
+            "@define-color accent_bg_color {}; @define-color accent_fg_color {}; \
+             @define-color accent_color {};",
+            css(fill),
+            css(fill.on_fill()),
+            css(fill.legible_on(ground))
+        )
+    }
+}
+
+/// Load [`tint_css`] for the current appearance into one display-wide provider, above
+/// libadwaita's own accent (which follows the desktop's setting).
+fn apply_tint(tint: day_spec::Tint, dark: bool) {
+    thread_local! {
+        static PROVIDER: std::cell::OnceCell<gtk4::CssProvider> = const { std::cell::OnceCell::new() };
+    }
+    let Some(display) = gtk4::gdk::Display::default() else {
+        return;
+    };
+    // SAFETY: both return constants compiled into the linked libadwaita (see `role_css`).
+    let linked = unsafe {
+        (
+            adw::ffi::adw_get_major_version(),
+            adw::ffi::adw_get_minor_version(),
+        )
+    };
+    PROVIDER.with(|cell| {
+        let provider = cell.get_or_init(|| {
+            let provider = gtk4::CssProvider::new();
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            provider
+        });
+        provider.load_from_data(&tint_css(tint, dark, linked >= (1, 6)));
+    });
+}
+
 /// The keyboard focus ring on a Day view that takes focus (docs/focus.md): Adwaita rings its
 /// own controls, not a canvas or a container. `:focus-visible` holds only when focus came from
 /// the keyboard. One display-wide provider.
@@ -12823,6 +12884,12 @@ impl Platform for Gtk {
             // (libadwaita 1.6+; the notify never fires on older ones) change the named
             // colors too.
             let manager = adw::StyleManager::default();
+            // The app's tint (`Day.toml [app] tint`), restated when the appearance flips:
+            // connected first, so the refresh below reads a palette that already has it.
+            if let Some(tint) = day_core::app_tint() {
+                apply_tint(tint, manager.is_dark());
+                manager.connect_dark_notify(move |m| apply_tint(tint, m.is_dark()));
+            }
             manager.connect_dark_notify(|_| queue_appearance_refresh());
             for property in ["high-contrast", "accent-color"] {
                 manager.connect_notify_local(Some(property), |_, _| queue_appearance_refresh());
@@ -13616,6 +13683,29 @@ mod surface_canvas_tests {
                 .css((0.0, 0.0), false),
             "background-color: rgba(255,0,0,1);border-radius: 12px 12px 12px 12px;"
         );
+    }
+
+    #[test]
+    fn tint_css_states_libadwaitas_accent_in_the_form_it_reads() {
+        use day_spec::{Color, Tint};
+        let tint = Tint::pair(Color::hex(0x00B0_0020), Color::hex(0x00FF_D60A));
+        // 1.6 and later: the two variables; libadwaita derives the standalone accent itself.
+        assert_eq!(
+            tint_css(tint, false, true),
+            ":root { --accent-bg-color: #b00020; --accent-fg-color: #ffffff; }"
+        );
+        assert_eq!(
+            tint_css(tint, true, true),
+            ":root { --accent-bg-color: #ffd60a; --accent-fg-color: #000000; }"
+        );
+        // 1.5: the three named colors, the standalone one made legible on its ground.
+        let named = tint_css(tint, true, false);
+        assert!(named.contains("@define-color accent_bg_color #ffd60a;"));
+        assert!(named.contains("@define-color accent_fg_color #000000;"));
+        assert!(named.contains("@define-color accent_color #ffd60a;"));
+        let light = tint_css(Tint::new(Color::hex(0x00FF_D60A)), false, false);
+        assert!(light.contains("@define-color accent_bg_color #ffd60a;"));
+        assert!(!light.contains("@define-color accent_color #ffd60a;"));
     }
 
     #[test]

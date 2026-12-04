@@ -5,7 +5,7 @@
 //! Handles are opaque `QWidget*`; ownership stays with Qt's parent/child tree (Day's release
 //! calls `day_qt_delete` = deleteLater, per §4.3's deferred-destruction allowance).
 
-use std::os::raw::{c_char, c_double, c_int, c_void};
+use std::os::raw::{c_char, c_double, c_int, c_uint, c_void};
 
 unsafe extern "C" {
     pub fn day_qt_app_new(app_name: *const c_char) -> *mut c_void;
@@ -198,6 +198,9 @@ unsafe extern "C" {
     pub fn day_qt_appearance_settable() -> c_int;
     /// Called once per turn of the event loop after the palette or the color scheme changed.
     pub fn day_qt_on_appearance(cb: extern "C" fn());
+    /// The app's tint for the light and the dark appearance, each a fill and the color for
+    /// text on it, as `0xRRGGBB`.
+    pub fn day_qt_set_tint(light: c_uint, on_light: c_uint, dark: c_uint, on_dark: c_uint);
 
     pub fn day_qt_label_new(text: *const c_char, wraps: c_int) -> *mut c_void;
     pub fn day_qt_label_set_text(w: *mut c_void, text: *const c_char);

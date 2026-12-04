@@ -71,7 +71,8 @@ do so as typed values: `SurfaceRole` for grouped-card surfaces, `Font` for typog
 specify are applied as given: a hardcoded [`Color::hex(0xFFFFFF)`](https://docs.rs/day-geometry/latest/day_geometry/struct.Color.html#method.hex) background is white in both modes,
 so an app that wants dark-mode-aware custom colors carries its own palette and switches it itself.
 Avoid custom colors on large surfaces where you can, since the platform defaults follow appearance
-changes. For screenshots and CI, `DAY_THEME=light|dark` forces the appearance on every backend.
+changes. To give the whole app one accent, set [`[app] tint`](/docs/reference/color#the-app-tint)
+in `Day.toml`: every toolkit applies it through its own theme, in both appearances. For screenshots and CI, `DAY_THEME=light|dark` forces the appearance on every backend.
 
 ## Reusable style: the Modifier trait
 
@@ -165,7 +166,7 @@ custom shape is unnecessary.
 | Toolkit | Color source |
 | --- | --- |
 | [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | Native accent, label, secondary-label, window-background, and control-background colors, resolved in the app's effective appearance. System color notifications refresh the palette. |
-| [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | System blue, label, secondary-label, system-background, and secondary-system-background colors, resolved for the app's light/dark appearance. |
+| [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | The window tint (system blue, or the app tint), label, secondary-label, system-background, and secondary-system-background colors, resolved for the app's light/dark appearance. |
 | [Web DOM](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom") | The current Day stylesheet's accent, foreground, dim foreground, background, and card-background variables. |
 | [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk"), [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt"), [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material"), [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui"), [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui"), mock | Day's fixed light/dark fallback palette; these colors do not report a user-selected system accent. |
 

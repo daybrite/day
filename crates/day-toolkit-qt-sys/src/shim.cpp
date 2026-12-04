@@ -272,6 +272,60 @@ static QPalette day_qt_dark_palette() {
 // request takes it back).
 static bool g_dark_palette = false;
 
+// The app's tint (Day.toml `[app] tint`, docs/color.md "The app tint"): the fill and the color
+// drawn on it, for the light and the dark appearance. Unset until `day_qt_set_tint`.
+static bool g_tint_set = false;
+static QRgb g_tint[2][2];
+
+// Put the tint in the application palette's accent roles for the appearance now showing. Only
+// those roles are stated, so every other one keeps following the platform theme (or the
+// hand-built dark palette), and a scheme change needs no more than this again. A style that
+// paints from the palette (Fusion, Breeze, Windows 11) shows it on every control; one that
+// asks the platform to draw a control (macOS) shows it where it paints the palette itself.
+//
+// `scheme` is the appearance when the caller knows it (1 dark, 0 light): a scheme change is
+// announced before the theme's palette has caught up. Otherwise (-1) the palette's own ground
+// says, which the accent roles do not move.
+static void day_qt_apply_tint(int scheme = -1) {
+    if (!g_tint_set || !qApp) return;
+    QPalette p = g_dark_palette ? day_qt_dark_palette() : QPalette();
+    const QPalette base = g_dark_palette ? p : QGuiApplication::palette();
+    const bool dark = g_dark_palette || scheme == 1 ||
+        (scheme < 0 && base.color(QPalette::Active, QPalette::Window).lightness() < 128);
+    const QColor fill(g_tint[dark][0]);
+    const QColor on(g_tint[dark][1]);
+    for (QPalette::ColorGroup group : {QPalette::Active, QPalette::Inactive}) {
+        p.setColor(group, QPalette::Highlight, fill);
+        p.setColor(group, QPalette::HighlightedText, on);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        p.setColor(group, QPalette::Accent, fill);
+#endif
+    }
+    QApplication::setPalette(p);
+}
+
+// Set the app's tint: `light`/`dark` are the fills as 0xRRGGBB, `on_light`/`on_dark` the color
+// for text drawn on each. Applied now and again whenever the appearance changes.
+void day_qt_set_tint(unsigned light, unsigned on_light, unsigned dark, unsigned on_dark) {
+    g_tint[0][0] = 0xff000000u | light;
+    g_tint[0][1] = 0xff000000u | on_light;
+    g_tint[1][0] = 0xff000000u | dark;
+    g_tint[1][1] = 0xff000000u | on_dark;
+    const bool first = !g_tint_set;
+    g_tint_set = true;
+    day_qt_apply_tint();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    if (first && qApp)
+        QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, qApp,
+                         [](Qt::ColorScheme scheme) {
+                             day_qt_apply_tint(scheme == Qt::ColorScheme::Dark ? 1
+                                               : scheme == Qt::ColorScheme::Light ? 0 : -1);
+                         });
+#else
+    (void)first;
+#endif
+}
+
 // The app's appearance override (docs/color.md "Appearance"): `mode` 1 dark, 0 light, -1 the
 // system's again. Qt 6.8's QStyleHints::setColorScheme asks the platform theme for the scheme
 // for this application only (on macOS, NSApp's appearance; the system setting is untouched),
@@ -293,6 +347,7 @@ int day_qt_set_appearance(int mode) {
         g_dark_palette = true;
         QApplication::setPalette(day_qt_dark_palette());
     }
+    day_qt_apply_tint();
     day_qt_appearance_due();
     return 1;
 #else
@@ -353,6 +408,7 @@ void *day_qt_app_new(const char *app_name) {
 #else
         if (theme == "dark") {
             QApplication::setStyle("Fusion");
+            g_dark_palette = true;
             app->setPalette(day_qt_dark_palette());
         }
 #endif

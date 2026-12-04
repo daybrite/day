@@ -187,7 +187,14 @@ fn paint_cell(dl: &List, cell: Handle, row: i32) {
         return;
     }
     let sel = crate::list_is_selected(dl.host_id, row as u32);
-    node::set_bg_color(cell, if sel { 0x330A_59F7 } else { 0x0000_0000 });
+    node::set_bg_color(
+        cell,
+        if sel {
+            crate::selection_fill()
+        } else {
+            0x0000_0000
+        },
+    );
 }
 
 /// The user completed the swipe's delete action on this cell.

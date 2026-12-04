@@ -68,6 +68,7 @@ NOTES_ACCENT = "#FF6B35"
 | `app.artifact` | The artifact stem, when the default (`<base>-<flavor>`) is not what you want to publish |
 | `app.scheme` | The deep-link scheme |
 | `app.build` | The build number stores order releases by |
+| `app.tint` | The [app tint](color.md#the-app-tint), in place of the base app's |
 | `app.targets` | Replaces the base list: a flavor may ship on fewer targets, or on more |
 | `[app.<platform\|toolkit\|target>]` | The same override tables `Day.toml` takes, merged field by field over the base app's |
 | `[cargo] features` | Cargo features to compile with, added to the toolkit feature and the union the pieces need |

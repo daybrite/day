@@ -106,6 +106,9 @@ unsafe extern "C" {
     #[cfg(feature = "winui")]
     pub fn day_xaml_bytes_free(bytes: *mut u8);
     // window / app lifecycle
+    /// The app's tint as XAML's accent ramp, seven `0xRRGGBB` colors: `SystemAccentColor`,
+    /// `Light1` to `Light3`, `Dark1` to `Dark3`. Call before `day_xaml_window_new`.
+    pub fn day_xaml_set_tint(ramp: *const c_uint);
     pub fn day_xaml_window_new(
         title: *const c_char,
         w: c_int,

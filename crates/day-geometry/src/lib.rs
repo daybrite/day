@@ -597,6 +597,234 @@ impl Color {
     }
 }
 
+// --- Perceptual color: OKLab, contrast, and the app tint ----------------------------------------
+
+fn srgb_to_linear(c: f64) -> f64 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(c: f64) -> f64 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// OKLab to linear sRGB, unclamped: a component outside `0.0..=1.0` is a color sRGB cannot show.
+fn oklab_to_linear([l, a, b]: [f64; 3]) -> [f64; 3] {
+    let l_ = l + 0.396_337_777_4 * a + 0.215_803_757_3 * b;
+    let m_ = l - 0.105_561_345_8 * a - 0.063_854_172_8 * b;
+    let s_ = l - 0.089_484_177_5 * a - 1.291_485_548_0 * b;
+    let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+    [
+        4.076_741_662_1 * l3 - 3.307_711_591_3 * m3 + 0.230_969_929_2 * s3,
+        -1.268_438_004_6 * l3 + 2.609_757_401_1 * m3 - 0.341_319_396_5 * s3,
+        -0.004_196_086_3 * l3 - 0.703_418_614_7 * m3 + 1.707_614_701_0 * s3,
+    ]
+}
+
+impl Color {
+    /// This color in OKLab (Björn Ottosson's perceptual space) as `[L, a, b]`: lightness from
+    /// 0 (black) to 1 (white), then the green-red and blue-yellow axes. Equal steps look equal,
+    /// which is what blending two colors or deriving a lighter one needs. Alpha is not part of it.
+    #[must_use]
+    pub fn to_oklab(self) -> [f64; 3] {
+        let (r, g, b) = (
+            srgb_to_linear(self.r),
+            srgb_to_linear(self.g),
+            srgb_to_linear(self.b),
+        );
+        let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+        let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+        let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+        [
+            0.210_454_255_3 * l + 0.793_617_785_0 * m - 0.004_072_046_8 * s,
+            1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s,
+            0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s,
+        ]
+    }
+
+    /// The sRGB color of an OKLab `[L, a, b]`, each channel clamped into range, at `alpha`.
+    #[must_use]
+    pub fn from_oklab(lab: [f64; 3], alpha: f64) -> Color {
+        let [r, g, b] = oklab_to_linear(lab);
+        let ch = |v: f64| linear_to_srgb(v.max(0.0)).clamp(0.0, 1.0);
+        Color::rgba(ch(r), ch(g), ch(b), alpha.clamp(0.0, 1.0))
+    }
+
+    /// This color as OKLCH `(lightness, chroma, hue in degrees)`: OKLab in polar form, where
+    /// lightness and colorfulness change without the hue moving.
+    #[must_use]
+    pub fn to_oklch(self) -> (f64, f64, f64) {
+        let [l, a, b] = self.to_oklab();
+        (l, a.hypot(b), b.atan2(a).to_degrees().rem_euclid(360.0))
+    }
+
+    /// The opaque sRGB color at OKLCH `lightness` (0 to 1) and `hue` (degrees), as colorful as
+    /// `chroma` asks for and sRGB can show: where the request is out of gamut the chroma is
+    /// reduced until it fits, so the lightness and the hue are the ones asked for.
+    #[must_use]
+    pub fn oklch(lightness: f64, chroma: f64, hue: f64) -> Color {
+        let l = lightness.clamp(0.0, 1.0);
+        let (sin, cos) = hue.to_radians().sin_cos();
+        let lab = |c: f64| [l, c * cos, c * sin];
+        let fits = |c: f64| {
+            oklab_to_linear(lab(c))
+                .iter()
+                .all(|v| (-1e-4..=1.0 + 1e-4).contains(v))
+        };
+        let wanted = chroma.max(0.0);
+        if fits(wanted) {
+            return Color::from_oklab(lab(wanted), 1.0);
+        }
+        // Zero chroma is a gray, which always fits; halve toward the largest chroma that does.
+        let (mut low, mut high) = (0.0, wanted);
+        for _ in 0..24 {
+            let mid = f64::midpoint(low, high);
+            if fits(mid) {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        Color::from_oklab(lab(low), 1.0)
+    }
+
+    /// WCAG relative luminance: 0 for black, 1 for white, alpha ignored.
+    #[must_use]
+    pub fn luminance(self) -> f64 {
+        let lin = |c: f64| srgb_to_linear(c.clamp(0.0, 1.0));
+        0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
+    }
+
+    /// The WCAG contrast ratio between this color and `other`, from 1 (the same luminance) to
+    /// 21 (black on white). Text wants 4.5 against its ground; a control's outline wants 3.
+    #[must_use]
+    pub fn contrast(self, other: Color) -> f64 {
+        let (a, b) = (self.luminance(), other.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// This color where it already reads on `ground` (WCAG AA, 4.5:1), and otherwise the same
+    /// hue and chroma moved away from the ground's lightness until it does: lighter on a dark
+    /// ground, darker on a light one. What a tint needs before it colors a link or a glyph.
+    #[must_use]
+    pub fn legible_on(self, ground: Color) -> Color {
+        const LEGIBLE: f64 = 4.5;
+        let step = if ground.luminance() < 0.18 {
+            0.01
+        } else {
+            -0.01
+        };
+        let (mut lightness, chroma, hue) = self.to_oklch();
+        let mut color = self;
+        while color.contrast(ground) < LEGIBLE && (0.0..=1.0).contains(&lightness) {
+            lightness += step;
+            color = Color::oklch(lightness, chroma, hue).with_alpha(self.a);
+        }
+        color
+    }
+
+    /// The color for text and glyphs drawn on this one as a fill: whichever of black or white
+    /// contrasts better, by WCAG's ratio.
+    ///
+    /// Comparing the two ratios rather than thresholding the luminance is the difference
+    /// between right and nearly right. A mid amber (`#F0A64C`) has a relative luminance of
+    /// 0.44; under a "brighter than half" test it reads as dark and takes white text, at a
+    /// hopeless 2.2:1. Its contrast against black is 9.7:1. The two ratios cross at a
+    /// luminance of 0.179, not 0.5.
+    #[must_use]
+    pub fn on_fill(self) -> Color {
+        if self.contrast(Color::BLACK) >= self.contrast(Color::WHITE) {
+            Color::BLACK
+        } else {
+            Color::WHITE
+        }
+    }
+}
+
+/// The app's tint: the one color that marks what is selected, prominent or active, in each
+/// appearance. An app declares it once, as `Day.toml [app] tint`, and every toolkit applies it
+/// through its own theme (docs/color.md "The app tint"); [`SystemColor::Accent`] then answers
+/// with it.
+///
+/// [`SystemColor::Accent`]: https://docs.rs/day-spec/latest/day_spec/ink/enum.SystemColor.html
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tint {
+    /// The tint on a light ground.
+    pub light: Color,
+    /// The tint on a dark ground.
+    pub dark: Color,
+}
+
+impl Tint {
+    /// The dark ground a derived dark-appearance tint is measured against: close to every
+    /// platform's own dark window color.
+    pub const DARK_GROUND: Color = Color::hex(0x1C_1C_1E);
+
+    /// One color for both appearances. The light appearance uses it as given. The dark one
+    /// uses it too where it is legible on a dark ground, which the platforms' own mid-tone
+    /// accents (`#0A84FF`, `#3584E4`) are; a deeper color keeps its hue and chroma and is
+    /// lightened until it is ([`Color::legible_on`]).
+    #[must_use]
+    pub fn new(color: Color) -> Tint {
+        let color = color.with_alpha(1.0);
+        Tint {
+            light: color,
+            dark: color.legible_on(Self::DARK_GROUND),
+        }
+    }
+
+    /// A color chosen for each appearance, used exactly as given. A tint is opaque: alpha is
+    /// dropped.
+    #[must_use]
+    pub fn pair(light: Color, dark: Color) -> Tint {
+        Tint {
+            light: light.with_alpha(1.0),
+            dark: dark.with_alpha(1.0),
+        }
+    }
+
+    /// The tint for one appearance.
+    #[must_use]
+    pub fn of(&self, dark: bool) -> Color {
+        if dark { self.dark } else { self.light }
+    }
+
+    /// Read the form [`Display`](std::fmt::Display) writes: `#rrggbb/#rrggbb`, light then dark.
+    /// A single `#rrggbb` is [`Tint::new`] of that color. `None` for anything else.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Tint> {
+        let hex = |part: &str| {
+            let part = part.trim();
+            // A tint is written as hex only, so a stray component list is not mistaken for one.
+            part.starts_with('#').then(|| Color::parse(part))?
+        };
+        match s.split_once('/') {
+            Some((light, dark)) => Some(Tint::pair(hex(light)?, hex(dark)?)),
+            None => hex(s).map(Tint::new),
+        }
+    }
+}
+
+/// `#rrggbb/#rrggbb`, light then dark: the form the `DAY_APP_TINT` build variable carries and
+/// [`Tint::parse`] reads back.
+impl std::fmt::Display for Tint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}/{}",
+            self.light.to_hex_string(),
+            self.dark.to_hex_string()
+        )
+    }
+}
+
 /// The lossless interchange form: four space-separated components, exactly what
 /// [`Color::parse`] reads back. This is what crosses a JNI / C-ABI / JS boundary when a native
 /// color picker reports a pick, so the float precision `NSColor` and `GdkRGBA` really carry is
@@ -919,6 +1147,87 @@ impl Animatable for Transform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oklab_round_trips_and_orders_lightness() {
+        for hex in [0x00_00_00, 0xFF_FF_FF, 0x0A_66_FF, 0xF0_A6_4C, 0x67_50_A4] {
+            let c = Color::hex(hex);
+            let back = Color::from_oklab(c.to_oklab(), 1.0);
+            assert_eq!(back.to_hex_string(), c.to_hex_string());
+        }
+        assert!(Color::WHITE.to_oklab()[0] > Color::hex(0x80_80_80).to_oklab()[0]);
+        let (l, c, _) = Color::WHITE.to_oklch();
+        assert!((l - 1.0).abs() < 1e-6 && c < 1e-6);
+    }
+
+    #[test]
+    fn oklch_keeps_lightness_and_hue_when_chroma_does_not_fit() {
+        let (_, chroma, hue) = Color::hex(0x00_7A_FF).to_oklch();
+        // A blue this saturated does not exist at near-white lightness.
+        let pale = Color::oklch(0.95, chroma, hue);
+        let (l, c, h) = pale.to_oklch();
+        assert!((l - 0.95).abs() < 0.01, "lightness {l}");
+        assert!(c < chroma, "chroma was reduced, got {c}");
+        assert!((h - hue).abs() < 2.0, "hue {h} vs {hue}");
+        // One that fits comes back as itself.
+        let same = Color::oklch(0.6, 0.1, 30.0).to_oklch();
+        assert!((same.0 - 0.6).abs() < 1e-3 && (same.1 - 0.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn contrast_and_the_color_drawn_on_a_fill() {
+        assert!((Color::BLACK.contrast(Color::WHITE) - 21.0).abs() < 1e-9);
+        assert!((Color::WHITE.contrast(Color::WHITE) - 1.0).abs() < 1e-9);
+        assert_eq!(Color::hex(0x0A_2A_66).on_fill(), Color::WHITE);
+        // A mid amber is brighter than it looks to a luminance threshold.
+        assert_eq!(Color::hex(0xF0_A6_4C).on_fill(), Color::BLACK);
+        assert_eq!(Color::hex(0xFF_D6_0A).on_fill(), Color::BLACK);
+    }
+
+    #[test]
+    fn tint_from_one_color_lifts_only_a_dark_one() {
+        // A mid-tone accent is its own dark variant.
+        let blue = Tint::new(Color::hex(0x35_84_E4));
+        assert_eq!(blue.light, blue.dark);
+        // A deep navy keeps its hue and becomes legible on a dark ground.
+        let navy = Tint::new(Color::hex(0x0A_2A_66));
+        assert_eq!(navy.light, Color::hex(0x0A_2A_66));
+        assert!(navy.dark.contrast(Color::hex(0x1C_1C_1E)) >= 4.5);
+        let (hue_light, hue_dark) = (navy.light.to_oklch().2, navy.dark.to_oklch().2);
+        assert!((hue_light - hue_dark).abs() < 3.0);
+        assert_eq!(navy.of(false), navy.light);
+        assert_eq!(navy.of(true), navy.dark);
+    }
+
+    #[test]
+    fn legible_on_moves_away_from_the_ground_only_when_needed() {
+        let yellow = Color::hex(0xFF_D6_0A);
+        // Fine on a dark ground, unreadable on white, where it darkens and keeps its hue.
+        assert_eq!(yellow.legible_on(Tint::DARK_GROUND), yellow);
+        let on_white = yellow.legible_on(Color::WHITE);
+        assert!(on_white.contrast(Color::WHITE) >= 4.5);
+        assert!((on_white.to_oklch().2 - yellow.to_oklch().2).abs() < 12.0);
+        assert_eq!(Color::BLACK.legible_on(Color::WHITE), Color::BLACK);
+    }
+
+    #[test]
+    fn tint_wire_form_round_trips() {
+        let tint = Tint::pair(Color::hex(0x0A_62_D0), Color::hex(0x5A_A9_FF));
+        assert_eq!(tint.to_string(), "#0a62d0/#5aa9ff");
+        assert_eq!(Tint::parse(&tint.to_string()), Some(tint));
+        assert_eq!(
+            Tint::parse("#0A84FF"),
+            Some(Tint::new(Color::hex(0x0A_84_FF)))
+        );
+        // Alpha is dropped, and anything that is not hex is refused.
+        assert_eq!(
+            Tint::parse("#0a62d080/#5aa9ff"),
+            Some(Tint::pair(Color::hex(0x0A_62_D0), Color::hex(0x5A_A9_FF)))
+        );
+        for bad in ["", "blue", "0.1 0.2 0.3", "#12", "#0a62d0/", "#0a62d0/red"] {
+            assert_eq!(Tint::parse(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn rect_insets() {

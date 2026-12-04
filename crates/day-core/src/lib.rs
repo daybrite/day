@@ -1054,6 +1054,21 @@ pub fn resolve(ink: impl Into<day_spec::Ink>) -> day_spec::Color {
     ink.into().resolve(&palette())
 }
 
+/// The app's tint, the `Day.toml [app] tint` it was built with, or `None` where it declares
+/// none and the platform's own accent stands. `day build` bakes it in as `DAY_APP_TINT`;
+/// the same variable in the environment of a launch wins, which is how a development run and a
+/// test set it. An app rarely needs this: every toolkit has already applied the tint to its
+/// theme, and [`SystemColor::Accent`](day_spec::SystemColor::Accent) answers with it in the
+/// current appearance (docs/color.md "The app tint").
+#[must_use]
+pub fn app_tint() -> Option<day_spec::Tint> {
+    std::env::var("DAY_APP_TINT")
+        .ok()
+        .as_deref()
+        .and_then(day_spec::Tint::parse)
+        .or_else(|| option_env!("DAY_APP_TINT").and_then(day_spec::Tint::parse))
+}
+
 /// The color of every [`SystemColor`](day_spec::SystemColor) role in the app's current
 /// appearance, as the toolkit answers them. Tracked, like [`resolve`].
 pub fn palette() -> day_spec::Palette {

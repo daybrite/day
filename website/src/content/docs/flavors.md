@@ -54,7 +54,7 @@ The UI snippets use generated `res::str` accessors from an app's Fluent catalog;
 
 ## What a flavor can change
 
-- **Identity.** `id`, `title`, `artifact`, `scheme` and `build`, including the
+- **Identity.** `id`, `title`, `artifact`, `scheme`, `build` and `tint`, including the
   `[app.<platform>]` override tables [Day.toml](/docs/reference/project-structure) already takes. A
   different `id` installs beside the base app rather than replacing it.
 - **The version.** `version` replaces the one Cargo.toml carries, which `Day.toml` itself cannot

@@ -4637,6 +4637,33 @@ fn argb(c: impl Into<day_spec::Ink>) -> u32 {
     ink_argb(c.into(), &day_spec::Palette::current())
 }
 
+/// The app's tint as the seven colors XAML builds its accent brushes from (docs/color.md "The
+/// app tint"), each `0xRRGGBB`: `SystemAccentColor`, `Light1` to `Light3`, `Dark1` to `Dark3`.
+///
+/// The light theme fills with `Dark1` and writes accent text in `Dark2` and `Dark3`; the dark
+/// theme fills with `Light2` and writes in `Light3`. So the light tint is `Dark1` and the base
+/// color, the dark tint is `Light2`, and the text shades step away from each in lightness.
+fn accent_ramp(tint: day_spec::Tint) -> [std::os::raw::c_uint; 7] {
+    let shade = |c: day_spec::Color, by: f64| {
+        let (lightness, chroma, hue) = c.to_oklch();
+        day_spec::Color::oklch(lightness + by, chroma, hue)
+    };
+    let rgb = |c: day_spec::Color| {
+        let channel = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        (channel(c.r) << 16) | (channel(c.g) << 8) | channel(c.b)
+    };
+    [
+        tint.light,
+        day_core::tween::mix_oklab(tint.light, tint.dark, 0.5),
+        tint.dark,
+        shade(tint.dark, 0.07),
+        tint.light,
+        shade(tint.light, -0.07),
+        shade(tint.light, -0.14),
+    ]
+    .map(rgb)
+}
+
 /// An ink as the shim's packed ARGB, resolved against `palette`.
 fn ink_argb(ink: day_spec::Ink, palette: &day_spec::Palette) -> u32 {
     let c = ink.resolve(palette);
@@ -5800,6 +5827,11 @@ impl Platform for Xaml {
             ffi::day_xaml_set_forward_cb(forwarded_args);
             if ffi::day_xaml_claim_instance(cstr(&app_id()).as_ptr()) == 0 {
                 std::process::exit(0);
+            }
+            // The app's tint (`Day.toml [app] tint`), which the Application states as it is
+            // constructed with the window.
+            if let Some(tint) = day_core::app_tint() {
+                ffi::day_xaml_set_tint(accent_ramp(tint).as_ptr());
             }
             // Before the window exists: an overlay primary reports its inset as it lays out.
             ffi::day_xaml_set_chrome_inset_cb(chrome_inset);

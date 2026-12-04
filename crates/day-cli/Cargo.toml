@@ -74,6 +74,8 @@ day-toolchain = { workspace = true }
 # Font name-table parsing + family→ident rules (§18.4): the same leaf crate the runtimes use (via
 # `day_spec::fonts`), so the names the stagers derive always match what the backends look up.
 day-fonts = { workspace = true }
+# `Day.toml [app] tint`: the color type and the perceptual math every generated theme derives from.
+day-geometry = { workspace = true }
 # `storage::data_dir_for`: where a launched desktop app keeps its crash-reporter store.
 day-process = { workspace = true }
 # Resource name → identifier rules (§18.5): the same leaf crate an app's `build.rs` uses to generate

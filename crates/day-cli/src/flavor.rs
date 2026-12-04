@@ -160,6 +160,9 @@ struct FlavorApp {
     scheme: Option<String>,
     #[serde(default)]
     build: Option<u64>,
+    /// This flavor's tint, in place of the app's (`Day.toml [app] tint`).
+    #[serde(default, deserialize_with = "crate::meta::deserialize_tint")]
+    tint: Option<day_geometry::Tint>,
     /// Replaces the base list when present: a flavor may ship on fewer targets (a demo that is
     /// web only) or on more.
     #[serde(default)]
@@ -283,6 +286,9 @@ fn merge_app(base: &mut App, flavor: Option<FlavorApp>) {
     if let Some(v) = f.build {
         base.build = v;
     }
+    if f.tint.is_some() {
+        base.tint = f.tint;
+    }
     if let Some(v) = f.targets {
         base.targets = v;
     }
@@ -302,6 +308,9 @@ fn merge_app(base: &mut App, flavor: Option<FlavorApp>) {
         }
         if over.build.is_some() {
             slot.build = over.build;
+        }
+        if over.tint.is_some() {
+            slot.tint = over.tint;
         }
     }
 }
@@ -513,6 +522,7 @@ mod tests {
             artifact: None,
             scheme: None,
             build: 1,
+            tint: None,
             targets: vec!["ios-uikit".into()],
             overrides: BTreeMap::new(),
         }
@@ -583,6 +593,27 @@ mod tests {
         // An empty version would name an artifact `fair-games--android-material.aab`.
         let err = parse("[app]\nversion = \"\"\n").expect_err("caught");
         assert!(err.contains("version is empty"), "{err}");
+    }
+
+    #[test]
+    fn a_flavor_states_its_own_tint_or_inherits_the_apps() {
+        use day_geometry::{Color, Tint};
+        let branded = Tint::new(Color::hex(0x0A_84_FF));
+        let mut base = App {
+            tint: Some(branded),
+            ..app()
+        };
+        merge_app(&mut base, flavor("[app]\nbuild = 2\n").app);
+        assert_eq!(base.tint, Some(branded));
+        merge_app(
+            &mut base,
+            flavor("[app]\ntint = \"#B00020\"\n\n[app.android]\ntint = \"#0a0\"\n").app,
+        );
+        assert_eq!(base.tint, Some(Tint::new(Color::hex(0xB0_00_20))));
+        assert_eq!(
+            base.overrides["android"].tint,
+            Some(Tint::new(Color::hex(0x00_AA_00)))
+        );
     }
 
     #[test]

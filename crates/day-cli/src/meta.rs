@@ -717,6 +717,11 @@ pub struct App {
     /// Monotonic build number (versionCode / `CFBundleVersion`).
     #[serde(default = "default_build")]
     pub build: u64,
+    /// The app's tint (docs/color.md "The app tint"): `tint = "#0A84FF"`, or
+    /// `tint = { light = "#0A62D0", dark = "#5AA9FF" }` to choose each appearance's color.
+    /// Every toolkit applies it through its own theme. Absent: the platform's own accent.
+    #[serde(default, deserialize_with = "deserialize_tint")]
+    pub tint: Option<day_geometry::Tint>,
     /// The platform-toolkit combos this app ships on (`day project add-target` appends here).
     #[serde(default)]
     pub targets: Vec<String>,
@@ -741,6 +746,8 @@ pub struct AppOverride {
     pub scheme: Option<String>,
     #[serde(default)]
     pub build: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_tint")]
+    pub tint: Option<day_geometry::Tint>,
     /// `false` keeps the app out of the macOS Dock: a menu-bar app that lives in its status item
     /// (docs/status-item.md). Read for macOS targets only (`[app.macos]`).
     #[serde(default)]
@@ -776,6 +783,74 @@ pub struct ResolvedApp {
     pub scheme: Option<String>,
     /// Whether the app shows a Dock icon (macOS; `[app.macos] dock = false` hides it).
     pub dock: bool,
+    /// The app's tint for this target, as `{"light": "#rrggbb", "dark": "#rrggbb"}`.
+    #[serde(serialize_with = "serialize_tint")]
+    pub tint: Option<day_geometry::Tint>,
+}
+
+/// Read `[app] tint`: one `#rgb`/`#rrggbb` color, or a `{ light, dark }` table of two.
+///
+/// Written by hand rather than as an untagged enum, whose error for a misspelled color is
+/// "data did not match any variant", naming neither the key nor what it accepts.
+pub(crate) fn deserialize_tint<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<day_geometry::Tint>, D::Error> {
+    let value = Option::<toml::Value>::deserialize(deserializer)?;
+    value
+        .map(|v| parse_tint(&v).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
+fn parse_tint(value: &toml::Value) -> Result<day_geometry::Tint, String> {
+    const SHAPE: &str =
+        "tint is a hex color (\"#0A84FF\") or a table { light = \"#0A62D0\", dark = \"#5AA9FF\" }";
+    let color = |text: &str| {
+        let digits = text.strip_prefix('#').unwrap_or_default();
+        (matches!(digits.len(), 3 | 6) && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| day_geometry::Color::parse(text))
+            .flatten()
+            .ok_or_else(|| format!("{text:?} is not a hex color: {SHAPE}"))
+    };
+    match value {
+        toml::Value::String(text) => color(text).map(day_geometry::Tint::new),
+        toml::Value::Table(table) => {
+            if let Some(key) = table
+                .keys()
+                .find(|k| !matches!(k.as_str(), "light" | "dark"))
+            {
+                return Err(format!("unknown tint key {key:?}: {SHAPE}"));
+            }
+            let side = |key: &str| {
+                table
+                    .get(key)
+                    .and_then(toml::Value::as_str)
+                    .ok_or_else(|| format!("tint needs both `light` and `dark`: {SHAPE}"))
+                    .and_then(color)
+            };
+            Ok(day_geometry::Tint::pair(side("light")?, side("dark")?))
+        }
+        _ => Err(SHAPE.to_string()),
+    }
+}
+
+#[expect(
+    clippy::ref_option,
+    reason = "serde's `serialize_with` passes the field by reference"
+)]
+fn serialize_tint<S: serde::Serializer>(
+    tint: &Option<day_geometry::Tint>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap as _;
+    match tint {
+        None => serializer.serialize_none(),
+        Some(tint) => {
+            let mut map = serializer.serialize_map(Some(2))?;
+            map.serialize_entry("light", &tint.light.to_hex_string())?;
+            map.serialize_entry("dark", &tint.dark.to_hex_string())?;
+            map.end()
+        }
+    }
 }
 
 impl ResolvedApp {
@@ -832,6 +907,7 @@ impl Manifest {
             build: self.app.build,
             scheme: self.app.scheme.clone(),
             dock: true,
+            tint: self.app.tint,
         };
         let mut artifact = self.app.artifact.clone();
         // `[app.harmony]` is the platform table for harmony-arkui: for builtin targets the key
@@ -864,6 +940,9 @@ impl Manifest {
                 }
                 if let Some(dock) = o.dock {
                     out.dock = dock;
+                }
+                if let Some(tint) = o.tint {
+                    out.tint = Some(tint);
                 }
             }
         }
@@ -1458,6 +1537,54 @@ build = 7
         assert_eq!(mq.title, "Demo for macOS Qt"); // exact target beats [app.qt]
         assert_eq!(mq.build, 7);
         assert_eq!(m.resolve("linux-qt").title, "Demo (Qt)"); // toolkit layer
+    }
+
+    #[test]
+    fn tint_is_one_color_or_a_pair_and_overrides_per_target() {
+        use day_geometry::{Color, Tint};
+        let manifest = |app: &str| {
+            parse_manifest(
+                &format!("schema = 1\n\n[app]\nid = \"dev.example.demo\"\n{app}"),
+                CARGO,
+                None,
+            )
+        };
+        assert_eq!(manifest("").unwrap().resolve("ios-uikit").tint, None);
+        // One color serves both appearances; a deep one is lightened for the dark ground.
+        let one = manifest("tint = \"#0A2A66\"\n").unwrap();
+        let tint = one.resolve("linux-gtk").tint.unwrap();
+        assert_eq!(tint, Tint::new(Color::hex(0x0A_2A_66)));
+        assert_ne!(tint.dark, tint.light);
+        // A pair is used as written, and a platform table replaces it for that platform.
+        let pair = manifest(
+            "tint = { light = \"#0A62D0\", dark = \"#5AA9FF\" }\n\n[app.android]\ntint = \"#0a0\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            pair.resolve("ios-uikit").tint,
+            Some(Tint::pair(Color::hex(0x0A_62_D0), Color::hex(0x5A_A9_FF)))
+        );
+        assert_eq!(
+            pair.resolve("android-material").tint,
+            Some(Tint::new(Color::hex(0x00_AA_00)))
+        );
+        let json = serde_json::to_value(pair.resolve("ios-uikit")).unwrap();
+        assert_eq!(
+            json["tint"],
+            serde_json::json!({"light": "#0a62d0", "dark": "#5aa9ff"})
+        );
+        // Each mistake names what a tint is.
+        for bad in [
+            "tint = \"blue\"\n",
+            "tint = \"0A84FF\"\n",
+            "tint = \"#0A84FF80\"\n",
+            "tint = 5\n",
+            "tint = { light = \"#0A62D0\" }\n",
+            "tint = { light = \"#0A62D0\", dark = \"#5AA9FF\", high = \"#000\" }\n",
+        ] {
+            let err = manifest(bad).unwrap_err();
+            assert!(err.contains("hex color"), "{bad}: {err}");
+        }
     }
 
     #[test]

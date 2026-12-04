@@ -6480,6 +6480,20 @@ impl Platform for Qt {
             ffi::day_qt_set_lifecycle_cb(on_lifecycle);
             // A palette or color scheme change re-applies every appearance-dependent ink.
             ffi::day_qt_on_appearance(on_appearance);
+            // The app's tint (`Day.toml [app] tint`, docs/color.md "The app tint") as the
+            // application palette's accent, before anything reads a color from it.
+            if let Some(tint) = day_core::app_tint() {
+                let rgb = |c: day_spec::Color| {
+                    let channel = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+                    (channel(c.r) << 16) | (channel(c.g) << 8) | channel(c.b)
+                };
+                ffi::day_qt_set_tint(
+                    rgb(tint.light),
+                    rgb(tint.light.on_fill()),
+                    rgb(tint.dark),
+                    rgb(tint.dark.on_fill()),
+                );
+            }
             ready(self, QtHandle(window), options.size);
             ffi::day_qt_window_on_resize(window, window_resized);
             ffi::day_qt_set_window_events_cb(win_resized, win_closed, win_focused);

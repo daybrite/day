@@ -462,6 +462,34 @@ static int g_app_override = 0;
 /// something that only ever speaks the SYSTEM scheme: the app's theme-brush resources, and Mica.
 static bool theme_overridden() { return g_forced_theme != 0 || g_app_override != 0; }
 
+// The app's tint (Day.toml `[app] tint`, docs/color.md "The app tint") as the accent ramp XAML's
+// theme brushes are built from, each 0xRRGGBB: `SystemAccentColor`, then `Light1` to `Light3`,
+// then `Dark1` to `Dark3`. Unset until `day_xaml_set_tint`, which has to come before the
+// window: the Application states the ramp as it is constructed, ahead of any brush resolving.
+static bool g_tint_set = false;
+static unsigned int g_tint[7];
+extern "C" void day_xaml_set_tint(const unsigned int* ramp) {
+    for (int i = 0; i < 7; ++i) g_tint[i] = ramp[i];
+    g_tint_set = true;
+}
+
+// State the tint's ramp in the application's resources. The accent brushes
+// (`AccentFillColorDefaultBrush` and the rest) are theme resources over these seven colors,
+// which XAML otherwise takes from the system's accent setting; a color found in the
+// application's dictionary wins over the system's. The light theme draws from the `Dark`
+// shades and the dark theme from the `Light` ones.
+static void state_tint(WUX::ResourceDictionary const& resources) {
+    if (!g_tint_set) return;
+    static const wchar_t* const keys[7] = {
+        L"SystemAccentColor",       L"SystemAccentColorLight1", L"SystemAccentColorLight2",
+        L"SystemAccentColorLight3", L"SystemAccentColorDark1",  L"SystemAccentColorDark2",
+        L"SystemAccentColorDark3",
+    };
+    for (int i = 0; i < 7; ++i)
+        resources.Insert(winrt::box_value(winrt::hstring(keys[i])),
+                         winrt::box_value(color_argb(0xff000000u | g_tint[i])));
+}
+
 struct DayApp : WUX::ApplicationT<DayApp, WUXMk::IXamlMetadataProvider> {
     WUXH::WindowsXamlManager manager{ nullptr };
     // DAY_THEME is forced PER-ELEMENT (ElementTheme on the root Canvas — see day_xaml_window_new),
@@ -475,6 +503,7 @@ struct DayApp : WUX::ApplicationT<DayApp, WUXMk::IXamlMetadataProvider> {
     WUX::XamlTypeInfo::XamlControlsXamlMetaDataProvider controls;
     DayApp() {
         manager = WUXH::WindowsXamlManager::InitializeForCurrentThread();
+        state_tint(Resources());
         Resources().MergedDictionaries().Append(WUXC::XamlControlsResources());
     }
     WUXMk::IXamlType GetXamlType(WUXI::TypeName const& t) { return controls.GetXamlType(t); }
@@ -483,7 +512,10 @@ struct DayApp : WUX::ApplicationT<DayApp, WUXMk::IXamlMetadataProvider> {
         return controls.GetXmlnsDefinitions();
     }
 #else
-    DayApp() { manager = WUXH::WindowsXamlManager::InitializeForCurrentThread(); }
+    DayApp() {
+        manager = WUXH::WindowsXamlManager::InitializeForCurrentThread();
+        state_tint(Resources());
+    }
 
     // IXamlMetadataProvider — no custom XAML types to describe.
     WUXMk::IXamlType GetXamlType(WUXI::TypeName const&) { return nullptr; }

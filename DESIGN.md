@@ -1237,7 +1237,12 @@ colors against the app's light/dark style; Material resolves the theme's Materia
 (`colorPrimary`, `colorOnSurface`, `colorOnSurfaceVariant`, `colorSurface` (the window and the
 status bar behind it), `colorSurfaceContainer`); DOM resolves Day CSS variables to sRGB. Other
 backends use the documented fallback. Per-window appearance, control-specific tints, and
-UIKit contrast traits are not included. The existing semantic native text/surface APIs remain
+UIKit contrast traits are not included. An app's own accent is `Day.toml [app] tint`
+([docs/color.md](docs/color.md#the-app-tint)): `day build` generates it into the themes that
+are build products (a Material 3 color scheme in the Android host, the asset catalog's global
+accent color for UIKit and AppKit, the accent variables of the web stylesheet) and exports it as
+`DAY_APP_TINT`, which `day_core::app_tint()` reads and the GTK, Qt, WinUI and ArkUI backends
+apply to their theme at startup; `SystemColor::Accent` then answers with it on every toolkit. The existing semantic native text/surface APIs remain
 unchanged. See [styling](website/src/content/docs/styling.md#platform-colors-for-custom-artwork).
 
 Sizing and placement have separate modifiers. `Dimension::{Width, Height, Both}` selects
@@ -6328,6 +6333,9 @@ scheme = "fieldnotes"               # deep-link URI scheme: fieldnotes://<route>
                                     #   app must keep a scheme it already published — a scheme is
                                     #   a contract, so it is never re-derived under a shipped app)
 build = 42                          # CFBundleVersion / versionCode (int, monotonic)
+tint = "#0A84FF"                    # the app's tint, applied through each toolkit's own theme
+                                    #   (docs/color.md "The app tint"); or one color per
+                                    #   appearance: { light = "#0A62D0", dark = "#5AA9FF" }
 targets = ["macos-appkit", "macos-gtk", "macos-qt", "ios-uikit", "android-material"]
 
 [app.ios]                           # per-platform/toolkit/target overrides of any [app] property

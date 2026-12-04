@@ -61,6 +61,14 @@ pub(crate) fn announce_support() -> Support {
     announce_native_support()
 }
 
+/// Make `color` the system theme's brand color (`Day.toml [app] tint`, docs/color.md "The app
+/// tint"): what a switch, a slider, a progress bar and an emphasized button take theirs from.
+/// The theme holds one brand color, so the caller states it again when the color mode changes.
+pub(crate) fn set_tint(color: day_spec::Color) {
+    let channel = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
+    set_tint_native((channel(color.r) << 16) | (channel(color.g) << 8) | channel(color.b));
+}
+
 /// Report every color-mode change the system applies, the app's own override included, as
 /// `dark`. Runs `on_change` on Day's UI thread (the ArkTS environment callback is the JS thread,
 /// which is that thread, but the stream's callback has to be `Send` either way).
@@ -136,6 +144,8 @@ day_bridge::bridge! {
         /// The color of the role with wire number `role` in one color mode as `0xAARRGGBB`,
         /// or -1 where the system theme has no resource for it.
         fn system_color_native(dark: bool, role: i32) -> Result<i64, day_bridge::Error>;
+        /// The app's default theme with `rgb` (`0xRRGGBB`) as its brand color.
+        fn set_tint_native(rgb: i32);
     }
 
     #[day_bridge::impl(arkts, platforms = [ohos])]
@@ -146,6 +156,7 @@ day_bridge::bridge! {
             import { accessibility } from '@kit.AccessibilityKit';
             import { BusinessError, settings } from '@kit.BasicServicesKit';
             import { resourceManager } from '@kit.LocalizationKit';
+            import { CustomColors, CustomTheme, ThemeControl } from '@kit.ArkUI';
         "#,
         body = r#"
             function dayAppContext(): common.ApplicationContext {
@@ -275,6 +286,25 @@ day_bridge::bridge! {
               return manager;
             }
 
+            // The app's theme: the system's, with the brand color replaced.
+            class DayTintColors implements CustomColors {
+              brand?: ResourceColor;
+              constructor(rgb: number) {
+                this.brand = rgb;
+              }
+            }
+
+            class DayTintTheme implements CustomTheme {
+              colors?: CustomColors;
+              constructor(rgb: number) {
+                this.colors = new DayTintColors(rgb);
+              }
+            }
+
+            export function set_tint_native(rgb: number): void {
+              ThemeControl.setDefaultTheme(new DayTintTheme(rgb));
+            }
+
             export function system_color_native(dark: boolean, role: number): number {
               const res: Resource | null | undefined = daySystemColorResources()[role];
               if (res === null || res === undefined) {
@@ -329,4 +359,7 @@ day_bridge::bridge! {
     fn system_color_native(_dark: bool, _role: i32) -> Result<i64, day_bridge::Error> {
         Err(day_bridge::Error::Unsupported)
     }
+
+    #[day_bridge::impl(rust, platforms = [other])]
+    fn set_tint_native(_rgb: i32) {}
 }

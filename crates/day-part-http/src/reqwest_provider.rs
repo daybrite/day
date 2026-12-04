@@ -29,14 +29,18 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 }
 fn tls_config() -> Arc<rustls::ClientConfig> {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    #[expect(
+        deprecated,
+        reason = "rustls 0.23.48 deprecates ring for lacking post-quantum key exchange; its \
+                  replacement, aws-lc-rs, compiles a C library that is unproven on Day's targets"
+    )]
+    let provider = rustls::crypto::ring::default_provider();
     Arc::new(
-        rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("ring TLS protocols")
-        .with_root_certificates(roots)
-        .with_no_client_auth(),
+        rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .expect("ring TLS protocols")
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
     )
 }
 fn error(e: &reqwest::Error) -> HttpError {

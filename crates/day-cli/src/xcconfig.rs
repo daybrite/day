@@ -114,6 +114,16 @@ pub fn write_generated(project: &Project, platform: &str) -> Result<(), String> 
             }
         }
     }
+    // The app's tint (docs/color.md "The app tint") as the asset catalog's global accent color:
+    // actool compiles the color set and names it in the bundle's Info.plist, UIKit makes it every
+    // window's tint, and AppKit makes it the accent wherever the person has left theirs on
+    // Multicolor.
+    if write_tint_color_set(project, platform, resolved.tint)? {
+        let _ = writeln!(
+            out,
+            "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = {TINT_COLOR_SET}"
+        );
+    }
     let dir = project.root.join("build/day/xcconfig");
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     let path = dir.join(format!("{platform}.xcconfig"));
@@ -121,4 +131,92 @@ pub fn write_generated(project: &Project, platform: &str) -> Result<(), String> 
         std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+/// The color set the app's tint is compiled from, in the derived asset catalog each Xcode project
+/// references. Not Xcode's own `AccentColor`, which an app-owned catalog may already define.
+pub const TINT_COLOR_SET: &str = "DayTint";
+
+/// Keep `build/day/host/<platform>/Assets.xcassets/DayTint.colorset` in step with `tint`:
+/// written (when changed) while the app declares one, removed when it stops. True when it is
+/// present afterwards.
+fn write_tint_color_set(
+    project: &Project,
+    platform: &str,
+    tint: Option<day_geometry::Tint>,
+) -> Result<bool, String> {
+    let dir = project
+        .root
+        .join(crate::icon::HOST_DIR)
+        .join(platform)
+        .join("Assets.xcassets")
+        .join(format!("{TINT_COLOR_SET}.colorset"));
+    let Some(tint) = tint else {
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(|e| format!("rm {}: {e}", dir.display()))?;
+        }
+        return Ok(false);
+    };
+    let contents = tint_color_set(tint);
+    let path = dir.join("Contents.json");
+    // Unchanged bytes are left alone, so actool sees no new modification time.
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(contents.as_str()) {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+        std::fs::write(&path, contents).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(true)
+}
+
+/// A color set's `Contents.json`: the light color for any appearance, and the dark one for the
+/// dark appearance.
+fn tint_color_set(tint: day_geometry::Tint) -> String {
+    let color = |color: day_geometry::Color| {
+        let channel = |v: f64| format!("0x{:02X}", (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        serde_json::json!({
+            "color-space": "srgb",
+            "components": {
+                "red": channel(color.r),
+                "green": channel(color.g),
+                "blue": channel(color.b),
+                "alpha": "1.000",
+            },
+        })
+    };
+    let set = serde_json::json!({
+        "colors": [
+            { "idiom": "universal", "color": color(tint.light) },
+            {
+                "idiom": "universal",
+                "appearances": [{ "appearance": "luminosity", "value": "dark" }],
+                "color": color(tint.dark),
+            },
+        ],
+        "info": { "author": "xcode", "version": 1 },
+    });
+    // Serializing a `Value` built from literals cannot fail.
+    let mut text = serde_json::to_string_pretty(&set).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tint_color_set_carries_both_appearances() {
+        let json = tint_color_set(day_geometry::Tint::pair(
+            day_geometry::Color::hex(0x0A_62_D0),
+            day_geometry::Color::hex(0x5A_A9_FF),
+        ));
+        let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        let colors = value["colors"].as_array().unwrap();
+        assert_eq!(colors.len(), 2);
+        assert!(colors[0].get("appearances").is_none());
+        assert_eq!(colors[0]["color"]["components"]["red"], "0x0A");
+        assert_eq!(colors[0]["color"]["components"]["blue"], "0xD0");
+        assert_eq!(colors[1]["appearances"][0]["value"], "dark");
+        assert_eq!(colors[1]["color"]["components"]["green"], "0xA9");
+        assert_eq!(colors[1]["color"]["color-space"], "srgb");
+    }
 }

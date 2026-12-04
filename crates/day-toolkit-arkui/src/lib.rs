@@ -479,7 +479,7 @@ mod imp {
                 // which is how a HarmonyOS bottom bar reads.
                 let on = i == selected;
                 let (tint_light, tint_dark) = if on {
-                    (0xFF00_7DFF, 0xFF3E_9BFF)
+                    accent_pair()
                 } else {
                     (0x9900_0000, 0x99FF_FFFF)
                 };
@@ -633,7 +633,7 @@ mod imp {
             );
             for &(node, paint, index) in &suite.bar_inks {
                 let (light, dark) = if index == i {
-                    (0xFF00_7DFF, 0xFF3E_9BFF)
+                    accent_pair()
                 } else {
                     (0x9900_0000, 0x99FF_FFFF)
                 };
@@ -1478,6 +1478,7 @@ mod imp {
             return;
         }
         PALETTE.with(|p| p.set(None));
+        state_tint(dark);
         // A snapshot: a repaint can record its paint again (a label's runs, a tinted button).
         let paints: Vec<(usize, Paint, Tone)> =
             THEMED.with(|t| t.borrow().values().flatten().cloned().collect());
@@ -1501,14 +1502,48 @@ mod imp {
         })
     }
 
-    /// Every role in one color mode: the system theme's color where it has one, Day's own pair
-    /// (`SystemColor::fallback`) where it has none.
+    /// Every role in one color mode: the app's tint for the accent where it declares one, the
+    /// system theme's color where it has one, and Day's own pair (`SystemColor::fallback`)
+    /// where it has none.
     fn palette_for(dark: bool) -> day_spec::Palette {
         day_spec::Palette {
             dark,
-            colors: day_spec::SystemColor::ALL
-                .map(|role| system_argb(role, dark).map_or_else(|| role.fallback(dark), color_of)),
+            colors: day_spec::SystemColor::ALL.map(|role| match app_tint() {
+                Some(tint) if role == day_spec::SystemColor::Accent => tint.of(dark),
+                _ => system_argb(role, dark).map_or_else(|| role.fallback(dark), color_of),
+            }),
         }
+    }
+
+    /// The app's tint (`Day.toml [app] tint`, docs/color.md "The app tint"), read once.
+    fn app_tint() -> Option<day_spec::Tint> {
+        thread_local! {
+            static TINT: std::cell::OnceCell<Option<day_spec::Tint>> =
+                const { std::cell::OnceCell::new() };
+        }
+        TINT.with(|t| *t.get_or_init(day_core::app_tint))
+    }
+
+    /// State the tint for one color mode as the theme's brand color, which the native controls
+    /// draw with. Nothing where the app declares none.
+    fn state_tint(dark: bool) {
+        if let Some(tint) = app_tint() {
+            crate::host::set_tint(tint.of(dark));
+        }
+    }
+
+    /// The accent this backend paints by hand (a tab bar's selected destination), for the light
+    /// and the dark color mode as `0xAARRGGBB`: the app's tint, else HarmonyOS's own blue.
+    fn accent_pair() -> (u32, u32) {
+        app_tint().map_or((0xFF00_7DFF, 0xFF3E_9BFF), |tint| {
+            (argb(tint.light), argb(tint.dark))
+        })
+    }
+
+    /// A selected list cell's fill: the accent of the current color mode at 20% alpha.
+    pub(crate) fn selection_fill() -> u32 {
+        let accent = app_tint().map_or(0xFF0A_59F7, |tint| argb(tint.of(IS_DARK.with(Cell::get))));
+        (accent & 0x00FF_FFFF) | 0x3300_0000
     }
 
     /// The palette of the current color mode (`IS_DARK`), what this backend resolves inks
@@ -1738,6 +1773,7 @@ mod imp {
                 _ => std::env::var("DAY_ARKUI_DARK").ok().as_deref() == Some("1"),
             };
             IS_DARK.with(|d| d.set(dark));
+            state_tint(dark);
             // Follow the color mode live (a system switch, or the app's own override coming
             // back): neutral paints branch on IS_DARK, and `dark_mode()` closures recolor.
             crate::host::watch_appearance(appearance_changed);

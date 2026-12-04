@@ -102,7 +102,7 @@ contrast setting. Where a platform has no such color, the role is the light/dark
 
 | Role | What it is for |
 | --- | --- |
-| `Accent` | The app's accent: selection, the prominent button, a focus ring. |
+| `Accent` | The app's accent: selection, the prominent button, a focus ring. [The app tint](#the-app-tint) where the app declares one. |
 | `Text` | Primary text. |
 | `SecondaryText` | De-emphasized text: a caption, a detail line. |
 | `TertiaryText` | Text a step quieter than secondary: a footnote, a hint. |
@@ -122,6 +122,44 @@ contrast setting. Where a platform has no such color, the role is the light/dark
 Default text, controls, separators, and window backgrounds already use the toolkit's colors.
 [Forms](/docs/reference/forms) use the platform's section-card surface, and [`.card()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.card) draws the
 grouped-content material. A role is for what an app draws itself.
+
+## The app tint
+
+An app's tint is the one color that marks what is selected, prominent or active. Declare it in
+`Day.toml` and every toolkit applies it through its own theme:
+
+```toml
+[app]
+tint = "#0A84FF"
+```
+
+One color serves both appearances. The light appearance uses it as written. The dark appearance
+uses it too where it reads on a dark ground (4.5:1), and the same hue lightened until it does
+otherwise. To choose each appearance's color, write a pair:
+
+```toml
+[app]
+tint = { light = "#0A62D0", dark = "#5AA9FF" }
+```
+
+Like any `[app]` property, a platform, toolkit or target table sets it for that target alone
+(`[app.android] tint = "#006E1C"`), and a [build flavor](/docs/how-to/flavors) states its own.
+
+`SystemColor::Accent` answers with the tint on every toolkit, so artwork an app draws matches
+the controls around it. [`day::app_tint()`](https://docs.rs/day-core/latest/day_core/fn.app_tint.html)
+returns the declared [`Tint`](https://docs.rs/day-geometry/latest/day_geometry/struct.Tint.html).
+An app with no tint keeps each platform's own accent.
+
+| Toolkit | What takes the tint |
+| --- | --- |
+| [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | The bundle's global accent color: selection, the default button, focus rings, every control that draws with the accent. |
+| [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | Every window's tint color: bar buttons, the selected tab, pickers, links. A switch keeps the system green. |
+| [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | A Material 3 color scheme generated into the app theme. The tint is `colorPrimary`; the secondary, tertiary, surface and outline roles are tones of palettes that share its hue, for the light and the night configuration. |
+| [Web DOM](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom") | The stylesheet's accent variables (`--day-accent`, `--day-accent-fg`) and the selection washes derived from them. |
+| [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") | libadwaita's accent colors, for every widget that draws with them. |
+| [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | The application palette's `Highlight`, `HighlightedText` and `Accent` roles. |
+| [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | XAML's accent colors (`SystemAccentColor` and its light and dark shades), which every accent brush is built from. |
+| [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") | The theme's brand color, plus the selected tab and the list selection Day paints itself. |
 
 ## One fill vocabulary
 
@@ -189,11 +227,14 @@ be represented are ignored.
 | [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | A light/dark switch recreates the activity: the app's `root()` runs again, root-scope state and the current route survive, and state held below the root is built again. |
 | [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | `Success` and `Warning` have no Material 3 role and are Day's light/dark pairs. |
 | [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | Day's own appearance override needs Android 12 (API 31); below it `Cap::Appearance` answers `Unsupported` and the app follows the system setting. |
+| [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | The app tint applies while the accent color in System Settings is Multicolor; a color the person chose there takes its place. It is read from the app bundle, so a packaged app shows it and a `day launch` development run shows the system accent. |
+| [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | The app tint's color scheme is generated into Day's host project. An app-owned `styles.xml` in `[android] resource-overlays` replaces the generated theme and can name the generated `@color/day_tint_*` colors; an app that keeps its own Gradle project sets its theme there. |
 | [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | Qt has no dynamic colors, so after a palette or color-scheme change Day re-applies every ink from a per-widget table on the next event-loop turn (at once for Day's own appearance override). |
 | [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | Day's own appearance override needs Qt 6.8. |
 | [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | Under a style with no light/dark scheme, the dark appearance is a Fusion palette Day builds. |
 | [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | `Destructive`, `Success` and `Warning` are Day's light/dark pairs, and `ElevatedSurface` is the palette's `Base`. |
 | [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | The appearance is app-wide: a window cannot have its own. |
+| [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | The app tint shows wherever the widget style paints from the palette. On macOS the controls the system draws (a checkbox, a segmented control) keep the system accent, while selection and Day's own drawing take the tint. |
 | [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | On macOS the natively styled parts follow Day's appearance override a moment after Day's own drawing. |
 | [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | XAML has no dynamic colors outside a `{ThemeResource}`, so after a system or app appearance change Day re-applies every ink from a per-view table, each for the appearance of the window its view is in. |
 | [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | The roles are the Fluent theme resources read for each appearance (`Selection` is `TextControlSelectionHighlightColor` at 35% opacity). On the deprecated system-XAML variant every role is Day's light/dark pair. |
@@ -201,7 +242,7 @@ be represented are ignored.
 | [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | An ink applied to a view that is not in a window yet resolves for the app's appearance; a window with its own appearance recolors it at the next switch. |
 | [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | Underlines and strikethroughs are single lines in the text color: the double, dotted and wavy styles and a separate decoration color are not drawn. |
 | [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") | `Success` and `Warning` have no system color and are Day's light/dark pairs. |
-| [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") | The system colors and Day's appearance override come through the ArkTS host; a host project without Day's staged ArkTS code gets Day's light/dark pairs for every role and no override. |
+| [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") | The system colors, the app tint's brand color and Day's appearance override come through the ArkTS host; a host project without Day's staged ArkTS code gets Day's light/dark pairs for every role, no override, and the tint on Day's own drawing only. |
 
 ## Platform guidance
 

@@ -529,6 +529,12 @@ pub fn app_identity_env(project: &Project, target: &str) -> BTreeMap<String, OsS
         "DAY_APP_SCHEME".to_string(),
         project.manifest.resolve(target).scheme().into(),
     );
+    // The app's tint (`[app] tint`, docs/color.md "The app tint"), which `day_core::app_tint`
+    // reads: the toolkits whose theme is set at run time (GTK, Qt, WinUI, ArkUI) apply it from
+    // there, and the ones whose theme is a build product (Android, Apple, web) get it generated.
+    if let Some(tint) = project.manifest.resolve(target).tint {
+        env.insert("DAY_APP_TINT".to_string(), tint.to_string().into());
+    }
     // A menu-bar app (`[app.macos] dock = false`): the bundle says so with LSUIElement, and an
     // unbundled `day launch` binary, which has no Info.plist, hears it here (docs/status-item.md).
     if !project.manifest.resolve(target).dock {

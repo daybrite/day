@@ -129,7 +129,11 @@ pub fn build_web(
     let mut modules =
         crate::bridge::write_js(&dist, &crate::bridge::stage(project, "web", &["dom"]))?;
     modules.extend(stage_web_modules(project, &dist)?);
-    std::fs::write(dist.join("day.css"), HOST_CSS).map_err(|e| format!("css: {e}"))?;
+    let mut css = HOST_CSS.to_string();
+    if let Some(tint) = project.manifest.resolve(target.name).tint {
+        css.push_str(&tint_css(tint));
+    }
+    std::fs::write(dist.join("day.css"), css).map_err(|e| format!("css: {e}"))?;
 
     // Vector glyphs (docs/vectors.md): the SVG is what day-toolkit-dom asks for and what the browser
     // renders at display size, so only the raster fallbacks land beside the images: art the
@@ -1410,9 +1414,57 @@ fn control_get(port: u16, path: &str) -> Result<Vec<u8>, String> {
     Ok(all[split + 4..].to_vec())
 }
 
+/// The rules that put the app's tint (`Day.toml [app] tint`) in place of the stylesheet's own
+/// accent: the accent, the color drawn on it, and the two washes the stylesheet derives from it,
+/// at the alphas it uses for each appearance. Appended to day.css, so the later rule wins.
+fn tint_css(tint: day_geometry::Tint) -> String {
+    let rule = |selector: &str, color: day_geometry::Color, row: f64, selection: f64| {
+        let channel = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let rgb = format!(
+            "{}, {}, {}",
+            channel(color.r),
+            channel(color.g),
+            channel(color.b)
+        );
+        format!(
+            "{selector} {{\n  --day-accent: {};\n  --day-accent-fg: {};\n  \
+             --day-selected-row: rgba({rgb}, {row});\n  --day-selection: rgba({rgb}, {selection});\n}}\n",
+            color.to_hex_string(),
+            color.on_fill().to_hex_string(),
+        )
+    };
+    format!(
+        "\n/* The app's tint (Day.toml [app] tint). */\n{}{}",
+        rule(":root", tint.light, 0.14, 0.25),
+        rule("html.dark", tint.dark, 0.3, 0.35)
+    )
+}
+
 #[cfg(test)]
 mod home_screen_tests {
     use super::*;
+
+    #[test]
+    fn tint_css_replaces_the_accent_in_both_appearances() {
+        let css = tint_css(day_geometry::Tint::pair(
+            day_geometry::Color::hex(0xB0_00_20),
+            day_geometry::Color::hex(0xFF_D6_0A),
+        ));
+        assert!(css.contains(":root {\n  --day-accent: #b00020;\n  --day-accent-fg: #ffffff;"));
+        assert!(css.contains("--day-selected-row: rgba(176, 0, 32, 0.14);"));
+        // A light tint takes dark text, and the dark appearance's own alphas.
+        assert!(css.contains("html.dark {\n  --day-accent: #ffd60a;\n  --day-accent-fg: #000000;"));
+        assert!(css.contains("--day-selection: rgba(255, 214, 10, 0.35);"));
+        // Every variable it sets is one the stylesheet defines.
+        for name in [
+            "--day-accent:",
+            "--day-accent-fg:",
+            "--day-selected-row:",
+            "--day-selection:",
+        ] {
+            assert!(HOST_CSS.contains(name), "{name}");
+        }
+    }
 
     fn home() -> HomeScreen {
         HomeScreen {

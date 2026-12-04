@@ -623,6 +623,10 @@ height = 640
 title = "Showcase Mobile"
 ```
 
+`[app] tint` sets the app's accent color on every platform, as one hex color
+(`tint = "#0A84FF"`) or one per appearance (`tint = { light = "#0A62D0", dark = "#5AA9FF" }`).
+Each toolkit applies it through its own theme; see [the app tint](/docs/reference/color#the-app-tint).
+
 `[window]` sets the main window's size and minimum size in points (`width`, `height`,
 `min_width`, `min_height`). The generated `res::window_options()` carries them into the desktop
 window, and `day build` writes them into the Android manifest and the iOS Info.plist, so a
