@@ -4706,7 +4706,10 @@ mod tests {
             entries.push(entry);
         }
         let gallery = index(&["en"], &entries);
-        assert_eq!(screenshot_problems(&gallery, target, rules), Vec::<String>::new());
+        assert_eq!(
+            screenshot_problems(&gallery, target, rules),
+            Vec::<String>::new()
+        );
         let index_path = tmp.join("gallery.json");
         std::fs::write(&index_path, gallery.to_string()).unwrap();
         let source = ScreenshotSource::File(index_path);
