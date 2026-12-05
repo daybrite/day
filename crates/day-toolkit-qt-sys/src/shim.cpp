@@ -6864,15 +6864,36 @@ public:
     // A selected row's cell reads in the highlighted text color: the delegate paints the
     // highlight behind the cell, and the cell's own labels would otherwise keep the plain text
     // color over it (black on blue in light mode). Only the placed cells, never the source.
+    // The fill comes from the Active color group only while the list has the keyboard focus in
+    // the active window (QAbstractItemView drops State_Active from an item's option otherwise),
+    // so the text is chosen for the group the fill is painted from, and `focusInEvent`,
+    // `focusOutEvent` and `changeEvent` choose it again when that changes. On macOS the style
+    // paints the unfocused selection in the system's unemphasized grey whatever the palette's
+    // Inactive highlight says, and AppKit's own rows keep their text colors on it, so the cell
+    // keeps its plain colors there. A group whose highlighted text does not read on its own
+    // highlight (both light or both dark) keeps them too.
     void paintOne(int row, QWidget *w) {
-        if (selectionModel()->isSelected(m->index(row))) {
-            QPalette p = w->palette();
-            p.setColor(QPalette::WindowText, p.color(QPalette::HighlightedText));
-            p.setColor(QPalette::Text, p.color(QPalette::HighlightedText));
-            w->setPalette(p);
-        } else {
+        if (!selectionModel()->isSelected(m->index(row))) {
             w->setPalette(QPalette());
+            return;
         }
+        const QPalette base = palette();
+        const QPalette::ColorGroup cg =
+            hasFocus() && isActiveWindow() ? QPalette::Active : QPalette::Inactive;
+        const QColor on = base.color(cg, QPalette::HighlightedText);
+        const QColor fill = base.color(cg, QPalette::Highlight);
+        bool plain = std::abs(on.lightness() - fill.lightness()) < 96;
+#ifdef Q_OS_MACOS
+        if (cg == QPalette::Inactive) plain = true;
+#endif
+        if (plain) {
+            w->setPalette(QPalette());
+            return;
+        }
+        QPalette p = w->palette();
+        p.setColor(QPalette::WindowText, on);
+        p.setColor(QPalette::Text, on);
+        w->setPalette(p);
     }
     void paintSelection() {
         for (auto it = placed.cbegin(); it != placed.cend(); ++it) paintOne(it.key(), it.value());
@@ -7028,6 +7049,21 @@ public:
     }
 
 protected:
+    // The selection's fill follows the list's focus and the window's activation, and the
+    // selected cells' text follows the fill (paintOne).
+    void focusInEvent(QFocusEvent *e) override {
+        QListView::focusInEvent(e);
+        paintSelection();
+    }
+    void focusOutEvent(QFocusEvent *e) override {
+        QListView::focusOutEvent(e);
+        paintSelection();
+    }
+    void changeEvent(QEvent *e) override {
+        QListView::changeEvent(e);
+        if (e->type() == QEvent::ActivationChange) paintSelection();
+    }
+
     // The keyboard walker passes over header rows and supplementary rows the way it was going
     // (docs/list.md "Sections", "Header, footer and empty state"); one with nowhere to go that
     // way — Up from a section's first row under the list's first header — stays on the row it

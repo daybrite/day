@@ -1781,13 +1781,28 @@ struct StoreShot {
     device: String,
     shot: String,
     locale: String,
-    /// The size the store receives: the capture's, times `scale`.
-    width: u32,
-    height: u32,
-    /// The whole factor the capture is scaled up by before placing (`ShotRule::scale_for`); 1
-    /// places it as captured.
-    scale: u32,
+    captured: (u32, u32),
+    resize: ShotResize,
     entry: serde_json::Value,
+}
+
+/// The same placement determines the preflight dimensions and the pixels written for upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShotResize {
+    Original,
+    Upscale(u32),
+    FitCanvas(u32, u32),
+}
+
+impl StoreShot {
+    fn output_size(&self) -> (u32, u32) {
+        let (w, h) = self.captured;
+        match self.resize {
+            ShotResize::Original => (w, h),
+            ShotResize::Upscale(k) => (w * k, h * k),
+            ShotResize::FitCanvas(w, h) => (w, h),
+        }
+    }
 }
 
 /// The captures `target`'s store listing shows, from the index's `listings` (what `day
@@ -1842,19 +1857,22 @@ fn listing_shots(
                             .find(|e| e["theme"].as_str().is_none())
                     });
                 if let Some(e) = pick {
-                    let (w, h) = (
-                        e["width"].as_u64().unwrap_or(0) as u32,
-                        e["height"].as_u64().unwrap_or(0) as u32,
-                    );
-                    let scale = rule_for(&rule_kinds, kind).map_or(1, |(_, r)| r.scale_for(w, h));
+                    let dimension = |key: &str| {
+                        e[key]
+                            .as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .unwrap_or(0)
+                    };
+                    let captured = (dimension("width"), dimension("height"));
+                    let resize = rule_for(&rule_kinds, kind)
+                        .map_or(ShotResize::Original, |(_, r)| r.resize_for(captured));
                     chosen.push(StoreShot {
                         position: i as u32 + 1,
                         device: kind.clone(),
                         shot: shot.to_string(),
                         locale: locale.clone(),
-                        width: w * scale,
-                        height: h * scale,
-                        scale,
+                        captured,
+                        resize,
                         entry: e.clone(),
                     });
                 }
@@ -1912,12 +1930,31 @@ pub struct ShotRule {
     pub max_ratio: Option<f64>,
     /// Whether a capture under `min-side` is scaled up to clear it (by the smallest whole
     /// factor) rather than refused: a headless CI tablet is captured halved, and the store
-    /// checks the pixels' count, not their provenance.
+    /// checks the pixels' count. With exact `sizes`, fit other dimensions onto the smallest
+    /// permitted canvas with the capture's aspect ratio preserved.
     #[serde(default)]
     pub upscale: bool,
 }
 
 impl ShotRule {
+    fn resize_for(&self, (w, h): (u32, u32)) -> ShotResize {
+        if !self.upscale || w == 0 || h == 0 || self.sizes.contains(&(w, h)) {
+            return ShotResize::Original;
+        }
+        if let Some(&(width, height)) = self
+            .sizes
+            .iter()
+            .filter(|&&(width, height)| width > 0 && height > 0)
+            .min_by_key(|&&(width, height)| u64::from(width) * u64::from(height))
+        {
+            return ShotResize::FitCanvas(width, height);
+        }
+        match self.scale_for(w, h) {
+            1 => ShotResize::Original,
+            k => ShotResize::Upscale(k),
+        }
+    }
+
     /// The whole factor a `w`×`h` capture is scaled by to clear `min-side`, or 1: none when the
     /// rule does not allow scaling, the capture already clears the floor, or the scaled long
     /// side would pass `max-side`.
@@ -1930,9 +1967,13 @@ impl ShotRule {
             return 1;
         }
         let k = min.div_ceil(lo);
-        match self.max_side {
-            Some(max) if hi * k > max => 1,
-            _ => k,
+        if hi
+            .checked_mul(k)
+            .is_some_and(|scaled| scaled <= self.max_side.unwrap_or(u32::MAX))
+        {
+            k
+        } else {
+            1
         }
     }
 }
@@ -2224,7 +2265,7 @@ pub fn screenshot_problems(
             .filter(|s| rule_for(&kinds, &s.device).is_some_and(|(k, _)| *k == kind))
             .collect();
         for s in &mine {
-            let (w, h) = (s.width, s.height);
+            let (w, h) = s.output_size();
             let (lo, hi) = (w.min(h), w.max(h));
             if !rule.sizes.is_empty() && !rule.sizes.contains(&(w, h)) {
                 problems.push(format!(
@@ -2389,18 +2430,42 @@ fn stage_screenshots(
             )
         };
         let mut bytes = source.fetch(&shot.entry)?;
-        if shot.scale > 1 {
-            // A halved CI capture, brought up to the floor the store checks. The layout and
-            // the content are the device's own; only the raster is coarser than a native one.
-            bytes = upscale_png(&bytes, shot.scale)
-                .map_err(|e| format!("{}: scaling ×{}: {e}", shot.shot, shot.scale))?;
-            crate::ops::status(
-                "Scaled",
-                &format!(
-                    "{} ({}, {}) ×{} to {}×{} for {}",
-                    shot.shot, shot.device, shot.locale, shot.scale, shot.width, shot.height, store
-                ),
-            );
+        let (width, height) = shot.output_size();
+        // Preflight has only the index. Verify the Mac PNG's dimensions before placing it,
+        // including captures that already claim an accepted size.
+        if store_key == "mac-app-store"
+            && crate::screenshot::png_dims(&bytes) != Some(shot.captured)
+        {
+            return Err(format!(
+                "{} ({}): Mac PNG dimensions disagree with the gallery index",
+                shot.shot, shot.locale
+            ));
+        }
+        match shot.resize {
+            ShotResize::Original => {}
+            ShotResize::Upscale(k) => {
+                bytes = upscale_png(&bytes, k)
+                    .map_err(|e| format!("{}: scaling ×{k}: {e}", shot.shot))?;
+                crate::ops::status(
+                    "Scaled",
+                    &format!(
+                        "{} ({}, {}) ×{k} to {width}×{height} for {store}",
+                        shot.shot, shot.device, shot.locale
+                    ),
+                );
+            }
+            ShotResize::FitCanvas(w, h) => {
+                bytes = fit_png(&bytes, w, h, shot.entry["theme"] == "dark").map_err(|e| {
+                    format!(
+                        "{} ({}): fitting PNG to {w}×{h}: {e}",
+                        shot.shot, shot.locale
+                    )
+                })?;
+                crate::ops::status(
+                    "Fitted",
+                    &format!("{} ({}) to {w}×{h} for {store}", shot.shot, shot.locale),
+                );
+            }
         }
         let path = out.join(&rel);
         if let Some(parent) = path.parent() {
@@ -2432,6 +2497,45 @@ fn upscale_png(png: &[u8], factor: u32) -> Result<Vec<u8>, String> {
         None,
     );
     out.encode_png().map_err(|e| e.to_string())
+}
+
+/// Fit the entire capture on an opaque store canvas. Encode RGB so the PNG carries no alpha channel.
+fn fit_png(bytes: &[u8], width: u32, height: u32, dark: bool) -> Result<Vec<u8>, String> {
+    use day_vector::tiny_skia::{Color, FilterQuality, Pixmap, PixmapPaint, Transform};
+
+    let src = Pixmap::decode_png(bytes).map_err(|e| e.to_string())?;
+    let mut canvas = Pixmap::new(width, height).ok_or("invalid screenshot canvas size")?;
+    let gray = if dark { 0x25 } else { 0xef };
+    canvas.fill(Color::from_rgba8(gray, gray, gray, 255));
+    let scale = (width as f32 / src.width() as f32).min(height as f32 / src.height() as f32);
+    let x = ((width as f32 - src.width() as f32 * scale) / 2.0).round();
+    let y = ((height as f32 - src.height() as f32 * scale) / 2.0).round();
+    canvas.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..Default::default()
+        },
+        Transform::from_scale(scale, scale).post_translate(x, y),
+        None,
+    );
+    let rgb: Vec<u8> = canvas
+        .pixels()
+        .iter()
+        .flat_map(|p| [p.red(), p.green(), p.blue()])
+        .collect();
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .and_then(|mut writer| writer.write_image_data(&rgb))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(bytes)
 }
 
 /// fastlane opens its analytics session before it parses the Fastfile, so `opt_out_usage` there
@@ -3881,16 +3985,20 @@ fn screenshots_cmd(
         let shots = listing_shots(&index, t, &rules).map_err(CliError::failure)?;
         // One line per device kind: how many captures each locale contributes.
         let mut per_device: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
-        let mut scaled: BTreeMap<&str, (u32, u32, u32)> = BTreeMap::new();
+        let mut scaled: BTreeMap<&str, String> = BTreeMap::new();
         for s in &shots {
             *per_device
                 .entry(s.device.as_str())
                 .or_default()
                 .entry(s.locale.as_str())
                 .or_default() += 1;
-            if s.scale > 1 {
-                scaled.insert(s.device.as_str(), (s.scale, s.width, s.height));
-            }
+            let (w, h) = s.output_size();
+            let note = match s.resize {
+                ShotResize::Original => continue,
+                ShotResize::Upscale(k) => format!("scaled ×{k} to {w}×{h}"),
+                ShotResize::FitCanvas(..) => format!("fit to {w}×{h} where needed"),
+            };
+            scaled.insert(s.device.as_str(), note);
         }
         let summary = if per_device.is_empty() {
             "nothing declared for it in store/storefront.toml [storefront…screenshots], or \
@@ -3903,9 +4011,7 @@ fn screenshots_cmd(
                     let counts: Vec<String> =
                         locales.iter().map(|(l, n)| format!("{l} {n}")).collect();
                     match scaled.get(device) {
-                        Some((k, w, h)) => {
-                            format!("{device}: {} (scaled ×{k} to {w}×{h})", counts.join(", "))
-                        }
+                        Some(note) => format!("{device}: {} ({note})", counts.join(", ")),
                         None => format!("{device}: {}", counts.join(", ")),
                     }
                 })
@@ -4576,6 +4682,88 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[test]
+    fn mac_store_fits_window_captures_and_preserves_native_sizes() {
+        use day_vector::tiny_skia::{Color, Pixmap};
+
+        let target = crate::targets::find("macos-appkit").unwrap();
+        let rules = StoreRules::builtin();
+        let tmp = std::env::temp_dir().join(format!("day-mac-store-fit-{}", std::process::id()));
+        let input = tmp.join("x");
+        std::fs::create_dir_all(&input).unwrap();
+        let mut entries = Vec::new();
+        for (name, w, h, theme) in [
+            ("charts", 1024, 677, "dark"),
+            ("wide", 1920, 900, "light"),
+            ("native", 1440, 900, "light"),
+        ] {
+            let mut pixels = Pixmap::new(w, h).unwrap();
+            pixels.fill(Color::from_rgba8(200, 17, 50, 255));
+            pixels.save_png(input.join(format!("{name}.png"))).unwrap();
+            let mut entry = marked("macos-appkit", "default", "en", name, w, h);
+            entry["theme"] = theme.into();
+            entry["store"] = (entries.len() + 1).into();
+            entries.push(entry);
+        }
+        let gallery = index(&["en"], &entries);
+        assert_eq!(screenshot_problems(&gallery, target, rules), Vec::<String>::new());
+        let index_path = tmp.join("gallery.json");
+        std::fs::write(&index_path, gallery.to_string()).unwrap();
+        let source = ScreenshotSource::File(index_path);
+        let output = tmp.join("out");
+        let files = stage_screenshots(&source, rules, target, &output).unwrap();
+        assert_eq!(files.len(), 3);
+        for file in files {
+            let bytes = std::fs::read(&file).unwrap();
+            if file.ends_with("03-default-native.png") {
+                assert_eq!(bytes, std::fs::read(input.join("native.png")).unwrap());
+                continue;
+            }
+            assert_eq!(bytes[25], 2, "PNG color type is RGB");
+            let image = Pixmap::decode_png(&bytes).unwrap();
+            assert_eq!((image.width(), image.height()), (1280, 800));
+            let rgb = |x, y| {
+                let p = image.pixel(x, y).unwrap();
+                [p.red(), p.green(), p.blue()]
+            };
+            let content = [200, 17, 50];
+            if file.ends_with("01-default-charts.png") {
+                // 1024×677 fits at 1210×800, with 35 px on either side.
+                assert_eq!(rgb(34, 400), [0x25; 3]);
+                assert_eq!(rgb(36, 1), content);
+                assert_eq!(rgb(1243, 798), content);
+                assert_eq!(rgb(1246, 400), [0x25; 3]);
+            } else {
+                // 1920×900 fits at 1280×600, with 100 px above and below.
+                assert_eq!(rgb(640, 99), [0xef; 3]);
+                assert_eq!(rgb(1, 101), content);
+                assert_eq!(rgb(1278, 698), content);
+                assert_eq!(rgb(640, 700), [0xef; 3]);
+            }
+        }
+        for dimensions in [(0, 677), (1024, 0)] {
+            let bad = index(
+                &["en"],
+                &[marked(
+                    "macos-appkit",
+                    "default",
+                    "en",
+                    "charts",
+                    dimensions.0,
+                    dimensions.1,
+                )],
+            );
+            assert_eq!(screenshot_problems(&bad, target, rules).len(), 1);
+        }
+        std::fs::copy(input.join("native.png"), input.join("charts.png")).unwrap();
+        assert!(
+            stage_screenshots(&source, rules, target, &output)
+                .unwrap_err()
+                .contains("dimensions disagree")
+        );
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
     /// An index entry as `day screenshot index` writes it, marked for the listing.
     fn marked(
         os: &str,
@@ -4625,6 +4813,7 @@ mod tests {
             list.sort();
             let store = match platform.as_str() {
                 "ios-uikit" => "apple-app-store",
+                "macos-appkit" => "mac-app-store",
                 _ => "google-play-store",
             };
             let items: Vec<serde_json::Value> = list

@@ -66,9 +66,10 @@ Test-only path dependencies stripped during publication omit the version field t
 publishing reverse dependencies and creating cycles.
 
 Source and behavior changes between 0.x releases are still expected, and the compatibility
-promise below gives each one a warning period. Apps commit `Cargo.lock`, build with `--locked`,
-and test dependency updates before shipping. A library's lockfile does not pin its consumers'
-dependencies. Preserve the wildcard policy through 0.x releases; revisit it at 1.0.
+promise below gives each one a warning period. Store-distributed apps and Day-Showcase commit
+`Cargo.lock`, build with `--locked`, and test dependency updates before shipping. Other standalone
+Daybrite sample apps ignore the app lockfile so each fresh checkout tests the latest compatible
+published dependencies. A library's lockfile does not pin its consumers' dependencies. Preserve the wildcard policy through 0.x releases; revisit it at 1.0.
 
 ### Compatibility promise
 

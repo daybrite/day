@@ -619,6 +619,9 @@ struct ListEntry {
     supplement_heights: HashMap<u64, f64>,
     /// Row changes waiting for this turn's flush (`queue_rows`).
     pending: Option<RowWork>,
+    /// A programmatic selection waiting to be shown (`sync_list_selection`): the row indices
+    /// of the list as it will be once `pending` is applied.
+    selection: Option<Vec<c_int>>,
 }
 
 extern "C" fn on_list_activate(node: u64, row: c_int) {
@@ -787,6 +790,48 @@ fn schedule_list_scroll_row(host_key: usize, row: usize) {
     }));
 }
 
+/// Show a programmatic selection (docs/list.md "Selection"). Its indices name rows of the list
+/// as the app now has it, and a `Reload` or `Splice` of the same turn reaches the view a loop
+/// turn later (`queue_rows`). Applied at once, the selection would land on the rows the view
+/// still shows, and the splice would then carry it along with them: a row inserted at the
+/// selected index would push the highlight one row down. So the selection waits for the turn's
+/// row changes, whichever of the two patches arrived first, and goes to the view after them.
+fn sync_list_selection(host_key: usize, rows: Vec<c_int>) {
+    let known = LIST_STATE.with(|m| {
+        let mut m = m.borrow_mut();
+        let Some(st) = m.get_mut(&host_key) else {
+            return false;
+        };
+        st.selection = Some(rows);
+        true
+    });
+    if known {
+        // After a flush already posted this turn; a splice patched after this call posts its
+        // flush later, and `show_list_selection` then leaves the selection to it.
+        Qt::post(Box::new(move || show_list_selection(host_key, false)));
+    }
+}
+
+/// Hand the waiting selection to the view. `flushed` is the call from `flush_rows`, after the
+/// row changes; the posted call from `sync_list_selection` stands down while row changes still
+/// wait, because their flush makes this call again.
+fn show_list_selection(host_key: usize, flushed: bool) {
+    let waiting = LIST_STATE.with(|m| {
+        let mut m = m.borrow_mut();
+        let st = m.get_mut(&host_key)?;
+        if !flushed && st.pending.is_some() {
+            return None;
+        }
+        Some((st.host, st.selection.take()?))
+    });
+    if let Some((host, rows)) = waiting {
+        let count = c_int::try_from(rows.len()).unwrap_or(c_int::MAX);
+        // SAFETY: `host` is the list host of a live LIST_STATE entry; `rows` holds `count` ints
+        // that outlive the call (crate note "Unsafe calls").
+        unsafe { ffi::day_qt_list_set_selected(host, rows.as_ptr(), count) };
+    }
+}
+
 /// Queue a `ListPatch::Reload` or `ListPatch::Splice` for the flush on the next loop turn
 /// (one flush per turn, posted by the first patch of the turn). A row scroll asked for after
 /// the patch is posted after the flush, so it finds its row (docs/list.md "Programmatic
@@ -836,6 +881,7 @@ fn flush_rows(host_key: usize) {
         }
     }
     list_sync(host_key);
+    show_list_selection(host_key, true);
 }
 
 /// The viewport under a list resized (a legacy scroll bar came or went): the rows are laid
@@ -4158,6 +4204,7 @@ impl Toolkit for Qt {
                                 supplements_for: None,
                                 supplement_heights: HashMap::new(),
                                 pending: None,
+                                selection: None,
                             },
                         )
                     });
@@ -4702,7 +4749,7 @@ impl Toolkit for Qt {
                         // Programmatic selection sync (empty = clear): the view repaints and
                         // does not report it back.
                         let rows: Vec<c_int> = rows.iter().map(|r| *r as c_int).collect();
-                        ffi::day_qt_list_set_selected(h.0, rows.as_ptr(), rows.len() as c_int);
+                        sync_list_selection(h.0 as usize, rows);
                     }
                     Some(ListPatch::RowSizeInvalidated { cell, height }) => {
                         schedule_list_row_height(h.0 as usize, *cell, *height);

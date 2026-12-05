@@ -32,7 +32,7 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
     #[expect(
         deprecated,
         reason = "rustls 0.23.48 deprecates ring for lacking post-quantum key exchange; its \
-                  replacement, aws-lc-rs, compiles a C library that is unproven on Day's targets"
+                  replacement, aws-lc-rs, fails to build with the OHOS_NDK_HOME `day build` sets"
     )]
     let provider = rustls::crypto::ring::default_provider();
     Arc::new(

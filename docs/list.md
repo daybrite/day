@@ -912,6 +912,9 @@ Dayscript keeps the two operations separate:
 `activate` invokes the row without changing selection. An out-of-range index is ignored.
 Recordings preserve activation even when the row was already selected.
 
-AppKit plain labels inside selected native rows use the system selected text color at paint
-time, including inactive-window selection. Their normal colors are preserved for reuse and
-deselection; explicitly attributed text retains its authored run styling.
+AppKit plain labels inside a selected native row use the system selected text color at paint
+time while the selection is emphasized: the table has the keyboard focus in the key window. An
+unemphasized selection, in an inactive window or an unfocused table, keeps each label's own
+color, as AppKit's own cell views do, so a secondary caption stays secondary and a color the app
+set stays as set. Normal colors are preserved for reuse and deselection; explicitly attributed
+text retains its authored run styling.

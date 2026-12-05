@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: cron
+      cronjob: "12 4 * * *"
+    cooldown:
+      default-days: 0
+    versioning-strategy: lockfile-only
+    allow:
+      - dependency-type: all
+    groups:
+      day-crates:
+        patterns: ["day-*"]
+      dependencies:
+        patterns: ["*"]
+        exclude-patterns: ["day-*"]

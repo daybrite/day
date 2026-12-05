@@ -91,15 +91,21 @@ development defaults. Branch pushes and pull
 requests test Day main. Scheduled runs, version-tag pushes, and ordinary manual runs test
 compatible published releases. The run summary records which Day revision was used.
 
-### Keep the App Fair lock current
+### Keep the app’s Cargo.lock current
 
-The App Fair template generates `.github/dependabot.yml` with weekly checks for Cargo and
-GitHub Actions. Dependabot proposes lockfile-only Cargo updates in two groups, `day-*` crates
-and other crates, including transitive dependencies. Each PR exercises its proposed lock in CI.
-Existing apps can copy the template configuration to their default branch.
-[App Fair Dependabot configuration](https://github.com/appfair/day-appfair/blob/main/_github/dependabot.yml)
+The built-in Day app template and the App Fair template generate `.github/dependabot.yml`
+for GitHub projects. Dependabot checks the committed lockfile every calendar day, including
+weekends. The `day-crates` group covers `day-*` crates. The `dependencies` group covers the
+remaining Cargo dependencies. Both include compatible transitive updates and preserve manifest
+requirements. App Fair apps also check GitHub Actions weekly.
 
-Before tagging, stage the version or build-number change, run `git day-lock refresh`, review and
+Daybrite’s standalone sample apps, except Day-Showcase, ignore the Day app’s `Cargo.lock`.
+Their clean builds resolve the latest compatible published crates. Their daily Dependabot
+configuration uses `increase-if-necessary` so new releases within the manifest’s existing
+ranges need no pull request. Store-distributed apps and Day-Showcase keep a committed lockfile.
+[Cargo configuration for existing apps](https://github.com/daybrite/actions/blob/main/.github/actions/day-deps/dependabot.yml)
+
+For App Fair releases, stage the version or build-number change, run `git day-lock refresh`, review and
 stage `Cargo.lock`, and run `git day-lock check`. The shared hooks provide these commands.
 [Hook setup and release policy](https://github.com/daybrite/actions/blob/v1/README.md#app-release-dependencies)
 

@@ -313,6 +313,8 @@ privacy-url = { file = "privacy_url.txt", limit = 255 }
 # targets at 2560x1600 by default ([screenshots] in Day.toml), which is one of them. A desktop
 # capture has no device profile, so its kind is `default`.
 [mac-app-store.screenshots.default]
+# Fit other window sizes proportionally on the smallest listed canvas during upload staging.
+upscale = true
 label = "Mac"
 required = true
 max = 10

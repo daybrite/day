@@ -517,6 +517,7 @@ scaffolds no `store/` skeleton and lints no listing otherwise.
 |---|---|---|
 | App Store | `iphone` | 1320×2868, 1290×2796 or 1260×2736, either way up (the 6.9" sizes); at most 10 per locale |
 | App Store | `ipad` | 2064×2752 or 2048×2732, either way up (the 13" sizes); at most 10 per locale |
+| Mac App Store | `default` | 1280×800, 1440×900, 2560×1600 or 2880×1800; other window sizes fit on the 1280×800 canvas |
 | Google Play | `phone` | 1080 to 7680 px a side, the long side at most 2.3× the short; at most 8 per locale |
 | Google Play | `tablet`, `tablet-7` | the same range; the set is optional; a capture under the floor is scaled up (`upscale = true`) |
 
@@ -529,10 +530,14 @@ captured: `day devices boot` halves a headless panel past three million pixels, 
 kinds in the shipped rules) has such a capture scaled up by the smallest whole factor that
 clears the floor, ×2 to 2560×1600 here, before it is placed; the check judges the size the store
 receives, and `day store screenshots` reports the factor. A scaled capture is softer than a
-native one, which is why the key is per kind and off for the App Store, whose exact sizes a
-scale cannot hit. Every locale the index carries that the store knows needs a capture on each
+native one, which is why the key is per kind and off for iPhone and iPad. Every locale the index carries that the store knows needs a capture on each
 required device, since App Store Connect refuses a version whose localization has none; a
 device slug the store has no kind for is refused too.
+
+For Mac screenshots, `upscale = true` with exact `sizes` keeps any listed size and fits other
+captures proportionally on the smallest listed canvas. Staging centers the whole window on an
+opaque background matching the light or dark theme. The gallery retains the original PNG.
+[Apple lists the accepted Mac dimensions](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/).
 
 The shared `dayapp.yml` workflow does all of this on a tag with `store-screenshots: true`: each
 upload job takes the run's own `screenshots-<target>` artifact, indexes it, checks it, stages

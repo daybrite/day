@@ -255,6 +255,10 @@ Details that differ by platform:
 
 - **[AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")** resolves the content types at run time, because most arrived in macOS 14. On
   macOS 13 the username, password and one-time-code types apply and the others are skipped.
+  A value written through Accessibility (Voice Control, a password manager, a UI test) is an
+  edit like typing. The write goes to the field's cell, which replaces its string without
+  calling the field's delegate, so Day's cell classes override `setAccessibilityValue:` and
+  report the new text when it differs from the old.
 - **[UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")** re-enters the text when [`secure`](https://docs.rs/day-pieces/latest/day_pieces/trait.TextFieldBuilder.html#tymethod.secure) changes on a focused field, which keeps the caret
   and stops the next keystroke from clearing a field that has just turned secure.
 - **[Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")** masks with an explicit transformation method as well as the input type, so a phone

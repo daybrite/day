@@ -1995,6 +1995,35 @@ define_class!(
             }
             ok
         }
+
+        /// The field's cell class: the one that reports a value written through Accessibility
+        /// (`DayTextFieldCell`). AppKit asks the class before it builds the cell in `init`.
+        #[unsafe(method(cellClass))]
+        fn cell_class() -> &'static objc2::runtime::AnyClass {
+            <DayTextFieldCell as objc2::ClassType>::class()
+        }
+    }
+);
+
+// A text field's accessibility element is its cell, so a value an Accessibility client writes
+// (Voice Control, a password manager, a UI test; docs/textfield.md "Toolkit implementations")
+// arrives here and not at the field. AppKit then replaces the string without telling the
+// field's delegate, so the cell reports the edit itself.
+define_class!(
+    #[unsafe(super(objc2_app_kit::NSTextFieldCell))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "DayTextFieldCell"]
+    struct DayTextFieldCell;
+
+    impl DayTextFieldCell {
+        #[unsafe(method(setAccessibilityValue:))]
+        fn set_accessibility_value(&self, value: Option<&AnyObject>) {
+            let before = self.stringValue();
+            // SAFETY: forwards NSAccessibility's `setAccessibilityValue:` (one nullable object,
+            // no result) to NSTextFieldCell.
+            let _: () = unsafe { msg_send![super(self), setAccessibilityValue: value] };
+            cell_set_by_accessibility(self, &before);
+        }
     }
 );
 
@@ -2030,6 +2059,31 @@ define_class!(
             }
             ok
         }
+
+        /// The secure cell that reports a value written through Accessibility, as
+        /// `DayTextField`'s does: how a password manager fills the field.
+        #[unsafe(method(cellClass))]
+        fn cell_class() -> &'static objc2::runtime::AnyClass {
+            <DaySecureTextFieldCell as objc2::ClassType>::class()
+        }
+    }
+);
+
+define_class!(
+    #[unsafe(super(objc2_app_kit::NSSecureTextFieldCell))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "DaySecureTextFieldCell"]
+    struct DaySecureTextFieldCell;
+
+    impl DaySecureTextFieldCell {
+        #[unsafe(method(setAccessibilityValue:))]
+        fn set_accessibility_value(&self, value: Option<&AnyObject>) {
+            let before = self.stringValue();
+            // SAFETY: forwards NSAccessibility's `setAccessibilityValue:` (one nullable object,
+            // no result) to NSSecureTextFieldCell.
+            let _: () = unsafe { msg_send![super(self), setAccessibilityValue: value] };
+            cell_set_by_accessibility(self, &before);
+        }
     }
 );
 
@@ -2056,6 +2110,22 @@ fn field_gained_focus(node: NodeId) {
     // Guard only the sink dispatch: the responder change already happened, so a contained
     // panic must not flip the answer AppKit acts on.
     ffi_guard::contain((), || emit(node, Event::FocusChanged(true)));
+}
+
+/// Report the text an Accessibility client wrote into a text field's cell. AppKit replaces the
+/// string without telling the field's delegate, so no `controlTextDidChange:` follows and the
+/// app's binding would keep the old text while the field shows the new. A write that changes
+/// nothing reports nothing, as typing the same text would not.
+fn cell_set_by_accessibility(cell: &objc2_app_kit::NSCell, before: &NSString) {
+    let after = cell.stringValue();
+    if after.isEqualToString(before) {
+        return;
+    }
+    // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
+    let Some(node) = unsafe { cell.controlView() }.and_then(|view| text_field_node(&view)) else {
+        return;
+    };
+    ffi_guard::contain((), || emit(node, Event::TextChanged(after.to_string())));
 }
 
 /// The node a `text_field`'s view reports against, or `None` when the view is not one
@@ -2255,12 +2325,14 @@ define_class!(
             if !self.ivars().has_runs.get() {
                 while let Some(view) = ancestor {
                     if let Some(row) = view.downcast_ref::<objc2_app_kit::NSTableRowView>() {
-                        if row.isSelected() {
-                            selection_color = Some(if row.isEmphasized() {
-                                    objc2_app_kit::NSColor::alternateSelectedControlTextColor()
-                                } else {
-                                    objc2_app_kit::NSColor::unemphasizedSelectedTextColor()
-                                });
+                        // The accent fill of a focused table's selection takes the selected-text
+                        // color for every label on it. An unemphasized selection (the window or
+                        // the table is not key) is a quiet fill, and AppKit's own cells keep
+                        // their colors on it: a secondary caption stays secondary, and a color
+                        // the app chose stays its own.
+                        if row.isSelected() && row.isEmphasized() {
+                            selection_color =
+                                Some(objc2_app_kit::NSColor::alternateSelectedControlTextColor());
                         }
                         break;
                     }
