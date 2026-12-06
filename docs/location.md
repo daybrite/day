@@ -15,7 +15,7 @@ directions, or position tracking when the person grants access and the device ca
 
 `day-part-location` provides location updates with selectable accuracy, so an app can balance
 precision and battery use. Request [location permission](/docs/reference/permissions) separately
-before starting.
+before starting a coordinate watch.
 
 ## Add to your app
 
@@ -28,12 +28,26 @@ cargo add 'day-part-location@0.*'
 The implementation is selected by the compilation target; no toolkit feature flags
 or dependency entry in `Day.toml` are needed.
 
-Declare the required capabilities and usage explanations in [Day.toml permissions](/docs/reference/permissions#declare-before-you-ask).
+For coordinate fixes, declare the required capabilities and usage explanations in [Day.toml permissions](/docs/reference/permissions#declare-before-you-ask).
 
 | Platforms / toolkits | Availability |
 | --- | --- |
 | [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit"), [iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit"), [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material"), [HarmonyOS](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui"), Web | Location APIs are present; permission and an available positioning source are required. Device delivery remains unverified. |
 | [Windows](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui"), [Linux](https://daybrite.dev/docs/reference/platforms "toolkit:linux-gtk,linux-qt") ([GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") / [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt")) | No location implementation. |
+
+## Estimate the country
+
+Call [`geoguess::estimate()`](https://docs.rs/day-part-location/latest/day_part_location/geoguess/fn.estimate.html) for up to five ranked country or territory codes. This synchronous snapshot works before location access is granted. It reads local settings and makes no network requests. Each candidate carries a heuristic confidence percentage and the sources supporting it. Missing evidence and unlisted countries account for the balance. An empty list means the device supplied too little information.
+
+On iOS and macOS the inputs are the named time zone, region, preferred languages and public addresses on active physical interfaces. An addressed tunnel suppresses IP evidence. Android also supplies serving-network and SIM countries when available. The SIM identifies the carrier’s home country. Multiple slots on the same network count once. On the web the host supplies the browser’s languages and named time zone. Other targets use the process locale and time zone when available.
+
+The 64 KiB IPv4 table and 3.6 KiB IPv6 table derive from the public-domain [user-country dataset](https://github.com/sapics/ip-location-db/tree/main/user-country). They describe the network associated with a local address. Roaming and relays can place the device elsewhere. The [generation notes](https://github.com/daybrite/day/blob/main/crates/day-part-location/tools/DATA.md) identify the sources and conversion rules.
+
+## Geocode a place
+
+Use [`geocoder::forward()`](https://docs.rs/day-part-location/latest/day_part_location/geocoder/fn.forward.html) for an address and [`geocoder::reverse()`](https://docs.rs/day-part-location/latest/day_part_location/geocoder/fn.reverse.html) for coordinates. Each delivers one result on an unspecified thread. A successful query may return zero places. Matches contain coordinates and the address components the provider supplied. Move results into UI state before formatting them.
+
+Apple platforms use Core Location’s `CLGeocoder`. Android uses `android.location.Geocoder`, with a worker for blocking calls before API 33. These services can send the query to their provider and can be unavailable or rate limited. Other platforms report `geocoder::Error::Unavailable`. Supplying an address or a coordinate does not itself acquire device location. To name the device’s position, obtain a permitted fix first. Reuse a name for nearby fixes to limit provider requests.
 
 ## Authoring
 
@@ -140,5 +154,4 @@ passes across alongside the value.
 The crate registers nothing in any `RENDERERS` slice. It contributes its Android Java shim through
 `[package.metadata.day.android]` and its `CoreLocation` link through `[package.metadata.day.ios]`,
 with no edits to any core Day crate. It is the first **part** to define an Objective-C class
-(`objc2::define_class!`), which pieces have always done. Its `permissions = []` entry is empty
-because the app declares location in its own `Day.toml`. See [extending](extending.md).
+(`objc2::define_class!`), which pieces have always done. The Android contribution declares normal network-state access for passive IP hints. The app declares location access for coordinate fixes in its own `Day.toml`. See [extending](extending.md).

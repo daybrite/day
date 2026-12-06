@@ -26,6 +26,8 @@ license.workspace = true
 # (`Permission::Location`). Keeping them separate means neither crate depends on the other.
 
 [dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 
 # Apple: raw `objc2` + `block2`, no framework wrapper crates, the same budget day-part-permissions
 # and day-part-connectivity keep. Unlike an authorization read, position updates need a delegate, so this
@@ -43,16 +45,21 @@ day-bridge = { workspace = true }
 
 # --- Android backend contribution (docs/extending.md) ---
 [package.metadata.day.android]
-java = ["src/DayLocation.java"]
+java = ["src/DayLocation.java", "src/DayGeocoder.java"]
 # Location is a runtime permission the app declares (docs/permissions.md); this crate never forces
 # one into an app's manifest.
-permissions = []
+# Local link addresses only, an install-time permission with no prompt.
+permissions = ["android.permission.ACCESS_NETWORK_STATE"]
 
 # --- iOS framework linking (docs/extending.md) ---
 [package.metadata.day.ios]
-frameworks = ["CoreLocation"]
+frameworks = ["CoreLocation", "Contacts"]
+
+[package.metadata.day.macos]
+frameworks = ["CoreLocation", "Contacts"]
 
 [build-dependencies]
+cc = { workspace = true }
 day-build = { workspace = true }
 
 [lints]

@@ -27,11 +27,18 @@
 //! machinery that requests it. Every mobile OS also needs a build-time declaration, which
 //! `[permissions]` in Day.toml generates (docs/permissions.md).
 //!
+//! [`geoguess::estimate`] ranks countries offline from settings and local network signals.
+//! [`geocoder::forward`] and [`geocoder::reverse`] look up supplied addresses and coordinates.
+//! These operations can be used independently of a position watch.
+//!
 //! # Threading
 //!
 //! Callbacks run on an unspecified thread (the platform's delivery thread natively, the sole
 //! browser thread on the web), so deliver into UI state with a `day_reactive::Setter`, exactly as
 //! `day-part-http` and `day-part-sensors` document.
+
+pub mod geocoder;
+pub mod geoguess;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 

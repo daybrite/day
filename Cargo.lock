@@ -767,11 +767,14 @@ dependencies = [
 name = "day-part-location"
 version = "0.7.17"
 dependencies = [
+ "cc",
  "day-bridge",
  "day-build",
  "day-platform-android",
  "objc2",
  "objc2-foundation",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

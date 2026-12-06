@@ -12,7 +12,7 @@
 //! so the shim passes both the value and the flag and this file rebuilds the `Option`s.
 
 use day_platform_android::jni::Env;
-use day_platform_android::jni::objects::JClass;
+use day_platform_android::jni::objects::{JClass, JString};
 use day_platform_android::jni::sys::{jdouble, jint, jlong};
 use day_platform_android::{java, vm_ready};
 
@@ -22,6 +22,8 @@ day_platform_android::java_class! {
     DayLocation => dev.daybrite.day.location.DayLocation,
     methods {
         static fn isAvailable() -> jboolean,
+        static fn countrySignals() -> JString,
+        static fn geocode(id: jlong, address: JString, lat: jdouble, lon: jdouble),
         static fn start(best: jboolean),
         static fn stop(),
     },
@@ -32,8 +34,24 @@ day_platform_android::java_class! {
             has_altitude: jint, has_accuracy: jint, has_vertical_accuracy: jint, has_speed: jint,
             has_course: jint,
         ),
+        static fn nativePlaces(id: jlong, status: jint, json: JString),
         static fn nativeError(code: jint),
     },
+}
+
+pub(crate) fn country_signals() -> String {
+    java(|env| DayLocation::countrySignals(env)?.try_to_string(env)).unwrap_or_default()
+}
+
+pub(crate) fn geocode(id: i64, address: Option<&str>, lat: f64, lon: f64) {
+    if java(|env| {
+        let address = env.new_string(address.unwrap_or_default())?;
+        DayLocation::geocode(env, id, &address, lat, lon)
+    })
+    .is_none()
+    {
+        crate::geocoder::native::finish(id, 1, "");
+    }
 }
 
 pub fn is_available() -> bool {
@@ -50,6 +68,18 @@ pub fn stop() {
 
 impl DayLocationNativeInterface for DayLocationAPI {
     type Error = day_platform_android::jni::errors::Error;
+
+    fn nativePlaces<'l>(
+        env: &mut Env<'l>,
+        _class: JClass<'l>,
+        id: jlong,
+        status: jint,
+        json: JString<'l>,
+    ) -> Result<(), Self::Error> {
+        let text = json.try_to_string(env).unwrap_or_default();
+        crate::geocoder::native::finish(id, status, &text);
+        Ok(())
+    }
 
     /// The shim's position callback.
     fn nativeFix<'l>(

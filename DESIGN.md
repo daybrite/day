@@ -4723,6 +4723,8 @@ Two package kinds share the mechanism:
   needs no part. The wall clock itself is `day::now_epoch_secs()` / `now_epoch_millis()`, from
   day-spec, on every target including wasm.)
 
+  `day-part-location::geoguess::estimate()` is a one-shot, offline country ranking independent of coordinate watches and permission requests. It combines OS settings with available cellular and public-interface prefix evidence. Scores reserve weight for unknown countries. The separate `geocoder` module sends an explicit address or coordinate to the Apple or Android platform geocoder and delivers matching places asynchronously. See [country estimates and geocoding](docs/location.md#estimate-the-country).
+
   The keychain's `backend()` identifies its selected storage implementation independently of
   runtime availability: Linux reports `secret-service` even without a reachable session service,
   while `support()` reports `Unsupported`. `none` identifies the unsupported implementation.

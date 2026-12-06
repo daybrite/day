@@ -30,15 +30,18 @@ unsafe extern "C" {
 }
 
 pub fn is_available() -> bool {
+    // SAFETY: The host capability query has no pointers or side effects.
     unsafe { day_dom_geo_available() != 0 }
 }
 
 pub fn start(acc: Accuracy) {
     let high = u32::from(acc == Accuracy::Best);
+    // SAFETY: The host accepts a scalar accuracy flag and owns the browser watch.
     unsafe { day_dom_geo_start(high) };
 }
 
 pub fn stop() {
+    // SAFETY: The host clears its own watch and accepts repeated stops.
     unsafe { day_dom_geo_stop() };
 }
 

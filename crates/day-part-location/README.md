@@ -5,7 +5,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # day-part-location
 
-Read the device’s position once or subscribe to location updates.
+Estimate the country on-device, read the device’s position once, or subscribe to location updates. On Apple and Android platforms, look up an address or reverse-geocode a coordinate with the native geocoder.
 
 [Day](https://daybrite.dev/docs/) is a Rust framework for building apps with native desktop and
 mobile controls, plus HTML controls on the web.

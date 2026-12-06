@@ -36,13 +36,13 @@ pub fn start(acc: Accuracy) {
         Item::End => {}
     });
     match started {
-        Ok(token) => *STREAM.lock().unwrap_or_else(|p| p.into_inner()) = Some(token),
+        Ok(token) => *crate::lock(&STREAM) = Some(token),
         Err(e) => crate::deliver(Err(LocationError::Io(e.to_string()))),
     }
 }
 
 pub fn stop() {
-    if let Some(token) = STREAM.lock().unwrap_or_else(|p| p.into_inner()).take() {
+    if let Some(token) = crate::lock(&STREAM).take() {
         watch_native_stop(token);
         stop_native();
     }

@@ -16,6 +16,17 @@
 package dev.daybrite.day.location;
 
 import android.content.Context;
+import android.app.LocaleManager;
+import android.content.res.Resources;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Build;
+import android.os.LocaleList;
+import android.telephony.TelephonyManager;
+import java.util.TimeZone;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -43,6 +54,52 @@ public final class DayLocation {
         int hasAltitude, int hasAccuracy, int hasVerticalAccuracy, int hasSpeed, int hasCourse);
 
     private static native void nativeError(int code);
+
+    static native void nativePlaces(long id, int status, String json);
+
+    public static void geocode(long id, String address, double lat, double lon) {
+        DayGeocoder.lookup(DayRuntime.ctx, id, address, lat, lon);
+    }
+
+    public static String countrySignals() {
+        StringBuilder result = new StringBuilder("zone=").append(TimeZone.getDefault().getID());
+        Context ctx = DayRuntime.ctx;
+        LocaleList locales = Resources.getSystem().getConfiguration().getLocales();
+        if (ctx != null && Build.VERSION.SDK_INT >= 33) {
+            LocaleManager manager = ctx.getSystemService(LocaleManager.class);
+            if (manager != null) locales = manager.getSystemLocales();
+        }
+        for (int i = 0; i < locales.size(); i++) {
+            result.append("\nlocale=").append(locales.get(i).toLanguageTag());
+        }
+        if (ctx == null) return result.toString();
+        TelephonyManager tm = ctx.getSystemService(TelephonyManager.class);
+        if (tm != null) {
+            try {
+                result.append("\nnetwork=").append(tm.getNetworkCountryIso());
+                if (Build.VERSION.SDK_INT >= 30) {
+                    int slots = tm.getActiveModemCount();
+                    for (int i = 0; i < slots; i++) result.append("\nnetwork=").append(tm.getNetworkCountryIso(i));
+                }
+            } catch (UnsupportedOperationException | SecurityException | IllegalArgumentException ignored) {
+                // Wi-Fi-only devices and temporarily unavailable radios still have settings.
+            }
+            try { result.append("\nsim=").append(tm.getSimCountryIso()); }
+            catch (UnsupportedOperationException | SecurityException ignored) { }
+        }
+        ConnectivityManager cm = ctx.getSystemService(ConnectivityManager.class);
+        if (cm != null) try {
+            Network network = cm.getActiveNetwork();
+            NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+            if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                LinkProperties link = cm.getLinkProperties(network);
+                if (link != null) for (LinkAddress a : link.getLinkAddresses()) {
+                    result.append("\nip=").append(a.getAddress().getHostAddress().split("%", 2)[0]);
+                }
+            }
+        } catch (SecurityException ignored) { } // Standalone hosts can omit ACCESS_NETWORK_STATE.
+        return result.toString();
+    }
 
     private static LocationManager manager() {
         Context ctx = DayRuntime.ctx;
