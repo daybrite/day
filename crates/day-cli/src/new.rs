@@ -4123,7 +4123,14 @@ mod scaffold_tests {
         };
         let with = render_app(&spec(true), None).expect("renders");
         let with_paths = paths(&with);
-        for expected in [".gitignore", ".github/workflows/ci.yml"] {
+        // Every file the repository adds. Declining it removes these and nothing else, so a
+        // template file added under `.github/` belongs in this list.
+        let git_facing = [
+            ".gitignore",
+            ".github/dependabot.yml",
+            ".github/workflows/ci.yml",
+        ];
+        for expected in git_facing {
             assert!(
                 with_paths.iter().any(|p| p == expected),
                 "{expected} missing"
@@ -4136,7 +4143,12 @@ mod scaffold_tests {
                 "{path} in a scaffold without a repository"
             );
         }
-        assert_eq!(without.len() + 2, with.len(), "{:?}", paths(&without));
+        let kept: Vec<String> = with_paths
+            .iter()
+            .filter(|p| !git_facing.contains(&p.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(paths(&without), kept);
         let readme = |rendered: &[(String, Vec<u8>)]| -> String {
             let (_, bytes) = rendered
                 .iter()
