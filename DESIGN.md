@@ -3028,7 +3028,10 @@ in the platform's own place for that kind of file. Application Support and Cache
 platforms (inside the container when sandboxed, because `HOME` is the container there),
 `%LOCALAPPDATA%` for data and caches and the roaming `%APPDATA%` for settings on Windows, the
 XDG base directories on Linux and the BSDs, and the directories the Android and HarmonyOS hosts
-pass as `DAY_DATA_DIR` / `DAY_CACHE_DIR`. XDG variables count only where they are the
+provide. Android also resolves the application's files and cache directories from its application
+context before starting process services, including when WorkManager starts the process before
+its first Activity. Explicit `DAY_DATA_DIR` and `DAY_CACHE_DIR` overrides take precedence.
+XDG variables count only where they are the
 convention, so a Finder or Start-menu launch and a terminal launch open the same files.
 `DAY_DATA_DIR` relocates all three for tests. `data_dir_for(app_id)` resolves another app's,
 for a host of several apps (the crash reporter's store, a day-lite superapp) and for
@@ -3557,6 +3560,10 @@ to update and are ignored; the selected destination's navigation host owns its t
 > - **Typed routes.** `day::routes! { enum Section { Controls => "controls", … } }` declares
 >   the destinations; deep links, dayscript `navigate`, and `current_route()` all speak the
 >   same keys, compile-checked.
+>   A `.local()` selector puts its pages in a reactive scope that excludes descendant
+>   controllers from the app route. Each window still owns its selection, drill-down history,
+>   and native Back behavior. Links can address the primary routed window while a secondary
+>   window contains a stack with the same route keys.
 > - **`nav(signal)`** — one signal of the active destination, presented per platform and
 >   `NavStyle` (desktop sidebar + detail split, mobile list-push, tabs, segmented);
 >   `Cap::NavSplit`/`Cap::NavHeader` let pages adapt to what the toolkit provides.
@@ -3611,6 +3618,9 @@ to update and are ignored; the selected destination's navigation host owns its t
 >   `Emulated` on ios-uikit (`UISplitViewController` triple-column, merged into the stack at
 >   compact width, interposed by `NavPatch::ListInStack` and gated by the app's
 >   `ContentList::detail_visible(sig)` binding), composed by the nav host everywhere else.
+>   The composed pair follows the destination page's measured width. When a sidebar leaves
+>   less than the list's preferred width plus 200pt for the detail, the destination uses the
+>   same gated push flow as a phone. A resize of the open editor can restore both columns.
 >   `ContentList::only_for(pred)` collapses the pane per destination (`NavPatch::ListVisible`;
 >   the pane's options are one `ContentList` value since 2026-10).
 >   Outcome (2026-09): Qt answers `Native` too — the middle pane of its three-pane
@@ -4973,7 +4983,9 @@ value = "ffmpeg"
 
 `[package.metadata.day.permissions]` is machine-facing only: a library declares WHICH permissions it
 needs, never the user-facing reason, which is app copy and lives in the app's `[permissions]` table
-in Day.toml. A contribution the app has given no reason for is a hard build error on iOS and
+in Day.toml. A permission's explicit platform list applies to dependency contributions too.
+An app may declare notifications only on Android when its iOS badge uses the local notification
+API. A contribution the app has given no reason for is a hard build error on iOS and
 HarmonyOS — the alternative is an app that builds and then terminates on a device.
 
 Qt/WinUI/ArkUI native halves are C++ compiled by the crate's own `build.rs` (the `-sys`
@@ -9510,7 +9522,15 @@ it installed. Android answers `NavReorder` Unsupported to keep Material's Naviga
 `ListReorder` stays native. An adaptive host keeps its selected section out of fragment
 history (compact Back clears the selection and closes the locked pane); nested pages keep
 FragmentManager history and predictive Back, and a native pop's acknowledgement belongs to the
-page it removed. Real-touch coverage lives in Day-News `tests/android-navigation.py`. A
+page it removed. Each Material navigation host owns its pages in a child FragmentManager.
+When a Settings cover closes, releasing its host discards its page history. Temporary
+view detachment preserves that history. Android sends Back to the primary fragment for the
+most recently pushed visible stack, including the underlying stack when a cover closes.
+After Android saves an Activity, the host queues page changes in order and applies them
+when its fragment starts again. A recreated Activity rebuilds its navigation from the
+Day model. Warm intents and window insets resolve against a live host in that Activity.
+The native `NavHostInstrumentation` test covers overlapping stacks, reattachment, and Back
+after either stack is released. Real-touch coverage lives in Day-News `tests/android-navigation.py`. A
 proposed follow-up for compact predictive Back and fold-aware pane placement, not implemented,
 is [docs/android-adaptive-navigation-proposal.md](docs/android-adaptive-navigation-proposal.md).
 
@@ -9686,8 +9706,10 @@ presentation; Day-Showcase no longer opts into it or restores disclosure prefere
 
 `day-core::services` holds link-time initializers for optional process services. UIKit calls the
 registry during application launch, before scene construction. Material calls it after attaching
-the JVM and class loader. Initializers run once per process, return promptly, and cannot access a
-reactive tree. [Background scheduling](docs/background.md), [Bluetooth](docs/bluetooth.md), and
+the JVM, installing the class loader, and resolving the application's private files and cache
+directories. A WorkManager job that starts the process before an Activity sees the same
+persistent storage as the foreground UI. Initializers run once per process, return promptly,
+and cannot access a reactive tree. [Background scheduling](docs/background.md), [Bluetooth](docs/bluetooth.md), and
 [push notifications](docs/push.md) remain optional packages; core supplies startup hooks rather
 than depending on their platform SDKs.
 

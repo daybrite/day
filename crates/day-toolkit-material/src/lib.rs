@@ -2357,6 +2357,7 @@ mod imp {
         static fn presentPrompt(req: jlong, title: JString, message: JString, placeholder: JString, initial: JString, ok: JString, cancel: JString),
         static fn readNative(v: android.view.View) -> JString[],
         static fn reduceMotion() -> jboolean,
+        static fn releaseView(view: android.view.View),
         static fn removeChild(child: android.view.View),
         static fn reorderNavSuite(suite: android.view.View, order: JString),
         static fn requestFrame(token: jlong),
@@ -6048,7 +6049,7 @@ mod imp {
                 });
                 LIST_AUTOMATIC.with(|m| m.borrow_mut().remove(&nid));
             }
-            bridge(|env| DayBridge::removeChild(env, h.0.as_obj()));
+            bridge(|env| DayBridge::releaseView(env, h.0.as_obj()));
         }
 
         fn insert(&mut self, parent: &AHandle, child: &AHandle, _index: usize) {

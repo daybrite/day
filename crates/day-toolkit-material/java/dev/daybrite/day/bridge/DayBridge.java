@@ -4060,6 +4060,11 @@ public final class DayBridge extends DayRuntime {
         addChild(parent, child);
     }
 
+    public static void releaseView(View view) {
+        if (view instanceof DayNavHost) ((DayNavHost) view).release();
+        removeChild(view);
+    }
+
     public static void removeChild(View child) {
         // See addChild: a presented cover shell is native-owned.
         if (child instanceof DayCover && ((DayCover) child).presented) return;
@@ -4259,34 +4264,31 @@ public final class DayBridge extends DayRuntime {
      *  its own per-mount tables in `init` for the same reason; these are their Java twins.
      *
      *  Without this a recreation (the theme switch, docs/settings.md "Appearance on Android")
-     *  left the toolbar slot and `DayNavHost.active` on the destroyed activity's host. The weak
+     *  left the toolbar slot on the destroyed activity's host. The weak
      *  reference stays live until a collection happens to run, so the new tree's first host
      *  never claimed the bar (the slot looked taken), and every setWindowToolbar after it painted
      *  onto a view no window showed: the app bar came up with no items and none ever returned. */
     static void beginMount() {
         toolbarHosts.clear();
         windowToolbarSpecs.clear();
-        DayNavHost.active = null;
-        // The FragmentManager also restored the previous activity's PageFragments and their
-        // back-stack entries from the saved instance state: content-less zombies, since a
-        // page's view is Rust-owned and never saved. Left in place, a zombie entry carries the
-        // same `day-nav-<node>-<depth>` name the new host gives its own push, so the first pop
-        // (inclusive, by name) took both entries at once, and the root came back laid out in
-        // full, every row with its frame, yet drawing nothing: a blank navigation list after
-        // a theme switch on a pushed page. Clear them before the new tree's hosts register
-        // their own; at this point nothing of the new tree has been added yet.
+        // The Day tree builds its pages again after Activity recreation. Restored Day
+        // fragments have no retained content; removing their owner drops their child stack.
         if (!(ctx instanceof androidx.fragment.app.FragmentActivity)) return;
         androidx.fragment.app.FragmentManager fm =
                 ((androidx.fragment.app.FragmentActivity) ctx).getSupportFragmentManager();
         try {
-            if (fm.getBackStackEntryCount() > 0) {
-                fm.popBackStackImmediate(null,
-                        androidx.fragment.app.FragmentManager.POP_BACK_STACK_INCLUSIVE);
+            // Older Day builds stored their transactions on the Activity itself. Pop
+            // only exposed legacy Day entries; app/library transactions remain their own.
+            while (fm.getBackStackEntryCount() > 0) {
+                int last = fm.getBackStackEntryCount() - 1;
+                String name = fm.getBackStackEntryAt(last).getName();
+                if (name == null || !name.startsWith("day-nav-")) break;
+                fm.popBackStackImmediate();
             }
             androidx.fragment.app.FragmentTransaction tx = null;
             for (androidx.fragment.app.Fragment f : fm.getFragments()) {
-                if (f instanceof DayNavHost.PageFragment
-                        && ((DayNavHost.PageFragment) f).content == null) {
+                if ((f instanceof DayNavHost.StackFragment && ((DayNavHost.StackFragment) f).content == null)
+                        || (f instanceof DayNavHost.PageFragment && ((DayNavHost.PageFragment) f).content == null)) {
                     if (tx == null) tx = fm.beginTransaction().setReorderingAllowed(true);
                     tx.remove(f);
                 }

@@ -647,7 +647,9 @@ to arbitrate, only this string adapter for addressing.
 route, so *two* [`nav`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav.html)/tabs at the **same level** (a filter tab strip beside a main tab bar)
 both feed [`current_route()`](https://docs.rs/day-pieces/latest/day_pieces/fn.current_route.html): you get `section/mainKey/filterKey`, and [`navigate("filterKey")`](https://docs.rs/day-pieces/latest/day_pieces/fn.navigate.html) is
 ambiguous. Mark all but the primary one [`.local()`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.local); it then drives its own signal without touching
-the route. A nav host nested one level *deeper* (a `Tabs` inside a `Sidebar` section) is the
+the route. Its descendant stacks, selectors, and covers also keep their history local. Their
+native controls and bound state continue to work. App route links address the routed hierarchy.
+A nav host nested one level *deeper* inside a routed section (a `Tabs` inside a `Sidebar`) is the
 opposite case and should stay routed; that cascade is what nesting is for. In debug builds,
 two routed one-of-N surfaces at the same level log a warning naming this fix.
 
@@ -880,8 +882,9 @@ nav(section).style(NavStyle::Sidebar)
   controllers and moves the pages across, which is what SwiftUI does when a
   `NavigationSplitView` changes column count. Day's handle for the host is a container the
   split's view fills, so the rebuild never touches the tree. `Unsupported` (everything else): the nav host
-  composes the list beside each list-backed destination while split, and as the root layer of
-  the gated push flow while compact.
+  composes the list beside each list-backed destination when its allocated page fits the list's
+  preferred width plus 200pt for the detail. A narrower destination uses the gated push flow,
+  including a foldable that can tile its sidebar but has room for only one more column.
 - **[`ContentList::detail_visible`](https://docs.rs/day-pieces/latest/day_pieces/struct.ContentList.html#method.detail_visible) is the compact flow's gate**, two-way like every binding. Wide layouts
   never gate on it (the detail pane is always on screen, showing the app's empty state until a
   row is chosen), but a back still treats it as the open layer: while it is `true` beside the

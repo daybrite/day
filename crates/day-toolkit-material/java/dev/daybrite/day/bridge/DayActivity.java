@@ -176,7 +176,7 @@ public class DayActivity extends androidx.fragment.app.FragmentActivity {
                     root.setLayoutParams(lp);
                 }
                 if (edgeToEdge) {
-                    DayNavHost.onStatusInset(statusInsetPx);
+                    DayNavHost.onStatusInset(self, statusInsetPx);
                     reportTopInset();
                 }
                 // The system bars may have hidden or shown (docs/windows.md, fullscreen).
@@ -255,7 +255,7 @@ public class DayActivity extends androidx.fragment.app.FragmentActivity {
      *  remain margin-clamped, so they report zero. No-op before nativeStart. */
     static void reportTopInset() {
         if (!edgeToEdge || !DayBridge.started) return;
-        int top = statusInsetPx + DayNavHost.immersiveTopExtraPx();
+        int top = statusInsetPx + DayNavHost.immersiveTopExtraPx((DayActivity) DayBridge.primaryActivity.get());
         DayBridge.nativeOnEvent(0, DayBridge.K_SAFE_AREA, 0, top + ",0,0,0");
     }
 
@@ -704,7 +704,7 @@ public class DayActivity extends androidx.fragment.app.FragmentActivity {
         if (openDocumentIntent(intent)) return;
         if (openShareIntent(intent)) return;
         android.net.Uri data = intent.getData();
-        DayNavHost nav = DayNavHost.active;
+        DayNavHost nav = DayNavHost.visibleHost(this);
         if (data != null) {
             // kind 7 = deep link; the nav host piece handles RouteRequested.
             DayBridge.nativeOnEvent(nav == null ? 0 : nav.hostNode, DayBridge.K_DEEPLINK, 0.0, data.toString());

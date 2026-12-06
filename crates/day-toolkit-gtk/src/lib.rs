@@ -2217,7 +2217,7 @@ const NAV_SIDEBAR_W: f64 = day_spec::NAV_SIDEBAR_WIDTH;
 /// The detail pane's minimum: the room a window must keep for the destination beside its
 /// panes. Below it the panes' honest minimums no longer fit, and the sidebar collapses to make
 /// room (`NavSplit::fit`).
-const NAV_DETAIL_MIN_W: f64 = 200.0;
+use day_spec::NAV_DETAIL_MIN_W;
 
 /// The room a collapsed sidebar waits for before coming back, past its own width: a resize
 /// that stops exactly at the threshold flips neither way, and one that crosses it does not

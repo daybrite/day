@@ -58,3 +58,12 @@ initial half height, expansion and visible content viewport, inside touch owners
 opt-in outside dismissal, the dismissal shield, release of the touch barrier after closing,
 and reopening at half height. The fixture records dismissal requests; app-level tests must
 also verify that the binding closes the sheet and retains the reader's position.
+
+## Navigation host disposal
+
+`--test NavHost` pushes pages on two live navigation hosts. Android's system Back must
+return to the underlying page when one host closes or reaches its root. The same test
+temporarily detaches and reattaches a host, hides a guarded host, pushes twice on
+different stacks in the same event, and releases an older host while a sibling still has
+two pages to pop. It sends the Activity to Home, changes the requested pages after Android
+saves the Activity, then returns and checks that both restored pages respond to Back.

@@ -529,6 +529,9 @@ pub const NAV_LIST_WIDTH: f64 = 300.0;
 pub const NAV_LIST_MIN_W: f64 = 220.0;
 pub const NAV_LIST_MAX_W: f64 = 560.0;
 
+/// Minimum usable width of a detail beside a navigation content list.
+pub const NAV_DETAIL_MIN_W: f64 = 200.0;
+
 /// Reserved id for window-level events (resize, lifecycle): day-core routes it to the root.
 pub const WINDOW_NODE: NodeId = NodeId(u64::MAX);
 

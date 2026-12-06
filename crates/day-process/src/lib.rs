@@ -293,10 +293,41 @@ pub mod storage {
         };
     }
 
+    #[cfg(target_os = "android")]
+    static HOST_DIRS: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
+
+    /// Supply the application's private storage roots during Android process startup, including
+    /// a `WorkManager` launch before the first Activity. Explicit directory overrides take precedence.
+    #[cfg(target_os = "android")]
+    pub fn initialize_android_directories(data: PathBuf, cache: PathBuf) {
+        if data.is_absolute() && cache.is_absolute() {
+            let _ = HOST_DIRS.set((data, cache));
+        }
+    }
+
     /// An environment variable naming a directory: set, non-empty and absolute, else ignored.
+    fn absolute_env_dir(name: &str) -> Option<PathBuf> {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    }
+
+    #[cfg(not(target_os = "android"))]
+    use absolute_env_dir as env_path;
+
+    #[cfg(target_os = "android")]
     fn env_path(name: &str) -> Option<PathBuf> {
-        let path = PathBuf::from(std::env::var_os(name)?);
-        path.is_absolute().then_some(path)
+        absolute_env_dir(name).or_else(|| {
+            let (data, cache) = HOST_DIRS.get()?;
+            match name {
+                "DAY_DATA_DIR" => Some(data.clone()),
+                // An explicit data override relocates the cache too unless it has its own override.
+                "DAY_CACHE_DIR" if absolute_env_dir("DAY_DATA_DIR").is_none() => {
+                    Some(cache.clone())
+                }
+                _ => None,
+            }
+        })
     }
 
     /// One folder name: no separators, no `.`/`..`, nothing a filesystem rejects.

@@ -323,6 +323,21 @@ day_reactive::tls_slots! { nav;
         RefCell::new(std::collections::HashMap::new());
 }
 
+/// A local selector and every destination it builds keep their own model and
+/// native Back owners, independent of the app's externally addressable route.
+#[derive(Clone, Copy)]
+struct LocalNavigation;
+
+fn participates_in_app_route() -> bool {
+    Scope::current().use_context::<LocalNavigation>().is_none()
+}
+
+fn note_selection(key: &str, label: Option<&str>) {
+    if participates_in_app_route() {
+        day_core::note_navigation(key, label);
+    }
+}
+
 /// Build `f` with `gate` deciding whether what it builds counts as on screen (`NAV_PAGE_ACTIVE`).
 fn with_page_active<R>(gate: Rc<dyn Fn() -> bool>, f: impl FnOnce() -> R) -> R {
     NAV_PAGE_ACTIVE.with(|s| s.borrow_mut().push(gate));
@@ -522,6 +537,9 @@ fn register_route_surface_in_layer(
     enter: impl Fn(&str) -> bool + 'static,
     segments: impl Fn() -> Vec<String> + 'static,
 ) {
+    if !participates_in_app_route() {
+        return;
+    }
     // The nesting depth day-core descends by. `NAV_HOST_CX` is the stack of hosts this build is
     // inside, so its length is how deep this surface sits, and unlike registration order it does
     // not depend on whether a host registers before or after building its pages.
@@ -1498,7 +1516,7 @@ fn section_sidebar<K: Route, S: Binding<K>>(
             return;
         };
         if let Some(key) = row.key {
-            day_core::note_navigation(&key.key(), Some(&row.title));
+            note_selection(&key.key(), Some(&row.title));
             selection.write(key);
         }
     })
@@ -1623,7 +1641,7 @@ fn reorder_sidebar<K: Route, S: Binding<K>>(
                 .on_tap(move || {
                     if let Some(key) = slot.field(|r| r.key.clone()) {
                         let title = slot.field(|r| r.title.clone());
-                        day_core::note_navigation(&key.key(), Some(&title));
+                        note_selection(&key.key(), Some(&title));
                         tapped_selection.write(key);
                     }
                 })
@@ -1641,7 +1659,7 @@ fn reorder_sidebar<K: Route, S: Binding<K>>(
         if let Some(row) = source().into_iter().find(|r| r.id == id)
             && let Some(key) = row.key
         {
-            day_core::note_navigation(&key.key(), Some(&row.title));
+            note_selection(&key.key(), Some(&row.title));
             selection.write(key);
         }
     })
@@ -2871,7 +2889,9 @@ impl<K: Route, S: Binding<K>> Nav<S, K> {
         self
     }
     /// Use this nav as a local widget: its selection is not part of the app route, so it
-    /// neither adds a segment to `current_route` nor intercepts `navigate`/deep links.
+    /// neither it nor navigation nested in its pages contributes to `current_route` or
+    /// intercepts `navigate`/deep links. Native controls and the pages' own signals still
+    /// navigate within the local surface.
     ///
     /// Reach for this when a page already routes and you embed a second one-of-N control in
     /// it (a filter tab strip, a secondary sidebar). Two routing selectors at the same level both
@@ -2958,7 +2978,13 @@ impl<K: Route, S: Binding<K>> Piece for Nav<S, K> {
         // resolver may produce, and a presentation differs only in chrome and page residency,
         // so a tab bar is a `kinds::NAV` host wearing a different hat, not a second host kind
         // with its own props, patches, and nine backend implementations (docs/navigation.md).
-        build_selector(self, cx)
+        if self.routed {
+            build_selector(self, cx)
+        } else {
+            let scope = Scope::child();
+            scope.provide(LocalNavigation);
+            scope.enter(|| build_selector(self, cx))
+        }
     }
 }
 
@@ -3001,6 +3027,27 @@ fn persist_selection<K: Route, S: Binding<K>>(restore: Option<String>, selection
 // idiom always had: a navigation bar, a title, and a back that pops.
 // ---------------------------------------------------------------------------
 
+/// A composed list shares one destination page with the editor. Even a tiled host can
+/// allocate too little of that page to fit both, e.g. beside a foldable's sidebar.
+#[derive(Clone, Copy)]
+struct ComposedListFit {
+    list_width: f64,
+    fits: Signal<bool>,
+}
+
+impl ComposedListFit {
+    fn observe(self, page: RNode) {
+        BuildCx::new(page).on(page, move |event| {
+            if let Event::FrameChanged(size) = event
+                && size.width > 0.0
+            {
+                self.fits
+                    .set_if_changed(size.width >= self.list_width + day_spec::NAV_DETAIL_MIN_W);
+            }
+        });
+    }
+}
+
 /// What the gated flow needs from its nav, cloneable into the `when` branches that build
 /// one shape or the other as the presentation changes.
 struct GatedDetail<K: Route> {
@@ -3016,6 +3063,8 @@ struct GatedDetail<K: Route> {
     retitle: Option<TextSource>,
     /// The pushed detail's title source (`Nav::detail_title`); `None` = `title`.
     detail_title: Option<TextSource>,
+    /// The open layer receives resize events while its list is covered.
+    fit: ComposedListFit,
     /// The enclosing nav's host, the merge target while stacked.
     host_cx: NavHostCx,
     /// The nav's toolbar sources, re-homed onto the nested host in a chrome
@@ -3033,6 +3082,7 @@ impl<K: Route> Clone for GatedDetail<K> {
             title: self.title.clone(),
             retitle: self.retitle.clone(),
             detail_title: self.detail_title.clone(),
+            fit: self.fit,
             host_cx: self.host_cx.clone(),
             toolbar: self.toolbar.clone(),
         }
@@ -3054,13 +3104,15 @@ fn gated_detail_piece<K: Route>(
     pres: Signal<day_spec::props::NavPresentation>,
     window: RNode,
 ) -> AnyPiece {
+    let fit = cfg.fit;
     let (c1, c2) = (cfg.clone(), cfg);
     AnyPiece::new(
         when(
             move || {
                 pres.get().rows_are_chrome()
-                    && !day_core::window_size_class(window)
-                        .is_some_and(day_spec::SizeClass::prefers_split)
+                    && (!fit.fits.get()
+                        || !day_core::window_size_class(window)
+                            .is_some_and(day_spec::SizeClass::prefers_split))
             },
             move || gated_detail_nested(c1.clone()),
         )
@@ -3222,6 +3274,7 @@ fn wire_gated_detail<K: Route>(cfg: &GatedDetail<K>, target: &NavHostCx) {
 
     let detail_src = cfg.detail_title.clone();
     let root_title = cfg.title.clone();
+    let fit = cfg.fit;
     let push = {
         let (layer, target, owner) = (layer.clone(), target.clone(), owner.clone());
         let (items, key) = (cfg.items.clone(), cfg.key.clone());
@@ -3243,6 +3296,7 @@ fn wire_gated_detail<K: Route>(cfg: &GatedDetail<K>, target: &NavHostCx) {
                 },
                 &target.sizes,
             );
+            fit.observe(page);
             // Before the content builds, so a stack that merges inside the detail lands its
             // owners on top of this one.
             target.owners.borrow_mut().push(owner.clone());
@@ -3555,7 +3609,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     let list_shown = Rc::new(Cell::new(true));
     let list_in_stack = Rc::new(Cell::new(false));
     let selection = sel.selection;
-    let routed = sel.routed;
+    let routed = participates_in_app_route();
     let restore = sel.restore;
     let title_s = sel.title.initial();
     // This host's toolbar items (docs/toolbars.md). They land on the sidebar page's chrome
@@ -3937,7 +3991,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                         // the sidebar changes the route only after a remount, so a route observer would
                         // otherwise miss the move and have no label for it. Index the live titles.
                         let label = ts.borrow().get(*i as usize).cloned();
-                        day_core::note_navigation(&k.key(), label.as_deref());
+                        note_selection(&k.key(), label.as_deref());
                         s.write(k.clone());
                         // Activation is not just selection. UIKit can leave the supplementary
                         // column offstage after its initial collapse, or after native back,
@@ -4066,6 +4120,10 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     // root of a two-layer push flow while compact (the gated detail above). The
     // presentation is read through the signal, so a live morph re-arranges the page without
     // the host's involvement.
+    let fit = ComposedListFit {
+        list_width: sel.content_list_width,
+        fits: Signal::new(true),
+    };
     let compose: Option<DestFn<K>> = if let (Some(list), true) = (list_build.clone(), !native_list)
     {
         let pred = list_pred.clone();
@@ -4106,10 +4164,11 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                     // editor across a phone leaves neither usable, which is what a scaffold
                     // that wanted tabs on a phone got. A pinned tab bar on a wide window
                     // still earns the pair, so the width is asked rather than the style.
-                    p.is_split()
-                        || (p.rows_are_chrome()
-                            && day_core::window_size_class(win)
-                                .is_some_and(day_spec::SizeClass::prefers_split))
+                    fit.fits.get()
+                        && (p.is_split()
+                            || (p.rows_are_chrome()
+                                && day_core::window_size_class(win)
+                                    .is_some_and(day_spec::SizeClass::prefers_split)))
                 },
                 {
                     let page = page.clone();
@@ -4154,6 +4213,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                                     title,
                                     retitle,
                                     detail_title: dt.clone(),
+                                    fit,
                                     host_cx: hc.clone(),
                                     toolbar: ba.clone(),
                                 },
@@ -4166,6 +4226,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 )
             });
             AnyPiece::new(piece_fn(move |cx| {
+                fit.observe(cx.parent());
                 at_build.replace(Some(PageContext::current()));
                 arms.build(cx)
             }))
@@ -4559,6 +4620,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 let k = s.read();
                 dv.get()
                     && presentation_sig.get().is_split()
+                    && fit.fits.get()
                     && !k.key().is_empty()
                     && pred.as_ref().is_none_or(|p| p(&k))
             },

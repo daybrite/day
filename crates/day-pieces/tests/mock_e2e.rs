@@ -2168,6 +2168,76 @@ fn content_list_composes_where_unsupported() {
     );
 }
 
+/// A Fold-sized split can keep the sidebar and one more column. Measure the space in
+/// that column, including while a pushed editor is the only page receiving resize events.
+#[test]
+fn composed_content_list_uses_the_allocated_destination_width() {
+    let selected = Signal::new(String::new());
+    let open = Signal::new(false);
+    let probe = boot_content_list(
+        day_spec::Support::Unsupported,
+        Size::new(690.0, 829.0),
+        move || {
+            nav(selected)
+                .style(NavStyle::Sidebar)
+                .content_list(
+                    ContentList::new(|| label("list"))
+                        .width(320.0)
+                        .detail_visible(open),
+                )
+                .item("items", "Items", || label("editor").grow(Dimension::Both))
+                .any()
+        },
+    );
+    let pages = || probe.find_by_kind("day.nav_page");
+    let base = NodeId(pages()[1].1.node);
+    let host = NodeId(probe.find_by_kind("day.nav")[0].1.node);
+    let resize = |page, width| {
+        probe.emit(page, Event::FrameChanged(Size::new(width, 650.0)));
+        flush_sync();
+    };
+    let editor = || {
+        probe
+            .find_by_kind("day.label")
+            .into_iter()
+            .find(|(_, w)| w.text == "editor")
+    };
+    resize(base, 410.0);
+    assert!(editor().is_none(), "the list uses the one available pane");
+    batch(|| open.set(true));
+    flush_sync();
+    assert_eq!(pages().len(), 3, "the editor pushes over its list");
+    let top = NodeId(pages()[2].1.node);
+    resize(top, 410.0);
+    assert_eq!(editor().unwrap().1.frame.size.width, 410.0);
+    probe.emit(
+        host,
+        Event::NavBack {
+            already_popped: true,
+        },
+    );
+    flush_sync();
+    assert!(!open.get_untracked());
+    assert_eq!(selected.get_untracked(), "items");
+    assert_eq!(pages().len(), 2);
+
+    batch(|| open.set(true));
+    flush_sync();
+    let top = NodeId(pages()[2].1.node);
+    resize(top, 520.0);
+    assert_eq!(
+        pages().len(),
+        2,
+        "the list and open editor now fit side by side"
+    );
+    assert!(open.get_untracked());
+    resize(base, 520.0);
+    assert_eq!(editor().unwrap().1.frame.size.width, 200.0);
+    resize(base, 519.0);
+    assert_eq!(pages().len(), 3, "narrowing keeps the open editor");
+    assert!(open.get_untracked());
+}
+
 /// Side by side (docs/navigation.md): a detail open beside its composed list is the innermost
 /// layer. While it is open the host routes the native back through Day (`NavPatch::GuardTop`),
 /// and a back, native or `nav_back()`, closes the detail before a second one leaves the section.
@@ -6619,6 +6689,77 @@ fn local_selector_stays_out_of_the_route() {
     assert_eq!(a.get_untracked(), "a2");
     assert_eq!(b.get_untracked(), "b1", "the .local() nav is not routable");
     let _ = probe;
+}
+
+#[test]
+fn local_window_descendants_keep_their_native_history_out_of_app_links() {
+    let primary_section = Signal::new("stack".to_string());
+    let primary_path = Signal::new(vec!["first".to_string()]);
+    let secondary_section = Signal::new("stack".to_string());
+    let secondary_path = Signal::new(Vec::<String>::new());
+    let primary = boot(move || {
+        nav(primary_section)
+            .style(NavStyle::Tabs)
+            .item("stack", "Stack", move || {
+                nav_stack(primary_path, label("primary root")).destination(|k| label(k.clone()))
+            })
+    });
+    let second = day_core::open_window(win_options("fixture secondary", 410.0, 700.0), move || {
+        nav(secondary_section)
+            .local()
+            .style(NavStyle::Tabs)
+            .item("stack", "Stack", move || {
+                nav_stack(
+                    secondary_path,
+                    button("Push secondary").action(move || {
+                        secondary_path.update(|p| p.push("local".to_string()));
+                    }),
+                )
+                .destination(|_| nav_link("Open app link", "stack/from-button"))
+            })
+    });
+    flush_sync();
+    let press = |text| {
+        let button = primary
+            .find_by_kind("day.button")
+            .into_iter()
+            .find(|(_, w)| w.text == text)
+            .unwrap()
+            .1;
+        primary.emit(NodeId(button.node), Event::Pressed);
+    };
+    press("Push secondary");
+    flush_sync();
+    assert_eq!(secondary_path.get_untracked(), ["local"]);
+    assert_eq!(current_route().as_deref(), Some("stack/first"));
+
+    // An incoming app link replaces only the routed primary path, even when the
+    // secondary is frontmost and can itself parse any string as a stack destination.
+    second.focus();
+    assert!(navigate("stack/linked"));
+    flush_sync();
+    assert_eq!(primary_path.get_untracked(), ["linked"]);
+    assert_eq!(secondary_path.get_untracked(), ["local"]);
+
+    press("Open app link");
+    flush_sync();
+    assert_eq!(primary_path.get_untracked(), ["from-button"]);
+    assert_eq!(secondary_path.get_untracked(), ["local"]);
+
+    let secondary_host = primary.find_by_kind("day.nav").last().unwrap().1.node;
+    primary.emit(
+        NodeId(secondary_host),
+        Event::NavBack {
+            already_popped: true,
+        },
+    );
+    flush_sync();
+    assert_eq!(secondary_path.get_untracked(), Vec::<String>::new());
+    assert_eq!(current_route().as_deref(), Some("stack/from-button"));
+    second.close();
+    flush_sync();
+    assert!(!second.is_open());
+    assert_eq!(current_route().as_deref(), Some("stack/from-button"));
 }
 
 #[test]

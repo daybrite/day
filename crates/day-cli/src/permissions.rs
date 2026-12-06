@@ -252,12 +252,12 @@ pub fn resolve_with(
                 day_build::permissions::names().join(", ")
             ));
         };
-        // `<name> = false` holds the line against a permission a dependency would pull in.
+        // The app controls both the permission and its platform scope for all contributors.
         if manifest
             .permissions
             .declared
             .get(spec.name)
-            .is_some_and(|decl| !decl.enabled())
+            .is_some_and(|decl| !decl.enabled() || !decl.covers(platform))
         {
             continue;
         }
@@ -695,6 +695,17 @@ mod tests {
         let m = manifest("[permissions.camera]\nreason = \"Scan.\"\nplatforms = [\"ios\"]\n");
         assert_eq!(resolve(&m, "ios", &[]).unwrap().resolved.len(), 1);
         assert_eq!(resolve(&m, "android", &[]).unwrap().resolved.len(), 0);
+    }
+
+    #[test]
+    fn android_notification_contributor_respects_the_app_platforms() {
+        let app = manifest("[permissions.notifications]\nplatforms = [\"android\"]\n");
+        let part = [("day-part-local-notify".into(), "notifications".into())];
+        assert!(resolve(&app, "ios", &part).unwrap().resolved.is_empty());
+        assert_eq!(
+            resolve(&app, "android", &part).unwrap().resolved[0].sources,
+            ["Day.toml", "day-part-local-notify"]
+        );
     }
 
     #[test]

@@ -19,6 +19,7 @@ import android.text.TextWatcher;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 import android.util.TypedValue;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -35,7 +36,7 @@ import com.google.android.material.transition.MaterialSharedAxis;
 /**
  * Navigation host (docs/navigation.md): an M3 app bar ({@link AppBarLayout} hosting a
  * {@link MaterialToolbar} — title + up arrow) over a page container that is managed by the
- * activity's {@link FragmentManager}. Each Day page rides in a {@link PageFragment} that
+ * host's child {@link FragmentManager}. Each Day page rides in a {@link PageFragment} that
  * retains its Rust-owned view (the react-native-screens pattern); a nested push is a back-stack
  * transaction with {@link MaterialSharedAxis} transitions. That buys the whole back story
  * from the system — androidx Fragment seeks the pop transition under the predictive back
@@ -55,16 +56,34 @@ import com.google.android.material.transition.MaterialSharedAxis;
  */
 public class DayNavHost extends LinearLayout {
 
-    /** v1: nav is app-root only, so a single active host suffices (deep-link routing). */
-    static DayNavHost active;
+    /** Choose a live, visible navigation surface in the activity receiving the intent
+     *  or system inset. A dismissed cover can no longer receive its window's events. */
+    static DayNavHost visibleHost(FragmentActivity activity) {
+        if (activity == null) return null;
+        FragmentManager manager = activity.getSupportFragmentManager();
+        Fragment primary = manager.getPrimaryNavigationFragment();
+        if (primary instanceof StackFragment) {
+            DayNavHost host = ((StackFragment) primary).host;
+            if (host != null && host.isShown()) return host;
+        }
+        List<Fragment> fragments = manager.getFragments();
+        for (int i = fragments.size() - 1; i >= 0; i--) {
+            Fragment fragment = fragments.get(i);
+            if (fragment instanceof StackFragment) {
+                DayNavHost host = ((StackFragment) fragment).host;
+                if (host != null && host.isShown()) return host;
+            }
+        }
+        return null;
+    }
 
     /** The window root whose toolbar this host carries (DayBridge.navHostAttached), null
      *  while it carries none. */
     java.lang.ref.WeakReference<View> toolbarRoot;
 
     /** Immersive mode: the extra top chrome the floating app bar adds (px; 0 when stacked). */
-    static int immersiveTopExtraPx() {
-        DayNavHost h = active;
+    static int immersiveTopExtraPx(FragmentActivity activity) {
+        DayNavHost h = visibleHost(activity);
         if (h == null || !DayActivity.edgeToEdge) return 0;
         // The app bar's height already includes its status-inset padding — report only the
         // chrome below the status bar, which the activity adds separately.
@@ -72,8 +91,8 @@ public class DayNavHost extends LinearLayout {
     }
 
     /** Edge-to-edge inset pass: keep the floating app bar's title row below the status bar. */
-    static void onStatusInset(int px) {
-        DayNavHost h = active;
+    static void onStatusInset(FragmentActivity activity, int px) {
+        DayNavHost h = visibleHost(activity);
         if (h != null && DayActivity.edgeToEdge && h.appBar.getPaddingTop() != px) {
             h.appBar.setPadding(0, px, 0, 0);
         }
@@ -139,9 +158,16 @@ public class DayNavHost extends LinearLayout {
     private boolean lastSlideable;
     final long hostNode;
     String rootTitle; // not final: NavPatch::Title retitles the root live
-    private final FragmentManager fm;
+    private final FragmentManager owners;
+    private final StackFragment owner;
+    private final FrameLayout ownerSlot;
+    private static long nextPush;
+    private FragmentManager fm;
+    private final ArrayDeque<Runnable> pendingPages = new ArrayDeque<>();
+    private boolean drainPosted;
+    private boolean released;
     private final int containerId;
-    /** This host's back-stack entry name prefix — several hosts share the activity's manager. */
+    /** Back-stack names used by Android fragment diagnostics. */
     private final String prefix;
     private final ArrayList<PageFragment> frags = new ArrayList<>();
     private final ArrayList<String> titles = new ArrayList<>();
@@ -272,6 +298,17 @@ public class DayNavHost extends LinearLayout {
             split = null;
             content = pages;
         }
+        // Day owns the outer host view. AndroidX owns this inner container and all its
+        // page transactions, including their removal when the complete host is released.
+        ownerSlot = new FrameLayout(ctx);
+        ownerSlot.setId(View.generateViewId());
+        owner = new StackFragment();
+        owner.host = this;
+        owner.content = content;
+        owners = ((FragmentActivity) ctx).getSupportFragmentManager();
+        owners.beginTransaction().setReorderingAllowed(true).add(ownerSlot, owner, null)
+                .commitAllowingStateLoss();
+        content = ownerSlot;
         lastSlideable = true;
 
         if (DayActivity.edgeToEdge) {
@@ -299,7 +336,20 @@ public class DayNavHost extends LinearLayout {
                     ViewGroup.LayoutParams.WRAP_CONTENT));
             addView(content, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         }
-        fm = ((FragmentActivity) ctx).getSupportFragmentManager();
+        if (split != null) {
+            sectionBackCallback = new OnBackPressedCallback(false) {
+                @Override public void handleOnBackPressed() {
+                    DayBridge.nativeOnEvent(hostNode, DayBridge.K_NAV_BACK, 0.0, null);
+                }
+            };
+            ((FragmentActivity) ctx).getOnBackPressedDispatcher()
+                    .addCallback(sectionBackCallback);
+        }
+        syncChrome();
+    }
+
+    private void ownerMounted() {
+        fm = owner.getChildFragmentManager();
         fm.addOnBackStackChangedListener(new FragmentManager.OnBackStackChangedListener() {
             // Predictive-gesture pops commit on their own schedule, so reconcile from every
             // hook and once more next tick — resync() is idempotent (knownEntries guard).
@@ -314,27 +364,83 @@ public class DayNavHost extends LinearLayout {
                 pages.post(resyncRunnable);
             }
         });
-        if (split != null) {
-            sectionBackCallback = new OnBackPressedCallback(false) {
-                @Override public void handleOnBackPressed() {
-                    DayBridge.nativeOnEvent(hostNode, DayBridge.K_NAV_BACK, 0.0, null);
-                }
-            };
-            ((FragmentActivity) ctx).getOnBackPressedDispatcher()
-                    .addCallback(sectionBackCallback);
-        }
-        active = this;
-        syncChrome();
+        resumePages();
     }
 
-    /** Our entries on the shared back stack (several hosts may nest in one activity). */
-    private int myEntries() {
-        int c = 0;
-        for (int i = 0; i < fm.getBackStackEntryCount(); i++) {
-            CharSequence n = fm.getBackStackEntryAt(i).getName();
-            if (n != null && n.toString().startsWith(prefix)) c++;
+    private void resumePages() {
+        // Both model observers and lifecycle methods can run inside a FragmentManager
+        // transaction. Reconcile on the next UI turn, after AndroidX finishes dispatching.
+        if (released || drainPosted || pendingPages.isEmpty()) return;
+        drainPosted = true;
+        ((FragmentActivity) getContext()).getWindow().getDecorView().post(this::drainPages);
+    }
+
+    private void drainPages() {
+        while (!released && fm != null && !fm.isDestroyed() && !fm.isStateSaved()
+                && !pendingPages.isEmpty()) {
+            pendingPages.removeFirst().run();
         }
-        return c;
+        drainPosted = false;
+    }
+
+    private void changePage(Runnable action) {
+        if (released) return;
+        // AndroidX forbids a pop after onSaveInstanceState. Preserve both the model
+        // order and each retained page until the owner has a writable child manager.
+        pendingPages.addLast(action);
+        resumePages();
+    }
+
+    /** Android dispatches predictive Back to the primary fragment's child manager. When
+     *  stacks overlap, the latest visible push wins; popping it reveals the preceding one. */
+    private Fragment backOwner() {
+        StackFragment latest = null;
+        long order = 0;
+        for (Fragment f : owners.getFragments()) {
+            if (!(f instanceof StackFragment)) continue;
+            StackFragment stack = (StackFragment) f;
+            if (stack.getView() == null || !stack.getView().isShown() || stack.pushOrder.isEmpty()) continue;
+            long last = stack.pushOrder.get(stack.pushOrder.size() - 1);
+            if (last > order) {
+                latest = stack;
+                order = last;
+            }
+        }
+        return latest;
+    }
+
+    private void refreshBackOwner() {
+        if (owners.isDestroyed()) return;
+        Fragment target = backOwner();
+        Fragment current = owners.getPrimaryNavigationFragment();
+        if (current != target && (target != null || current instanceof StackFragment)) {
+            // Called on the window queue, after same-turn pushes, pops and detachments.
+            owners.beginTransaction().setPrimaryNavigationFragment(target).commitNowAllowingStateLoss();
+        }
+    }
+
+    /** Permanent Day handle release. A temporary view detach (a transition or reparent)
+     *  keeps the same owner fragment, its pages, and their native back history. */
+    void release() {
+        if (released) return;
+        released = true;
+        pages.removeCallbacks(resyncRunnable);
+        if (sectionBackCallback != null) sectionBackCallback.remove();
+        if (guardCallback != null) guardCallback.remove();
+        if (searchBackCallback != null) searchBackCallback.remove();
+        frags.clear();
+        pendingPages.clear();
+        pageHosts.entrySet().removeIf(entry -> entry.getValue() == this);
+        owner.host = null;
+        if (owners.isDestroyed()) return;
+        owner.pushOrder.clear();
+        View decor = ((FragmentActivity) getContext()).getWindow().getDecorView();
+        owners.beginTransaction().remove(owner)
+                .runOnCommit(() -> decor.post(this::refreshBackOwner)).commitAllowingStateLoss();
+    }
+
+    private int myEntries() {
+        return fm == null ? 0 : fm.getBackStackEntryCount();
     }
 
     private final Runnable resyncRunnable = new Runnable() {
@@ -451,7 +557,14 @@ public class DayNavHost extends LinearLayout {
     }
 
     private void resync() {
+        if (released) return;
         int now = myEntries();
+        if (owner.pushOrder.size() > now) {
+            owner.pushOrder.subList(now, owner.pushOrder.size()).clear();
+            // An AndroidX callback can run inside a parent transaction; change primary
+            // navigation after both managers have completed their work.
+            updateBackAfterLayout();
+        }
         while (knownEntries > now) {
             knownEntries--;
             int index = knownEntries + 1 + (split != null ? 1 : 0);
@@ -494,20 +607,42 @@ public class DayNavHost extends LinearLayout {
         }
     }
 
+    private final Runnable updateBack = this::syncBack;
+
+    private void syncBack() {
+        if (released || owners.isDestroyed()) return;
+        syncSectionBack();
+        if (guardCallback != null) guardCallback.setEnabled(guarded && isShown());
+        if (searchBackCallback != null) searchBackCallback.setEnabled(searchShowing() && isShown());
+        refreshBackOwner();
+    }
+
+    private void updateBackAfterLayout() {
+        // A page can detach during a transition or reparent. Post to the window, since a
+        // detached host's own queue might never run. Inspect final visibility for every stack.
+        if (owners == null || released) return;
+        View decor = ((FragmentActivity) getContext()).getWindow().getDecorView();
+        decor.removeCallbacks(updateBack);
+        decor.post(updateBack);
+    }
+
     @Override protected void onVisibilityChanged(View changed, int visibility) {
         super.onVisibilityChanged(changed, visibility);
         syncSectionBack();
+        updateBackAfterLayout();
     }
 
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         syncSectionBack();
+        updateBackAfterLayout();
         DayBridge.navHostAttached(this);
     }
 
     @Override protected void onDetachedFromWindow() {
         DayBridge.navHostDetached(this);
         super.onDetachedFromWindow();
+        updateBackAfterLayout();
     }
 
     /** Arm/disarm the back guard (NavPatch::GuardTop). While armed, the system/gesture back and
@@ -526,13 +661,17 @@ public class DayNavHost extends LinearLayout {
             ((FragmentActivity) getContext()).getOnBackPressedDispatcher()
                     .addCallback(guardCallback);
         }
-        guardCallback.setEnabled(on);
+        guardCallback.setEnabled(on && isShown());
         syncSectionBack();
     }
 
     /** Live retitle of the current top (`NavPatch::Title`): the root title when nothing is
      *  pushed, else the top entry — then re-sync the toolbar. */
     void retitle(String title) {
+        changePage(() -> retitlePage(title));
+    }
+
+    private void retitlePage(String title) {
         if (titles.isEmpty()) {
             rootTitle = title;
         } else {
@@ -693,7 +832,7 @@ public class DayNavHost extends LinearLayout {
             return true;
         });
 
-        scrollingContent = split != null ? split : pages;
+        scrollingContent = ownerSlot;
         removeView(appBar);
         removeView(scrollingContent);
         scrollingChrome = new androidx.coordinatorlayout.widget.CoordinatorLayout(ctx);
@@ -748,8 +887,7 @@ public class DayNavHost extends LinearLayout {
             }
             if (searchBackCallback != null) {
                 searchBackCallback.setEnabled(
-                        now == com.google.android.material.search.SearchView.TransitionState.SHOWING
-                        || now == com.google.android.material.search.SearchView.TransitionState.SHOWN);
+                        searchShowing() && isShown());
             }
             syncSearchVisibility(depth());
         });
@@ -1808,6 +1946,11 @@ public class DayNavHost extends LinearLayout {
      *  the patch order is add-then-push, and keeping the view attached in between lets a nav
      *  host nested inside the page register its own container with the FragmentManager. */
     void add(View page) {
+        pageHosts.put(page, this);
+        changePage(() -> addPage(page));
+    }
+
+    private void addPage(View page) {
         page.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // The page moves as ONE view under the push/pop transition. Without this the
@@ -1818,7 +1961,6 @@ public class DayNavHost extends LinearLayout {
         if (page instanceof ViewGroup) ((ViewGroup) page).setTransitionGroup(true);
         PageFragment f = new PageFragment(page);
         frags.add(f);
-        pageHosts.put(page, this);
         if (frags.size() == 1) {
             rootImmersive = page instanceof DayFixed && ((DayFixed) page).immersivePage;
             syncChrome();
@@ -1840,6 +1982,13 @@ public class DayNavHost extends LinearLayout {
      *  (replace, not show/hide: fragment predictive back seeks lifecycle operations; the
      *  covered page detaches and its fragment re-serves the retained view on return.) */
     void push(String title, boolean immersive) {
+        // Separate host queues can drain in a different order than a single model turn.
+        // Keep the requested global order for native Back selection.
+        long order = ++nextPush;
+        changePage(() -> pushPage(title, immersive, order));
+    }
+
+    private void pushPage(String title, boolean immersive, long order) {
         int n = frags.size();
         if (n < 2) return;
         dismissSearchView();
@@ -1859,7 +2008,11 @@ public class DayNavHost extends LinearLayout {
                 .setReorderingAllowed(true).replace(containerId, top);
         // A selector's first destination is the currently selected section. Only
         // nested pages (article reader, editor, etc.) belong to FragmentManager history.
-        if (split == null || titles.size() > 1) transaction.addToBackStack(prefix + titles.size());
+        if (split == null || titles.size() > 1) {
+            owner.pushOrder.add(order);
+            updateBackAfterLayout();
+            transaction.addToBackStack(prefix + titles.size());
+        }
         transaction.commitAllowingStateLoss();
         // Execute now (commitNow can't take a back stack): the entry must be registered
         // before the next resync(), or the count mismatch reads as a phantom pop.
@@ -1876,6 +2029,10 @@ public class DayNavHost extends LinearLayout {
      *  the fragment state is settled when Rust's removePage follows in the same patch batch
      *  (the exit transition still plays out visually). */
     void pop() {
+        changePage(this::popPage);
+    }
+
+    private void popPage() {
         if (!nativePoppedPages.isEmpty()) {
             nativePoppedPages.remove(0);
             return;
@@ -1888,23 +2045,20 @@ public class DayNavHost extends LinearLayout {
             return;
         }
         if (myEntries() == 0) return;
-        // Pop OUR most recent entry (inclusive pops anything an inner host stacked above it,
-        // whose own listener then reports those to Rust — correct unwinding).
-        for (int i = fm.getBackStackEntryCount() - 1; i >= 0; i--) {
-            CharSequence n = fm.getBackStackEntryAt(i).getName();
-            if (n != null && n.toString().startsWith(prefix)) {
-                pendingPops++;
-                fm.popBackStackImmediate(n.toString(), FragmentManager.POP_BACK_STACK_INCLUSIVE);
-                return;
-            }
-        }
+        pendingPops++;
+        fm.popBackStackImmediate();
     }
 
     /** Rust removed the page subtree. A popped page's fragment is already gone (the pop
      *  destroyed it); this covers the bookkeeping plus teardown of a still-presented page or
      *  a parked never-pushed one. */
     void removePage(View page) {
-        pageHosts.remove(page);
+        // The same view can already belong to another host by the time this queue drains.
+        pageHosts.remove(page, this);
+        changePage(() -> releasePage(page));
+    }
+
+    private void releasePage(View page) {
         for (int i = frags.size() - 1; i >= 0; i--) {
             PageFragment f = frags.get(i);
             if (f.content == page) {
@@ -1937,6 +2091,32 @@ public class DayNavHost extends LinearLayout {
         } else {
             toolbar.setNavigationIcon(null);
             toolbar.setNavigationContentDescription(null);
+        }
+    }
+
+    /** The fragment manager for this host lives exactly as long as the Day handle.
+     *  Recreated fragments have no Day content until the new Day tree mounts. */
+    public static final class StackFragment extends Fragment {
+        final ArrayList<Long> pushOrder = new ArrayList<>();
+        DayNavHost host;
+        View content;
+        @Override public View onCreateView(LayoutInflater inflater, ViewGroup container,
+                Bundle savedInstanceState) {
+            // A restored legacy tree has no retained Day widgets; its empty surface
+            // still permits child state restoration until beginMount removes this owner.
+            return content != null ? content : new FrameLayout(inflater.getContext());
+        }
+        @Override public void onViewCreated(View view, Bundle state) {
+            super.onViewCreated(view, state);
+            if (host != null) host.ownerMounted();
+        }
+        @Override public void onStart() {
+            super.onStart();
+            if (host != null) host.resumePages();
+        }
+        @Override public void onResume() {
+            super.onResume();
+            if (host != null) host.resumePages();
         }
     }
 

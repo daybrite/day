@@ -13,7 +13,7 @@ p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--serial',required=True)
 p.add_argument('--package',required=True)
 p.add_argument('--classes',required=True,type=pathlib.Path)
-p.add_argument('--test',default='ContextMenu',choices=['ContextMenu','DragHold','Feedback','Cover'])
+p.add_argument('--test',default='ContextMenu',choices=['ContextMenu','DragHold','Feedback','Cover','NavHost'])
 p.add_argument('--sdk',type=pathlib.Path,default=os.environ.get('ANDROID_HOME'))
 p.add_argument('--keystore',type=pathlib.Path,default=pathlib.Path.home()/'.android/debug.keystore')
 a=p.parse_args()
@@ -22,7 +22,7 @@ def run(*cmd,**kw):return subprocess.run([str(x) for x in cmd],check=True,**kw)
 build=sorted((a.sdk/'build-tools').iterdir(),key=lambda x:tuple(int(n) for n in x.name.split('.')))[-1]
 android=a.sdk/'platforms/android-36/android.jar'
 java=pathlib.Path(os.environ['JAVA_HOME'])/'bin'
-min_sdk = '24' if a.test == 'Feedback' else '26'
+min_sdk = '24' if a.test in ('Feedback', 'NavHost') else '26'
 name=a.test+'Instrumentation'
 source=pathlib.Path(__file__).with_name(name+'.java')
 with tempfile.TemporaryDirectory(prefix='day-context-menu-') as tmp:

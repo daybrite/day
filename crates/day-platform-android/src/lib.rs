@@ -22,6 +22,9 @@ pub extern "system" fn Java_dev_daybrite_day_bridge_DayRuntime_initializeService
 ) {
     env.with_env(|env| -> jni::errors::Result<()> {
         init(env, &class)?;
+        let data = DayRuntime::filesDirPath(env)?.try_to_string(env)?;
+        let cache = DayRuntime::cacheDirPath(env)?.try_to_string(env)?;
+        day_process::storage::initialize_android_directories(data.into(), cache.into());
         day_process::services::initialize();
         Ok(())
     })
