@@ -568,6 +568,11 @@ jobs:
       script-setup: |
         if [ "$DAY_SCRIPT_TARGET" = android-material ]; then
           # Exercise AndroidX's real Back dispatcher before the scripted Showcase walkthrough.
+          # The APK the Build step left was built before the emulator existed, so it carries
+          # libdayapp.so for the default arm64-v8a only and crashes at load on this x86_64
+          # guest. Build again here, where DAY_ANDROID_ABI names the emulator's ABI; the first
+          # `day launch` below would have compiled it anyway and now finds it built.
+          "$DAY_BIN" build --target android-material
           APP_BUILD=build/android/app/build
           "$ANDROID_HOME/platform-tools/adb" -s "$ANDROID_SERIAL" install -r "$APP_BUILD/outputs/apk/debug/app-debug.apk"
           python3 "$GITHUB_WORKSPACE/crates/day-toolkit-material/tests/android/run-native.py" \

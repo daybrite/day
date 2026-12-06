@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn prefix_boundaries_and_special_addresses() {
-        // Synthetic lookup fixtures in country-labelled blocks of the December 2026 snapshot.
+        // Synthetic lookup fixtures in country-labeled blocks of the December 2026 snapshot.
         for (ip, expected) in [
             ("1.3.0.0", Some("CN")),
             ("1.3.255.255", Some("CN")),

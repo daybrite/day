@@ -23,7 +23,7 @@ def ip_tables(path, codes):
                 continue
             low, high = int(ipaddress.ip_address(first)), int(ipaddress.ip_address(last)) + 1
             if ':' in first:
-                # Keep whole /32s inside a country-labelled range.
+                # Keep whole /32s inside a country-labeled range.
                 start = (max(low, int(global_v6.network_address)) + (1 << 96) - 1) >> 96
                 end = min(high, int(global_v6.broadcast_address) + 1) >> 96
                 if start < end:
