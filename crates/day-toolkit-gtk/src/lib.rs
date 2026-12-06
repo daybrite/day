@@ -4734,8 +4734,12 @@ impl ListEntry {
         }
         if let Some(selection) = &self.selection {
             if spliced {
-                // The selection followed its row through the runs.
-                selection.requested.set(selection.model.selected());
+                // The selection followed its row through the runs. An app's own choice made in
+                // the same turn (a row added and selected at once) is still on its way, and
+                // names its row in the list as it now is: leave it for its apply.
+                if !selection.pending.get() {
+                    selection.requested.set(selection.model.selected());
+                }
             } else {
                 selection.apply();
             }
@@ -5359,6 +5363,9 @@ struct ListSelection {
     model: gtk4::SingleSelection,
     requested: Rc<std::cell::Cell<u32>>,
     suppress: Rc<std::cell::Cell<bool>>,
+    /// A `ListPatch::Selected` whose deferred apply has not run yet: `requested` is the app's
+    /// newer choice, which a row splice landing first must not replace with the old one.
+    pending: Rc<std::cell::Cell<bool>>,
 }
 impl ListSelection {
     fn apply(&self) {
@@ -9048,6 +9055,7 @@ impl Toolkit for Gtk {
                     model: gtk4::SingleSelection::new(Some(model.clone())),
                     requested: Rc::new(std::cell::Cell::new(gtk4::INVALID_LIST_POSITION)),
                     suppress: Rc::new(std::cell::Cell::new(false)),
+                    pending: Rc::new(std::cell::Cell::new(false)),
                 });
                 let listview = if let Some(selection) = &selection {
                     let sel = &selection.model;
@@ -9953,11 +9961,14 @@ impl Toolkit for Gtk {
                                 .unwrap_or(gtk4::INVALID_LIST_POSITION),
                         );
                         // Native selection notifies synchronously; defer past the tree borrow
-                        // and suppress the echo. Reloads reapply this same requested row.
+                        // and suppress the echo. Reloads reapply this same requested row, and
+                        // a splice that lands before the apply keeps it (`pending`).
+                        selection.pending.set(true);
                         gtk4::glib::idle_add_local_once(move || {
                             selection.suppress.set(true);
                             selection.apply();
                             selection.suppress.set(false);
+                            selection.pending.set(false);
                         });
                     }
                 }

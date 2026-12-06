@@ -557,10 +557,18 @@ fn make_item(mtm: MainThreadMarker, key: usize, ident: &str) -> Option<Retained<
                 NSMenuToolbarItem::initWithItemIdentifier(NSMenuToolbarItem::alloc(mtm), &id);
             let menu = crate::build_ns_menu(mtm, &item.label, items);
             menu_item.setMenu(&menu);
-            if let Some(icon) = &item.icon
-                && let Some(img) = image_for(icon, &item.label, mtm)
-            {
-                menu_item.setImage(Some(&img));
+            let image = (item.label_style != day_spec::LabelStyle::TitleOnly)
+                .then(|| {
+                    item.icon
+                        .as_ref()
+                        .and_then(|icon| image_for(icon, &item.label, mtm))
+                })
+                .flatten();
+            match image {
+                Some(img) => menu_item.setImage(Some(&img)),
+                // A pull-down with no glyph to show is its words, as a titled pop-up is: an
+                // icon-only bar would otherwise draw it as a bare disclosure arrow.
+                None => menu_item.setTitle(&label),
             }
             Retained::into_super(menu_item)
         }
@@ -895,6 +903,12 @@ impl AppKit {
                     let words = NSString::from_str(label);
                     bar_item.setLabel(&words);
                     bar_item.setPaletteLabel(&words);
+                    // A pull-down that shows its words (no glyph) shows the new ones.
+                    if bar_item.downcast_ref::<NSMenuToolbarItem>().is_some()
+                        && bar_item.image().is_none()
+                    {
+                        bar_item.setTitle(&words);
+                    }
                     let tip = NSString::from_str(tooltip.as_deref().unwrap_or(label));
                     bar_item.setToolTip(Some(&tip));
                 }

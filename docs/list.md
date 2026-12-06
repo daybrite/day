@@ -844,7 +844,7 @@ them. It suits a list of places or settings more than a feed.
 | Toolkit | Inset grouped |
 |---|---|
 | [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | `UITableViewStyleInsetGrouped`; section headers sit above their group and scroll with it rather than pinning |
-| [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | `NSTableViewStyleInset`: rows set in from the edges with a rounded selection |
+| [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | a rounded selection set in from the edges, drawn by the row view over the plain table style. `NSTableViewStyleInset` pads the table wider than its clip, which rows laid out at the list's width cannot follow; a section header keeps the table's group row |
 | [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material"), [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk"), [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt"), [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui"), web, [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") | the plain list |
 
 ## Separators

@@ -4570,6 +4570,9 @@ struct InspectorState {
     /// Retained so the controller (the split's delegate) lives as long as its split.
     split_vc: Retained<objc2_app_kit::NSSplitViewController>,
     panel_item: Retained<objc2_app_kit::NSSplitViewItem>,
+    /// `PaneEdge::Leading`: a plain item, whose panel is held below the title bar strip with
+    /// the content (`set_frame`).
+    leading: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -6227,6 +6230,9 @@ struct ListIvars {
     /// at the top as their section scrolls under them. A header sizes to its content in any
     /// list, so a sectioned list answers `tableView:heightOfRow:` even when it is uniform.
     sections: bool,
+    /// `ListProps::inset_grouped` (docs/list.md "Appearance"): the selection is a rounded
+    /// pill set in from the edges, drawn by the row view (`DayTreeRowView`).
+    inset: bool,
     /// The height a header nobody has bound yet is given, like `estimate` for rows.
     header_estimate: std::cell::Cell<f64>,
     /// Each self-sizing row's height by row token, as Day last laid it. By token, not row: a
@@ -6678,6 +6684,27 @@ define_class!(
             ffi_guard::contain(false, || self.is_header(row))
         }
 
+        /// An inset grouped list's rows take the rounded selection the tree draws
+        /// (`DayTreeRowView`); a header keeps the table's own group row, and every other list
+        /// the table's own rows (`None`).
+        #[unsafe(method_id(tableView:rowViewForRow:))]
+        fn row_view_for_row(
+            &self,
+            _tv: &NSTableView,
+            row: isize,
+        ) -> Option<Retained<objc2_app_kit::NSTableRowView>> {
+            ffi_guard::contain(None, || {
+                if !self.ivars().inset || self.is_header(row) {
+                    return None;
+                }
+                let rv: Retained<DayTreeRowView> =
+                    // SAFETY: NSView's `init` on a fresh DayTreeRowView allocation (no ivars);
+                    // returns it +1.
+                    unsafe { msg_send![DayTreeRowView::alloc(self.mtm()), init] };
+                Some(Retained::into_super(rv))
+            })
+        }
+
         /// A header or a supplementary row is not an item: clicks and arrow keys pass over it,
         /// and it never shows a selection.
         #[unsafe(method(tableView:shouldSelectRow:))]
@@ -6936,6 +6963,7 @@ impl DayListData {
         multi: bool,
         automatic: bool,
         sections: bool,
+        inset: bool,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ListIvars {
             node,
@@ -6946,6 +6974,7 @@ impl DayListData {
             tokens: RefCell::new(Vec::new()),
             automatic,
             sections,
+            inset,
             header_estimate: std::cell::Cell::new(28.0),
             heights: RefCell::new(std::collections::HashMap::new()),
             cell_tokens: RefCell::new(std::collections::HashMap::new()),
@@ -11185,8 +11214,17 @@ impl Toolkit for AppKit {
                 let _ = split_vc.view();
                 let content_vc = objc2_app_kit::NSViewController::new(mtm);
                 let panel_vc = objc2_app_kit::NSViewController::new(mtm);
-                content_vc.setView(&content_wrap);
-                panel_vc.setView(&panel_wrap);
+                // The content sits in a pane of its own, as a nav host's pages do: a host at
+                // the top of the window is framed up under the title bar (`set_frame`), and
+                // the content stays below that strip (`place_below_strip`). So does a leading
+                // panel, a plain item whose content may start with a control. A trailing
+                // panel keeps the inspector item's full height, which its material expects.
+                content_vc.setView(&pane_under_title_bar(mtm, &content_wrap));
+                if leading {
+                    panel_vc.setView(&pane_under_title_bar(mtm, &panel_wrap));
+                } else {
+                    panel_vc.setView(&panel_wrap);
+                }
                 let content_item =
                     objc2_app_kit::NSSplitViewItem::splitViewItemWithViewController(&content_vc);
                 // A TRAILING pane is a real inspector item (the system treatment). A LEADING
@@ -11229,6 +11267,7 @@ impl Toolkit for AppKit {
                             panel_wrap,
                             split_vc,
                             panel_item,
+                            leading,
                         },
                     )
                 });
@@ -11652,11 +11691,6 @@ impl Toolkit for AppKit {
                     // it +1.
                     unsafe { msg_send![DayListView::alloc(mtm), init] };
                 let table = Retained::into_super(table);
-                if p.inset_grouped {
-                    // macOS 11's inset style: rows set in from the edges with rounded selection,
-                    // the grouped look `ListProps::inset_grouped` asks for.
-                    table.setStyle(objc2_app_kit::NSTableViewStyle::Inset);
-                }
                 let col = NSTableColumn::initWithIdentifier(
                     NSTableColumn::alloc(mtm),
                     &NSString::from_str("day.list.col"),
@@ -11668,6 +11702,10 @@ impl Toolkit for AppKit {
                     p.multi_select,
                     p.row_height == RowHeight::Automatic,
                     p.sections,
+                    // The inset grouped look (docs/list.md "Appearance") is the rounded
+                    // selection, drawn by the row view: `NSTableViewStyle::Inset` pads the
+                    // table wider than its clip, which Day's fixed-frame rows cannot follow.
+                    p.inset_grouped,
                 );
                 // SAFETY: the table holds data source, delegate and target weakly; LIST_STATE keeps
                 // `data` until release, and it implements `doubleClickRow:`. Main thread.
@@ -13528,6 +13566,16 @@ impl Toolkit for AppKit {
             for wrap in wraps.iter().flatten() {
                 place_below_strip(wrap, strip);
             }
+            // An inspector host's content pane, likewise: without this the content of a host
+            // at the top of the window started under the toolbar.
+            INSPECTOR_STATE.with(|m| {
+                if let Some(state) = m.borrow().get(&ptr_of(h)) {
+                    place_below_strip(&state.content_wrap, strip);
+                    if state.leading {
+                        place_below_strip(&state.panel_wrap, strip);
+                    }
+                }
+            });
             if first.0 {
                 split.setPosition_ofDividerAtIndex(day_spec::NAV_SIDEBAR_WIDTH, 0);
             }

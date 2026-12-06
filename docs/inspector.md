@@ -45,7 +45,10 @@ inspector(show, editor(), || form((section((/* property rows */,)),)))
 - [`.edge(PaneEdge::Leading)`](https://docs.rs/day-pieces/latest/day_pieces/trait.InspectorBuilder.html#tymethod.edge) puts the pane on the leading side of the content instead, for a
   utility pane like a layer panel ([docs/tree](tree.md)) rather than a properties
   inspector. Default `PaneEdge::Trailing`. On AppKit the leading pane is a plain pinned
-  split item (not the system inspector item, whose treatment is trailing-specific); GTK
+  split item (not the system inspector item, whose treatment is trailing-specific). Where the
+  host sits at the top of the window its split reaches up under the title bar, and the
+  content pane and a leading panel start below the bar, so a panel may begin with a control
+  (a search field over a list); a trailing panel keeps the inspector item's full height; GTK
   makes the panel the [`GtkPaned`](https://docs.gtk.org/gtk4/class.Paned.html)'s start child; Qt puts the splitter's panel pane
   first (the panes are positional; day-toolkit-qt maps roles onto positions at realize). The composed form mounts the pane
   before the content, and, unlike the trailing pane, it stays a side pane at every width

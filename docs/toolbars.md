@@ -158,6 +158,11 @@ Suppress it with [`.no_sidebar_toggle()`](https://docs.rs/day-pieces/latest/day_
 A pull-down outside the window's toolbar, in a row of controls the app draws itself (a browser's
 address bar and its ⋯ button), is a [menu button](menus.md#menu-buttons) instead.
 
+A [`toolbar_menu`](https://docs.rs/day-pieces/latest/day_pieces/fn.toolbar_menu.html) with no icon, or with
+[`.label_style(LabelStyle::TitleOnly)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.label_style),
+is a titled pull-down: a workspace or account switcher named for what is open. AppKit shows the
+label as the item's title beside the disclosure arrow, and a later label patch retitles it.
+
 There are no spacers. Alignment is [placement](#placement), which is a fact about what the command
 IS rather than about where it happens to sit in a list, and it survives a bar that has to fold.
 
