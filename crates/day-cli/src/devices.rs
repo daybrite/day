@@ -402,7 +402,7 @@ fn simulator_is_landscape(udid: &str) -> Option<bool> {
 
 /// The device's own current orientation (`portrait`, `landscapeLeft`, …), ignoring face-up and
 /// face-down. `None` when devicectl cannot answer.
-fn device_orientation(udid: &str) -> Option<String> {
+pub(crate) fn device_orientation(udid: &str) -> Option<String> {
     // Bounded: an answer that takes longer than this is CoreDevice not finding the device,
     // and `None` is the honest reading of that.
     let mut get = Command::new("xcrun");

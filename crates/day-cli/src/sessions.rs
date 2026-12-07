@@ -20,6 +20,9 @@ pub struct Session {
     pub target: String,
     /// The resolved application id the target launched with.
     pub app_id: String,
+    /// Concrete simulator for device-level captures from a later `day drive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ios_simulator: Option<String>,
     /// Build profile (`debug` / `release`).
     pub profile: String,
     /// Host-side TCP port of the dayscript engine (loopback; devices reach it via forward).
@@ -71,6 +74,9 @@ fn write(root: &Path, sessions: &[Session]) {
 /// Upsert the entry for `session.target` (one live session per target).
 pub fn record(root: &Path, mut session: Session) {
     session.target = crate::targets::canonical(&session.target).to_string();
+    if session.target == "ios-uikit" {
+        session.ios_simulator = crate::ops::selected_ios_simulator().map(str::to_owned);
+    }
     let mut all = list(root);
     all.retain(|s| s.target != session.target);
     all.push(session);
@@ -125,6 +131,7 @@ mod tests {
         let session = |target: &str, started_at| Session {
             target: target.to_owned(),
             app_id: "dev.example.fixture".into(),
+            ios_simulator: None,
             profile: "debug".into(),
             engine_port: 1234,
             engine_token: "synthetic-test-token".into(),

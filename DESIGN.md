@@ -4231,6 +4231,16 @@ walkthrough steps show.) No sleeps in
 well-written scripts; `pause` exists for demos. Text assertions normalize Fluent's FSI/PDI
 isolation marks ([§12.2](#122-api)).
 
+On macOS, `day screenshot ios-session [--ios-simulator UDID] -- COMMAND …` starts one
+XCTest runner on a booted simulator for all the DayScript launches in COMMAND. Each screenshot
+still waits for the app's render checkpoint, then requests a fresh capture of the whole display.
+The first capture of each app launch uses simctl because the system launch transition can
+outlast the app's first checkpoint. UIKit can delegate completion to the native screen capture.
+For subsequent frames the CLI reads the primary display's UI orientation, rotates panel-native pixels, and uses the
+gallery's usual PNG encoder. A missing runner, unsupported display or failed frame falls back to
+`simctl io screenshot` for that capture and subsequent ones. Raw captures always use simctl.
+The runner belongs to the command group and exits on completion or loss of the host heartbeat.
+
 The CLI's `harmony_capture_tests` uses a fake `hdc` to verify that acknowledged captures
 bypass the legacy delay and accept identical images without retrying; it needs no emulator.
 

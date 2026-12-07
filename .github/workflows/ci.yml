@@ -572,6 +572,13 @@ jobs:
           # libdayapp.so for the default arm64-v8a only and crashes at load on this x86_64
           # guest. Build again here, where DAY_ANDROID_ABI names the emulator's ABI; the first
           # `day launch` below would have compiled it anyway and now finds it built.
+          #
+          # Android runs an instrumentation only against an app signed with the same key, and
+          # the test signs its own APK from the debug keystore. AGP keeps that keystore in
+          # ~/.android only until $XDG_CONFIG_HOME/.android holds a file; from then on it signs
+          # with a new key it makes there, which is what this rebuild did once the emulator was
+          # set up. Naming the folder gives this build, the test and the launches below one key.
+          export ANDROID_USER_HOME="$HOME/.android"
           "$DAY_BIN" build --target android-material
           APP_BUILD=build/android/app/build
           "$ANDROID_HOME/platform-tools/adb" -s "$ANDROID_SERIAL" install -r "$APP_BUILD/outputs/apk/debug/app-debug.apk"

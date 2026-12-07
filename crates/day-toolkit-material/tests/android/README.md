@@ -15,7 +15,10 @@ Use an isolated test app, then relaunch it after the run.
 Build and install the app against this checkout first. Set `JAVA_HOME` to a JDK and
 `ANDROID_HOME` to an SDK containing platform 36 and build tools. Pass the app’s compiled
 Java classes and the debug keystore that signed its APK (the default is
-`~/.android/debug.keystore` with the standard Android debug password).
+`debug.keystore` in `ANDROID_USER_HOME`, or in `~/.android` when that is unset, with the
+standard Android debug password). Android refuses to start the test when the two APKs are
+signed with different keys. Gradle signs from `$XDG_CONFIG_HOME/.android` instead once that
+folder holds a file, so pass `--keystore` or set `ANDROID_USER_HOME` for the build there.
 
 ```sh
 python3 crates/day-toolkit-material/tests/android/run-native.py \

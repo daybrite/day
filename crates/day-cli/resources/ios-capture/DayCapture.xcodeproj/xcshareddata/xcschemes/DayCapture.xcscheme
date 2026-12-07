@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme version="1.7">
+  <BuildAction buildImplicitDependencies="YES">
+    <BuildActionEntries>
+      <BuildActionEntry buildForTesting="YES">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="DayCapture" BuildableName="DayCapture.xctest" BlueprintName="DayCapture" ReferencedContainer="container:DayCapture.xcodeproj"/>
+      </BuildActionEntry>
+    </BuildActionEntries>
+  </BuildAction>
+  <TestAction buildConfiguration="Debug" shouldUseLaunchSchemeArgsEnv="YES">
+    <Testables>
+      <TestableReference skipped="NO">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="DayCapture" BuildableName="DayCapture.xctest" BlueprintName="DayCapture" ReferencedContainer="container:DayCapture.xcodeproj"/>
+      </TestableReference>
+    </Testables>
+  </TestAction>
+</Scheme>

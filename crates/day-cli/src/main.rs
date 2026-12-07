@@ -23,6 +23,8 @@ mod grant;
 mod icon;
 mod id_coverage;
 mod interactive;
+#[cfg(target_os = "macos")]
+mod ios_capture;
 mod json5;
 mod lint;
 mod localize;

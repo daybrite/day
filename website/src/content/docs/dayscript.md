@@ -104,6 +104,19 @@ The runner rewrites each capture as a normalized PNG: 8-bit RGB, or RGBA when a 
 translucent, tagged sRGB, with the pixels unchanged. Every target's files then have the same
 shape whichever tool captured them. Set `DAY_SCREENSHOT_RAW=1` to keep the capture tool's file.
 
+For a long iOS screenshot run on Xcode 27, start one XCTest capture session for the booted
+simulator. The session captures the whole display after each render checkpoint and can serve
+several launches from the same shell script. The first screenshot of each launch uses
+`simctl` so the system launch transition has time to finish.
+
+```sh
+day screenshot ios-session -- day launch -t ios-uikit --script dayscript/walkthrough.yaml
+```
+
+With several simulators booted, pass the same `--ios-simulator UDID` to both commands.
+If XCTest cannot supply a frame, Day uses `simctl` for that shot and the rest of the session.
+Capture timings in the DayScript log include saving the image. Raw captures use `simctl`.
+
 ## The step vocabulary
 
 | Group | Steps |

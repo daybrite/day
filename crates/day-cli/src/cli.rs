@@ -781,6 +781,15 @@ pub enum WebCmd {
 
 #[derive(Subcommand)]
 pub enum ScreenshotCmd {
+    /// Run a command with a shared full-screen XCTest capture session on a booted iOS simulator
+    IosSession {
+        /// Booted simulator UDID (defaults to the only booted simulator)
+        #[arg(long, value_name = "UDID")]
+        ios_simulator: Option<String>,
+        /// Command and arguments, following --
+        #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
+        command: Vec<std::ffi::OsString>,
+    },
     /// Merge screenshot directories into gallery.json
     #[command(after_help = "Docs: https://daybrite.dev/docs/how-to/dayscript")]
     Index {
@@ -1704,6 +1713,22 @@ fn dispatch(cli: Cli) -> Result<i32, CliError> {
             },
         },
         Cmd::Screenshot { cmd } => match cmd {
+            ScreenshotCmd::IosSession {
+                ios_simulator,
+                command,
+            } => {
+                #[cfg(target_os = "macos")]
+                {
+                    crate::ios_capture::run(ios_simulator.as_deref(), &command)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = (ios_simulator, command);
+                    Err(CliError::env(
+                        "iOS Simulator capture sessions require a macOS host",
+                    ))
+                }
+            }
             ScreenshotCmd::Index {
                 screenshot_paths,
                 out,
@@ -1824,6 +1849,7 @@ fn dispatch(cli: Cli) -> Result<i32, CliError> {
                     crate::sessions::Session {
                         target: name.clone(),
                         app_id: project.manifest.resolve(name).id,
+                        ios_simulator: None,
                         profile: profile.to_string(),
                         engine_port: port,
                         engine_token: token,
@@ -2660,6 +2686,7 @@ fn dispatch(cli: Cli) -> Result<i32, CliError> {
                                 crate::sessions::Session {
                                     target: p.clone(),
                                     app_id: project.manifest.resolve(p).id,
+                                    ios_simulator: None,
                                     profile: profile.to_string(),
                                     engine_port: port,
                                     engine_token: token.clone(),

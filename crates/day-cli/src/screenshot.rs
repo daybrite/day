@@ -2123,6 +2123,16 @@ fn encode_png(width: u32, height: u32, pixels: &str, bytes: &[u8]) -> Result<Vec
 /// A capture is left as saved, with `Ok(false)`, when rewriting would change what it shows: a
 /// 16-bit image, or one embedding an ICC profile other than sRGB, whose samples are not sRGB.
 pub fn normalize_capture(path: &Path) -> Result<bool, String> {
+    if !can_normalize(path)? {
+        return Ok(false);
+    }
+    let (width, height, pixels, bytes) = decode_png(path)?;
+    let png = encode_png(width, height, pixels, &bytes)?;
+    std::fs::write(path, png).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(true)
+}
+
+fn can_normalize(path: &Path) -> Result<bool, String> {
     let profile = std::fs::File::open(path)
         .ok()
         .and_then(|f| {
@@ -2138,14 +2148,56 @@ pub fn normalize_capture(path: &Path) -> Result<bool, String> {
             )
         });
     match profile {
-        None => return Err(format!("{} is not a PNG", path.display())),
-        Some((true, _) | (_, Some(false))) => return Ok(false),
-        Some(_) => {}
+        None => Err(format!("{} is not a PNG", path.display())),
+        Some((true, _) | (_, Some(false))) => Ok(false),
+        Some(_) => Ok(true),
     }
-    let (width, height, pixels, bytes) = decode_png(path)?;
-    let png = encode_png(width, height, pixels, &bytes)?;
-    std::fs::write(path, png).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(true)
+}
+
+/// XCTest supplies panel-native pixels, including on a rotated simulator. Apply the
+/// framebuffer orientation before the usual single PNG encoding and gallery hash.
+#[cfg(target_os = "macos")]
+pub(super) fn save_simulator_frame(
+    src: &Path,
+    dst: &Path,
+    rotation: crate::ios_capture::Rotation,
+    panel: (u32, u32),
+) -> Result<(), String> {
+    use crate::ios_capture::Rotation;
+    if !can_normalize(src)? {
+        return Err("unsupported XCTest color profile or bit depth".into());
+    }
+    let (w, h, kind, bytes) = decode_png(src)?;
+    if (w, h) != panel {
+        return Err(format!(
+            "XCTest frame {w}x{h} differs from the primary panel {panel:?}"
+        ));
+    }
+    let png = if rotation == Rotation::Up {
+        encode_png(w, h, kind, &bytes)?
+    } else {
+        let (width, height) = (w as usize, h as usize);
+        let channels = if kind == "rgba" { 4 } else { 3 };
+        let mut rotated = vec![0; bytes.len()];
+        for (y, row) in bytes.chunks_exact(width * channels).enumerate() {
+            for (x, pixel) in row.chunks_exact(channels).enumerate() {
+                let j = match rotation {
+                    Rotation::Left => (width - 1 - x) * height + y,
+                    Rotation::Right => x * height + (height - 1 - y),
+                    Rotation::Down => (height - 1 - y) * width + (width - 1 - x),
+                    Rotation::Up => unreachable!(),
+                } * channels;
+                rotated[j..j + channels].copy_from_slice(pixel);
+            }
+        }
+        let (ow, oh) = if rotation == Rotation::Down {
+            (w, h)
+        } else {
+            (h, w)
+        };
+        encode_png(ow, oh, kind, &rotated)?
+    };
+    std::fs::write(dst, png).map_err(|e| format!("{}: {e}", dst.display()))
 }
 
 /// Whether an ICC profile is an sRGB one, by its description: `sRGB IEC61966-2.1` is what
@@ -4305,6 +4357,42 @@ mod tests {
             at += 12 + len;
         }
         names
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn simulator_frame_preserves_pixels_through_all_rotations() {
+        use crate::ios_capture::Rotation::{Down, Left, Right, Up};
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("panel.png");
+        let dst = dir.path().join("gallery.png");
+        for (kind, channels) in [("rgb24", 3), ("rgba", 4)] {
+            let colors = |order: &[u8]| -> Vec<u8> {
+                order
+                    .iter()
+                    .flat_map(|&n| [n, 12 + n, 19 - n, 80 + n].into_iter().take(channels))
+                    .collect()
+            };
+            std::fs::write(
+                &src,
+                encode_png(3, 2, kind, &colors(&[1, 2, 3, 4, 5, 6])).unwrap(),
+            )
+            .unwrap();
+            for (rotation, w, h, order) in [
+                (Up, 3, 2, [1, 2, 3, 4, 5, 6]),
+                (Down, 3, 2, [6, 5, 4, 3, 2, 1]),
+                (Left, 2, 3, [3, 6, 2, 5, 1, 4]),
+                (Right, 2, 3, [4, 1, 5, 2, 6, 3]),
+            ] {
+                save_simulator_frame(&src, &dst, rotation, (3, 2)).unwrap();
+                assert_eq!(decode_png(&dst).unwrap(), (w, h, kind, colors(&order)));
+            }
+        }
+        std::fs::remove_file(&dst).unwrap();
+        assert!(save_simulator_frame(&src, &dst, Up, (5, 3)).is_err());
+        std::fs::write(&src, b"partial frame").unwrap();
+        assert!(save_simulator_frame(&src, &dst, Up, (3, 2)).is_err());
+        assert!(!dst.exists());
     }
 
     #[test]

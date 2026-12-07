@@ -43,6 +43,9 @@ pub fn run(project: &Project, target: &Target, steps_json: &str) -> Result<i32, 
         )));
     };
 
+    if let Some(udid) = session.ios_simulator {
+        crate::ops::remember_ios_simulator(udid);
+    }
     script::forward_engine(target.kind, session.engine_port);
     let stream = script::connect(
         session.engine_port,
@@ -153,8 +156,13 @@ pub fn run(project: &Project, target: &Target, steps_json: &str) -> Result<i32, 
                 // refuses, an in-process capture the backend did supply stands in.
                 let path = shot_dir.join(format!("{name}.png"));
                 let fallback = reply.png_base64.as_deref();
-                if script::device_screenshot_public(target, &path, reply.capture_revision.is_some())
-                    .is_ok()
+                if script::device_screenshot(
+                    target,
+                    &path,
+                    reply.capture_revision.is_some(),
+                    Some(session.started_at),
+                )
+                .is_ok()
                 {
                     let b64 = std::fs::read(&path).map_or_default(|b| script::b64encode_public(&b));
                     result["screenshot"] = serde_json::json!({

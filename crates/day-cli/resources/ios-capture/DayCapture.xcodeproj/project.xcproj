@@ -1,0 +1,24 @@
+{
+  "default-configuration": "Debug",
+  "localizations": { "development": "en" },
+  "configurations": [{ "name": "Debug" }],
+  "files": [
+    { "path": "DayCapture.swift", "target-membership": ["DayCapture/compile-sources"] },
+    { "kind": "group", "name": "Products", "children": [{ "path": "<PRODUCTS>/DayCapture.xctest" }] }
+  ],
+  "targets": [{
+    "name": "DayCapture", "id": "DayCapture", "product": "Products/DayCapture.xctest",
+    "product-type": "bundle.ui-testing",
+    "build-phases": ["compile-sources", "frameworks", "resources"]
+  }],
+  "build-settings": {
+    "PRODUCT_BUNDLE_IDENTIFIER": "dev.daybrite.uitest.capture",
+    "PRODUCT_NAME": "DayCapture",
+    "GENERATE_INFOPLIST_FILE": "YES",
+    "ALWAYS_SEARCH_USER_PATHS": "NO",
+    "SWIFT_VERSION": "5.0",
+    "SDKROOT": "iphoneos",
+    "IPHONEOS_DEPLOYMENT_TARGET": "17.0",
+    "TARGETED_DEVICE_FAMILY": "1,2"
+  }
+}

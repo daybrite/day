@@ -711,7 +711,13 @@ esac
 /// Device-level capture fallback for targets whose in-process snapshot is unsupported.
 /// A modern app acknowledges a render checkpoint before this call. Older Harmony apps
 /// retain the configurable conservative delay; identical images are valid and never retried.
-fn device_screenshot(target: &Target, path: &Path, ready: bool) -> Result<(), String> {
+/// Returns true when the device delivered an already normalized gallery PNG.
+pub(crate) fn device_screenshot(
+    target: &Target,
+    path: &Path,
+    ready: bool,
+    launched_at: Option<u64>,
+) -> Result<bool, String> {
     match target.kind {
         TargetKind::IosSim => {
             // The simulator this run launched on, else the first booted one, pinned either way
@@ -721,6 +727,12 @@ fn device_screenshot(target: &Target, path: &Path, ready: bool) -> Result<(), St
                 .map(str::to_string)
                 .or_else(|| crate::mobile::booted_sims().into_iter().next())
                 .unwrap_or_else(|| "booted".into());
+            #[cfg(target_os = "macos")]
+            if let Some(launch) = launched_at {
+                return crate::ios_capture::capture(&udid, path, launch);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = launched_at;
             crate::mobile::simulator_screenshot(&udid, path)
         }
         TargetKind::Android => {
@@ -757,7 +769,7 @@ fn device_screenshot(target: &Target, path: &Path, ready: bool) -> Result<(), St
                     .status()
                     .is_ok_and(|s| s.success());
                 if ok {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
             Err("desktop snapshot returned unsupported".into())
@@ -831,7 +843,8 @@ fn device_screenshot(target: &Target, path: &Path, ready: bool) -> Result<(), St
             }
             Ok(())
         }
-    }
+    }?;
+    Ok(false)
 }
 
 /// Reach the in-app dayscript engine from the host: device targets need a TCP forward
@@ -843,14 +856,6 @@ pub(crate) fn b64decode_public(s: &str) -> Vec<u8> {
 pub(crate) fn b64encode_public(bytes: &[u8]) -> String {
     day_script_b64::b64encode(bytes)
 }
-pub(crate) fn device_screenshot_public(
-    target: &Target,
-    path: &Path,
-    ready: bool,
-) -> Result<(), String> {
-    device_screenshot(target, path, ready)
-}
-
 pub(crate) fn forward_engine(kind: TargetKind, port: u16) {
     if kind == TargetKind::Android {
         // The dayscript runner drives one device; with several attached, `adb forward` (no
@@ -1052,6 +1057,11 @@ fn run_scripts_inner(
     // Learn this from ordinary replies; no extra startup round trip is required.
     let mut app_fast = false;
     let script_started = Instant::now();
+    let ios_launch = (target.kind == TargetKind::IosSim)
+        .then(|| crate::sessions::find(&project.root, target.name))
+        .flatten()
+        .map(|s| s.started_at);
+    let mut xctest_frames = 0;
     let mut screenshot_engine = Duration::ZERO;
     let mut screenshot_capture = Duration::ZERO;
     let mut run = ScriptRun {
@@ -1533,9 +1543,14 @@ fn run_scripts_inner(
                 // and `device_screenshot` has no desktop arm at all.
                 let ready = reply.capture_revision.is_some();
                 let mut saved = false;
+                let mut normalized = false;
                 if device_first {
-                    match device_screenshot(target, &path, ready) {
-                        Ok(()) => saved = true,
+                    match device_screenshot(target, &path, ready, ios_launch) {
+                        Ok(already_normalized) => {
+                            saved = true;
+                            normalized = already_normalized;
+                            xctest_frames += usize::from(already_normalized);
+                        }
                         Err(e) => {
                             // The payload was skipped above, so fetch it now; this arm
                             // runs when a device tool refuses, not once per shot.
@@ -1574,8 +1589,8 @@ fn run_scripts_inner(
                     // Desktop's own fallback, unchanged: the engine declines (no window on screen,
                     // or a backend with no capture) and the Linux CI legs read the xvfb root.
                     if !saved {
-                        match device_screenshot(target, &path, ready) {
-                            Ok(()) => saved = true,
+                        match device_screenshot(target, &path, ready, ios_launch) {
+                            Ok(_) => saved = true,
                             Err(e) => eprintln!("    (desktop screenshot failed: {e})"),
                         }
                     }
@@ -1584,7 +1599,7 @@ fn run_scripts_inner(
                     // One file shape for every target, whatever tool took the capture
                     // (screenshot.rs `normalize_capture`). `DAY_SCREENSHOT_RAW=1` keeps the
                     // file as the capture tool wrote it, for diagnosing that tool.
-                    if std::env::var_os("DAY_SCREENSHOT_RAW").is_none() {
+                    if !normalized && std::env::var_os("DAY_SCREENSHOT_RAW").is_none() {
                         match crate::screenshot::normalize_capture(&path) {
                             Ok(true) => {}
                             Ok(false) => eprintln!(
@@ -1679,6 +1694,9 @@ fn run_scripts_inner(
         screenshot_engine.as_secs_f64(),
         screenshot_capture.as_secs_f64()
     );
+    if xctest_frames > 0 {
+        eprintln!("  XCTest captured {xctest_frames} full-display screenshots");
+    }
     if keep_alive && restore_native_dialogs && !app_exited {
         // `--script` defaults dialogs to scripted, which holds every alert, prompt and picker
         // for a `respond` step. Once the scripts are done, the kept app is in someone's hands,
@@ -3467,7 +3485,7 @@ mod harmony_capture_tests {
             let root = PathBuf::from(root);
             let target = crate::targets::find("harmony-arkui").unwrap();
             for name in ["first.png", "identical.png"] {
-                device_screenshot(target, &root.join(name), true).unwrap();
+                device_screenshot(target, &root.join(name), true, None).unwrap();
             }
             assert_eq!(
                 std::fs::read(root.join("first.png")).unwrap(),
