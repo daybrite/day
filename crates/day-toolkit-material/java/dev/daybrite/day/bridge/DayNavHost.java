@@ -164,6 +164,8 @@ public class DayNavHost extends LinearLayout {
     private static long nextPush;
     private FragmentManager fm;
     private final ArrayDeque<Runnable> pendingPages = new ArrayDeque<>();
+    /** Pushes and pops still in {@link #pendingPages}; see {@link #movePage}. */
+    private int queuedMoves;
     private boolean drainPosted;
     private boolean released;
     private final int containerId;
@@ -391,6 +393,27 @@ public class DayNavHost extends LinearLayout {
         resumePages();
     }
 
+    /** Queue a push or a pop. Only the last move a drain applies plays its transition; the
+     *  ones before it land at once ({@link #queuedMoves} is above zero while they run).
+     *
+     *  The rule prevents a crash. A push or pop animates two fragments under one merged
+     *  transition, and that transition starts at the container's next draw. A second
+     *  transaction before that draw cancels it, and AndroidX Fragment 1.9.1 then completes
+     *  only the entering fragment's operation: both register on one cancellation signal,
+     *  which keeps a single listener. The leaving fragment's operation stays "running" until
+     *  the orphaned transition ends about half a second later, and a system Back inside that
+     *  window destroys the fragment's view and then asks the operation for it
+     *  (IllegalStateException from SpecialEffectsController.completeBack). Two pushes in one
+     *  reducer turn followed by Back did exactly that. */
+    private void movePage(Runnable move) {
+        if (released) return;
+        queuedMoves++;
+        changePage(() -> {
+            queuedMoves--;
+            move.run();
+        });
+    }
+
     /** Android dispatches predictive Back to the primary fragment's child manager. When
      *  stacks overlap, the latest visible push wins; popping it reveals the preceding one. */
     private Fragment backOwner() {
@@ -430,6 +453,7 @@ public class DayNavHost extends LinearLayout {
         if (searchBackCallback != null) searchBackCallback.remove();
         frags.clear();
         pendingPages.clear();
+        queuedMoves = 0;
         pageHosts.entrySet().removeIf(entry -> entry.getValue() == this);
         owner.host = null;
         if (owners.isDestroyed()) return;
@@ -1985,7 +2009,7 @@ public class DayNavHost extends LinearLayout {
         // Separate host queues can drain in a different order than a single model turn.
         // Keep the requested global order for native Back selection.
         long order = ++nextPush;
-        changePage(() -> pushPage(title, immersive, order));
+        movePage(() -> pushPage(title, immersive, order));
     }
 
     private void pushPage(String title, boolean immersive, long order) {
@@ -1998,9 +2022,12 @@ public class DayNavHost extends LinearLayout {
         if (v.getParent() == pages) pages.removeView(v); // the fragment owns it from here
         v.setVisibility(View.VISIBLE);
         boolean skip = DayBridge.skipTransitions();
-        top.setEnterTransition(skip ? null : new MaterialSharedAxis(MaterialSharedAxis.X, true));
+        // A push another move follows lands at once (movePage). Its pop, which comes later
+        // and by itself, still plays.
+        boolean forward = !skip && queuedMoves == 0;
+        top.setEnterTransition(forward ? new MaterialSharedAxis(MaterialSharedAxis.X, true) : null);
         top.setReturnTransition(skip ? null : new MaterialSharedAxis(MaterialSharedAxis.X, false));
-        prev.setExitTransition(skip ? null : new MaterialSharedAxis(MaterialSharedAxis.X, true));
+        prev.setExitTransition(forward ? new MaterialSharedAxis(MaterialSharedAxis.X, true) : null);
         prev.setReenterTransition(skip ? null : new MaterialSharedAxis(MaterialSharedAxis.X, false));
         titles.add(title);
         immersives.add(immersive);
@@ -2029,7 +2056,7 @@ public class DayNavHost extends LinearLayout {
      *  the fragment state is settled when Rust's removePage follows in the same patch batch
      *  (the exit transition still plays out visually). */
     void pop() {
-        changePage(this::popPage);
+        movePage(this::popPage);
     }
 
     private void popPage() {
@@ -2045,6 +2072,14 @@ public class DayNavHost extends LinearLayout {
             return;
         }
         if (myEntries() == 0) return;
+        if (queuedMoves > 0) {
+            // Another move follows in this drain, so this pop lands at once (movePage). The
+            // page beneath gets its reenter transition back from the next push over it.
+            Fragment top = fm.findFragmentById(containerId);
+            if (top != null) top.setReturnTransition(null);
+            int index = frags.indexOf(top);
+            if (index > 0) frags.get(index - 1).setReenterTransition(null);
+        }
         pendingPops++;
         fm.popBackStackImmediate();
     }

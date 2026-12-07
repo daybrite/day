@@ -998,7 +998,12 @@ Platform guidance: [Apple: navigation and search](https://developer.apple.com/de
   one view: left to the framework's default, the transition animates the page's leaf views
   individually, and Day's layout of those views in the frames after the push (and a native
   row's re-bind) cancelled the animators, so a page of settings rows appeared with no motion
-  while a page of plain labels happened to fade. This gets the whole back behavior from the
+  while a page of plain labels happened to fade. When one turn queues several pushes and
+  pops on a host, only the last plays its transition and the ones before it land at once.
+  A transaction that lands before the previous transition's first frame cancels it, and
+  AndroidX Fragment 1.9.1 then leaves the leaving page's operation unfinished for about
+  half a second; a system Back in that window threw `IllegalStateException` from
+  `SpecialEffectsController.completeBack`. This gets the whole back behavior from the
   platform:
   `OnBackPressedDispatcher` dispatches hardware/gesture back on every API level, the
   FragmentManager **seeks the pop transition live under the predictive back gesture** on API
