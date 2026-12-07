@@ -80,34 +80,59 @@ fn metered() -> Option<bool> {
     use std::sync::OnceLock;
 
     type Bus = *mut c_void;
+    type Open = unsafe extern "C" fn(*mut Bus) -> c_int;
+    type Unref = unsafe extern "C" fn(Bus) -> Bus;
+    type SetTimeout = unsafe extern "C" fn(Bus, u64) -> c_int;
+    type Property = unsafe extern "C" fn(
+        Bus,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        *mut c_void,
+        c_char,
+        *mut c_void,
+    ) -> c_int;
     struct Api {
-        _library: libloading::Library,
-        open: unsafe extern "C" fn(*mut Bus) -> c_int,
-        unref: unsafe extern "C" fn(Bus) -> Bus,
-        set_timeout: unsafe extern "C" fn(Bus, u64) -> c_int,
-        property: unsafe extern "C" fn(
-            Bus,
-            *const c_char,
-            *const c_char,
-            *const c_char,
-            *const c_char,
-            *mut c_void,
-            c_char,
-            *mut c_void,
-        ) -> c_int,
+        open: Open,
+        unref: Unref,
+        set_timeout: SetTimeout,
+        property: Property,
+    }
+    /// The address of `name` in `library`, or `None` when the library does not export it.
+    fn symbol(library: *mut c_void, name: &std::ffi::CStr) -> Option<*mut c_void> {
+        // SAFETY: `library` is a handle `dlopen` returned, and `name` is NUL-terminated.
+        let address = unsafe { libc::dlsym(library, name.as_ptr()) };
+        (!address.is_null()).then_some(address)
     }
     static API: OnceLock<Option<Api>> = OnceLock::new();
-    // SAFETY: these symbols use the stable sd-bus.h ABI. The library outlives its symbols.
     let api = API
-        .get_or_init(|| unsafe {
-            let lib = libloading::Library::new("libsystemd.so.0").ok()?;
-            Some(Api {
-                open: *lib.get(b"sd_bus_open_system\0").ok()?,
-                unref: *lib.get(b"sd_bus_unref\0").ok()?,
-                set_timeout: *lib.get(b"sd_bus_set_method_call_timeout\0").ok()?,
-                property: *lib.get(b"sd_bus_get_property_trivial\0").ok()?,
-                _library: lib,
-            })
+        .get_or_init(|| {
+            // SAFETY: a NUL-terminated name; a system without libsystemd returns null. The
+            // handle is never closed, so the library outlives every symbol read from it.
+            let lib = unsafe {
+                libc::dlopen(
+                    c"libsystemd.so.0".as_ptr(),
+                    libc::RTLD_NOW | libc::RTLD_LOCAL,
+                )
+            };
+            if lib.is_null() {
+                return None;
+            }
+            let open = symbol(lib, c"sd_bus_open_system")?;
+            let unref = symbol(lib, c"sd_bus_unref")?;
+            let set_timeout = symbol(lib, c"sd_bus_set_method_call_timeout")?;
+            let property = symbol(lib, c"sd_bus_get_property_trivial")?;
+            // SAFETY: each address is a function with the signature sd-bus.h declares for that
+            // name, a stable ABI, and a function pointer has the size of a data pointer here.
+            unsafe {
+                Some(Api {
+                    open: std::mem::transmute::<*mut c_void, Open>(open),
+                    unref: std::mem::transmute::<*mut c_void, Unref>(unref),
+                    set_timeout: std::mem::transmute::<*mut c_void, SetTimeout>(set_timeout),
+                    property: std::mem::transmute::<*mut c_void, Property>(property),
+                })
+            }
         })
         .as_ref()?;
     let mut bus = std::ptr::null_mut();

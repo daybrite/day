@@ -17,7 +17,7 @@ use day_part_http::testing::{Server, pattern_sha256};
 use day_part_http::{
     Cache, CachePolicy, Client, Cookies, Form, HttpError, Message, Redirects, Request, Scheme,
 };
-use sha2::{Digest, Sha256};
+use day_process::sha256::Sha256;
 
 fn block_on<F: Future>(future: F) -> F::Output {
     struct Unpark(std::thread::Thread);

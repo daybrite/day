@@ -51,7 +51,7 @@ an OS concern rather than a toolkit one. `crates/day-part-device/examples/batter
 
 | OS | API | dependency |
 |---|---|---|
-| [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | IOKit [`IOPowerSources`](https://developer.apple.com/documentation/iokit/iopowersources_h) (CoreFoundation) | `core-foundation`, IOKit framework |
+| [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | IOKit [`IOPowerSources`](https://developer.apple.com/documentation/iokit/iopowersources_h) (CoreFoundation) | raw FFI (IOKit and CoreFoundation frameworks) |
 | [iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | [`UIDevice.batteryLevel`](https://developer.apple.com/documentation/uikit/uidevice) / `batteryState` | `objc2-ui-kit` |
 | [Windows](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | [`GetSystemPowerStatus`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getsystempowerstatus) | raw FFI (kernel32) |
 | [Linux](https://daybrite.dev/docs/reference/platforms "toolkit:linux-gtk,linux-qt") | [`/sys/class/power_supply`](https://docs.kernel.org/power/power_supply_class.html) | std only |

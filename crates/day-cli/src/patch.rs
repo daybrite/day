@@ -2076,8 +2076,7 @@ fn slug(checkouts: &[PathBuf]) -> String {
         })
         .collect();
     let digest = {
-        use sha2::Digest;
-        let mut h = sha2::Sha256::new();
+        let mut h = day_process::sha256::Sha256::new();
         let joined = checkouts
             .iter()
             .map(|c| c.display().to_string())

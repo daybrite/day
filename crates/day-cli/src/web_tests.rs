@@ -148,7 +148,6 @@ fn append_manifest(wasm: &mut Vec<u8>, names: &BTreeSet<String>) {
 
 /// Configure only the final application's link, not dependency builds or build scripts.
 pub fn configure(cmd: &mut Command, root: &Path) -> Result<(), String> {
-    use sha2::Digest;
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let query = |args: &[&str]| -> Result<String, String> {
         let out = Command::new(&rustc)
@@ -197,13 +196,12 @@ pub fn configure(cmd: &mut Command, root: &Path) -> Result<(), String> {
     // Cargo does not fingerprint arbitrary linker environment variables. Put the provider
     // contract in rustc's arguments too, so changing only that contract forces a fresh link.
     let providers_json = serde_json::to_string(&providers).map_err(|e| e.to_string())?;
-    let contract_hash: String =
-        sha2::Sha256::digest(providers_json.as_bytes())
-            .iter()
-            .fold(String::new(), |mut out, b| {
-                let _ = write!(out, "{b:02x}");
-                out
-            });
+    let contract_hash: String = day_process::sha256::Sha256::digest(providers_json.as_bytes())
+        .iter()
+        .fold(String::new(), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        });
     cmd.arg(format!("-Cmetadata=day-web-tests-v1-{contract_hash}"));
     cmd.env(LINKER_ENV, linker)
         .env("DAY_WEB_TEST_PROVIDERS", providers_json)

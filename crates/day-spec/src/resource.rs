@@ -267,13 +267,131 @@ pub fn resource(name: impl Into<AssetName>) -> Option<Resource> {
 fn default_open(name: &str) -> Option<Resource> {
     let path = resolve_resource_path(name)?;
     let file = std::fs::File::open(&path).ok()?;
-    // Safety: we open read-only and never mutate the mapping; the `Mmap` guard keeps it alive.
-    let mmap = unsafe { memmap2::Mmap::map(&file).ok()? };
-    let ptr = mmap.as_ptr();
-    let len = mmap.len();
-    // SAFETY: `ptr`/`len` describe the mapping, which `mmap` (the guard) owns; moving the `Mmap`
-    // into the box does not move the mapped pages. Assumes nobody rewrites the file meanwhile.
-    Some(unsafe { Resource::from_raw(ptr, len, Box::new(mmap)) })
+    let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    if len == 0 {
+        // Nothing to map, and both systems refuse a mapping of no bytes.
+        return Some(Resource::from_static(&[]));
+    }
+    map_file(&file, len)
+}
+
+/// A read-only mapping of a whole file, unmapped when dropped: the guard a mapped [`Resource`]
+/// owns.
+#[cfg(any(unix, windows))]
+struct Mapping {
+    ptr: *mut std::ffi::c_void,
+    /// The mapped length, which `munmap` is given back. Windows unmaps a view by its address.
+    #[cfg(unix)]
+    len: usize,
+}
+
+#[cfg(unix)]
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: `ptr`/`len` are the mapping `map_file` made, unmapped here once. The
+        // `Resource` holding this guard is the only borrower of those pages and is gone.
+        unsafe { libc::munmap(self.ptr, self.len) };
+    }
+}
+
+/// Map the first `len` bytes of `file`, which is its whole length and not zero.
+#[cfg(unix)]
+fn map_file(file: &std::fs::File, len: usize) -> Option<Resource> {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: a new read-only mapping at an address the kernel picks, of a descriptor that is
+    // open for the length of the call; the mapping outlives the descriptor by design.
+    let ptr = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        return None;
+    }
+    // SAFETY: `ptr` is `len` readable bytes until the guard unmaps them, and nothing writes
+    // through this mapping. Assumes nobody truncates the file meanwhile.
+    Some(unsafe { Resource::from_raw(ptr.cast(), len, Box::new(Mapping { ptr, len })) })
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateFileMappingW(
+        file: *mut std::ffi::c_void,
+        attributes: *const std::ffi::c_void,
+        protect: u32,
+        max_size_high: u32,
+        max_size_low: u32,
+        name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn MapViewOfFile(
+        mapping: *mut std::ffi::c_void,
+        access: u32,
+        offset_high: u32,
+        offset_low: u32,
+        bytes: usize,
+    ) -> *mut std::ffi::c_void;
+    fn UnmapViewOfFile(base: *const std::ffi::c_void) -> i32;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: `ptr` is the view `map_file` made, unmapped here once. The `Resource` holding
+        // this guard is the only borrower of those pages and is gone.
+        unsafe { UnmapViewOfFile(self.ptr) };
+    }
+}
+
+/// Map the first `len` bytes of `file`, which is its whole length and not zero.
+#[cfg(windows)]
+fn map_file(file: &std::fs::File, len: usize) -> Option<Resource> {
+    use std::os::windows::io::AsRawHandle as _;
+    const PAGE_READONLY: u32 = 0x02;
+    const FILE_MAP_READ: u32 = 0x0004;
+    // SAFETY: an unnamed read-only mapping object of the whole file (both sizes zero), from a
+    // handle that is open for the length of the call.
+    let mapping = unsafe {
+        CreateFileMappingW(
+            file.as_raw_handle(),
+            std::ptr::null(),
+            PAGE_READONLY,
+            0,
+            0,
+            std::ptr::null(),
+        )
+    };
+    if mapping.is_null() {
+        return None;
+    }
+    // SAFETY: `mapping` is the object just made. The view keeps the object alive, so its handle
+    // is closed as soon as the view exists (or failed to).
+    let ptr = unsafe {
+        let ptr = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, len);
+        CloseHandle(mapping);
+        ptr
+    };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `ptr` is `len` readable bytes until the guard unmaps them, and nothing writes
+    // through this view. Windows refuses to truncate a file while a view of it exists.
+    Some(unsafe { Resource::from_raw(ptr.cast(), len, Box::new(Mapping { ptr })) })
+}
+
+/// Where files cannot be mapped, read the file into memory.
+#[cfg(not(any(unix, windows)))]
+fn map_file(mut file: &std::fs::File, len: usize) -> Option<Resource> {
+    use std::io::Read as _;
+    let mut bytes = Vec::with_capacity(len);
+    file.read_to_end(&mut bytes).ok()?;
+    Some(Resource::from_vec(bytes))
 }
 
 /// Resolve a data-resource name to an on-disk path: `DAY_ASSET_ROOT` first (dev / CLI launch), then
@@ -520,6 +638,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let payload: Vec<u8> = (0u8..=255).cycle().take(1000).collect();
         std::fs::write(dir.join("blob.bin"), &payload).unwrap();
+        std::fs::write(dir.join("empty.bin"), b"").unwrap();
         std::fs::write(dir.join("logo.png"), b"x").unwrap();
         // SAFETY: this is the only test that touches the env.
         unsafe {
@@ -538,6 +657,14 @@ mod tests {
         assert_eq!(res.read_at(995, &mut buf), 5);
         assert_eq!(&buf[..5], &payload[995..1000]);
         assert_eq!(res.read_at(2000, &mut buf), 0);
+        // Dropping the view unmaps it; a second one of the same file is independent of the first.
+        let again = resource(AssetName::from_static("blob.bin")).expect("resource present");
+        drop(res);
+        assert_eq!(again.as_slice(), &payload[..]);
+        // A file with nothing in it is present and empty.
+        let empty = resource(AssetName::from_static("empty.bin")).expect("resource present");
+        assert!(empty.is_empty());
+        assert_eq!(empty.as_slice(), &[] as &[u8]);
         assert!(resource(AssetName::from_static("does-not-exist.bin")).is_none());
         // Dynamic names go through the explicit escape hatch.
         assert!(resource(AssetName::dynamic(String::from("nope.bin"))).is_none());

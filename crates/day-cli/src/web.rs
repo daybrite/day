@@ -7,7 +7,6 @@
 //! images, and fonts with a `fonts.json` manifest the shim pre-loads. Launch serves `dist/`
 //! over loopback (browsers won't instantiate wasm from `file:`) and opens the default browser.
 
-use sha2::Digest as _;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -304,7 +303,7 @@ pub fn build_web(
 
     // Bind browser-document URLs to the module that owns their bytes, including across tabs.
     let module_bytes = std::fs::read(&wasm).map_err(|e| e.to_string())?;
-    let bundle = sha2::Sha256::digest(&module_bytes)
+    let bundle = day_process::sha256::Sha256::digest(&module_bytes)
         .iter()
         .fold(String::new(), |mut out, byte| {
             let _ = write!(out, "{byte:02x}");
@@ -727,8 +726,7 @@ fn dist_files(dist: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
 /// dayscript socket and every other origin pass through untouched. A rebuild changes the
 /// digest, so the next visit installs a fresh cache and the activation drops the old one.
 fn service_worker(files: &[(String, Vec<u8>)], isolate: bool) -> String {
-    use sha2::Digest;
-    let mut hasher = sha2::Sha256::new();
+    let mut hasher = day_process::sha256::Sha256::new();
     for (rel, bytes) in files {
         hasher.update(rel.as_bytes());
         hasher.update([0u8]);

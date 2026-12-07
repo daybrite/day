@@ -19,8 +19,8 @@ day-part-http = { workspace = true }
 day-async = { workspace = true }
 # The system tier's Android and HarmonyOS arms (src/bridge.rs, docs/bridge.md "Streams").
 day-bridge = { workspace = true }
-sha2 = { workspace = true }
-httpdate = { workspace = true }
+# SHA-256, for the digest a download is checked against.
+day-process = { workspace = true }
 
 [build-dependencies]
 day-build = { workspace = true }

@@ -24,7 +24,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use day_async::TimerId;
-use sha2::{Digest, Sha256};
+use day_process::sha256::Sha256;
 
 use crate::{HttpError, Method, Request, Response};
 
@@ -2901,9 +2901,265 @@ fn default_cookie_path(url: &url::Url) -> String {
 }
 
 fn parse_cookie_date(text: &str) -> Option<SystemTime> {
-    httpdate::parse_http_date(text)
-        .ok()
-        .or_else(|| httpdate::parse_http_date(&text.replace('-', " ")).ok())
+    parse_http_date(text).or_else(|| parse_http_date(&text.replace('-', " ")))
+}
+
+const WEEKDAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+/// 9999-12-31 23:59:59, the last second an HTTP date's four year digits can write.
+const LAST_HTTP_SECOND: u64 = 253_402_300_799;
+
+/// The days from 1970-01-01 to a date of the Gregorian calendar, by era of 400 years.
+fn days_from_civil(year: u64, month: u64, day: u64) -> u64 {
+    // Count years from March, so the leap day is the last day of the year.
+    let year = if month <= 2 { year - 1 } else { year };
+    let year_of_era = year % 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    year / 400 * 146_097 + day_of_era - 719_468
+}
+
+/// The `(year, month, day)` that many days after 1970-01-01: the inverse of [`days_from_civil`].
+fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    let days = days + 719_468;
+    let day_of_era = days % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = (month_from_march + 2) % 12 + 1;
+    let year = year_of_era + days / 146_097 * 400 + u64::from(month <= 2);
+    (year, month, day)
+}
+
+/// The digits of `text` as a number, or `None` when any byte is not a digit.
+fn decimal(text: &[u8]) -> Option<u64> {
+    text.iter().try_fold(0u64, |n, b| {
+        b.is_ascii_digit().then(|| n * 10 + u64::from(b - b'0'))
+    })
+}
+
+/// Parse an HTTP date (RFC 9110 §5.6.7) in any of its three forms: `Sun, 06 Nov 1994 08:49:37
+/// GMT`, and the two obsolete ones a recipient must still accept, `Sunday, 06-Nov-94 08:49:37
+/// GMT` and `Sun Nov  6 08:49:37 1994`. A two-digit year below 70 is in this century.
+///
+/// `None` unless the text is exactly one of those forms and names a real date from 1970
+/// through 9999 on the weekday written.
+#[must_use]
+pub fn parse_http_date(text: &str) -> Option<SystemTime> {
+    let text = text.trim().as_bytes();
+    let short_weekday = |name: &[u8]| WEEKDAYS.iter().position(|w| w.as_bytes()[..3] == *name);
+    let (weekday, day, month, year, clock) = match text.len() {
+        29 if text[3..5] == *b", "
+            && text[7] == b' '
+            && text[11] == b' '
+            && text[16] == b' '
+            && text[25..] == *b" GMT" =>
+        {
+            (
+                short_weekday(&text[..3])?,
+                decimal(&text[5..7])?,
+                &text[8..11],
+                decimal(&text[12..16])?,
+                &text[17..25],
+            )
+        }
+        24 if text[3] == b' ' && text[7] == b' ' && text[10] == b' ' && text[19] == b' ' => {
+            // asctime pads a one-digit day with a space.
+            let day = if text[8] == b' ' {
+                &text[9..10]
+            } else {
+                &text[8..10]
+            };
+            (
+                short_weekday(&text[..3])?,
+                decimal(day)?,
+                &text[4..7],
+                decimal(&text[20..24])?,
+                &text[11..19],
+            )
+        }
+        _ => {
+            let comma = text.iter().position(|b| *b == b',')?;
+            let (name, rest) = text.split_at(comma);
+            if rest.len() != 24
+                || rest[..2] != *b", "
+                || rest[4] != b'-'
+                || rest[8] != b'-'
+                || rest[11] != b' '
+                || rest[20..] != *b" GMT"
+            {
+                return None;
+            }
+            let year = decimal(&rest[9..11])?;
+            (
+                WEEKDAYS.iter().position(|w| w.as_bytes() == name)?,
+                decimal(&rest[2..4])?,
+                &rest[5..8],
+                if year < 70 { 2000 + year } else { 1900 + year },
+                &rest[12..20],
+            )
+        }
+    };
+    let month = MONTHS.iter().position(|m| m.as_bytes() == month)? as u64 + 1;
+    if clock[2] != b':' || clock[5] != b':' {
+        return None;
+    }
+    let (hour, minute, second) = (
+        decimal(&clock[..2])?,
+        decimal(&clock[3..5])?,
+        decimal(&clock[6..])?,
+    );
+    if !(1970..=9999).contains(&year) || day == 0 || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    // A day the month does not have (30 February) lands on another date, and 1970-01-01 was a
+    // Thursday: the date is real, and falls on the weekday written, only if both agree.
+    if civil_from_days(days) != (year, month, day) || (days + 3) % 7 != weekday as u64 {
+        return None;
+    }
+    Some(UNIX_EPOCH + Duration::from_secs(days * 86_400 + hour * 3_600 + minute * 60 + second))
+}
+
+/// Write `time` as an HTTP date, in the one form a sender generates: `Sun, 06 Nov 1994 08:49:37
+/// GMT`. A time before 1970 is written as 1970-01-01, and one after 9999 as that year's last
+/// second, since the format has four year digits and no sign.
+#[must_use]
+pub fn format_http_date(time: SystemTime) -> String {
+    let seconds = time
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        .min(LAST_HTTP_SECOND);
+    let (days, clock) = (seconds / 86_400, seconds % 86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{}, {day:02} {} {year:04} {:02}:{:02}:{:02} GMT",
+        &WEEKDAYS[((days + 3) % 7) as usize][..3],
+        MONTHS[(month - 1) as usize],
+        clock / 3_600,
+        clock % 3_600 / 60,
+        clock % 60
+    )
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+
+    fn at(seconds: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
+    /// Dates checked against another implementation: the epoch, RFC 9110's example, both ends
+    /// of a leap day, a century year that is not a leap year and one that is, and the last
+    /// second the format can write.
+    const KNOWN: [(u64, &str); 10] = [
+        (0, "Thu, 01 Jan 1970 00:00:00 GMT"),
+        (784_111_777, "Sun, 06 Nov 1994 08:49:37 GMT"),
+        (951_782_400, "Tue, 29 Feb 2000 00:00:00 GMT"),
+        (951_868_799, "Tue, 29 Feb 2000 23:59:59 GMT"),
+        (1_000_000_000, "Sun, 09 Sep 2001 01:46:40 GMT"),
+        (1_709_164_800, "Thu, 29 Feb 2024 00:00:00 GMT"),
+        (1_767_225_599, "Wed, 31 Dec 2025 23:59:59 GMT"),
+        (4_107_542_399, "Sun, 28 Feb 2100 23:59:59 GMT"),
+        (13_569_465_600, "Sat, 01 Jan 2400 00:00:00 GMT"),
+        (LAST_HTTP_SECOND, "Fri, 31 Dec 9999 23:59:59 GMT"),
+    ];
+
+    #[test]
+    fn known_dates_format_and_parse() {
+        for (seconds, text) in KNOWN {
+            assert_eq!(format_http_date(at(seconds)), text);
+            assert_eq!(parse_http_date(text), Some(at(seconds)), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_day_round_trips() {
+        // Each day from 1970 through 2500, and the same span ending at the format's last day.
+        let last = LAST_HTTP_SECOND / 86_400;
+        for day in (0..194_000).chain(last - 194_000..=last) {
+            let (year, month, date) = civil_from_days(day);
+            assert_eq!(days_from_civil(year, month, date), day);
+            let time = at(day * 86_400 + 45_296);
+            assert_eq!(parse_http_date(&format_http_date(time)), Some(time));
+        }
+    }
+
+    #[test]
+    fn the_obsolete_forms_parse() {
+        let want = Some(at(784_111_777));
+        assert_eq!(parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT"), want);
+        assert_eq!(parse_http_date("Sun Nov  6 08:49:37 1994"), want);
+        assert_eq!(parse_http_date("  Sun, 06 Nov 1994 08:49:37 GMT "), want);
+        // A two-digit year below 70 is in this century.
+        assert_eq!(
+            parse_http_date("Wednesday, 31-Dec-25 23:59:59 GMT"),
+            Some(at(1_767_225_599))
+        );
+        assert_eq!(
+            parse_http_date("Thu Feb 29 00:00:00 2024"),
+            Some(at(1_709_164_800))
+        );
+        // The cookie reading also takes the dashed form with a four-digit year.
+        assert_eq!(parse_cookie_date("Sun, 06-Nov-1994 08:49:37 GMT"), want);
+    }
+
+    #[test]
+    fn anything_else_is_rejected() {
+        for text in [
+            "",
+            "Sun, 06 Nov 1994",
+            "Sun, 06 Nov 1994 08:49:37",
+            "Sun, 06 Nov 1994 08:49:37 UTC",
+            "Sun, 6 Nov 1994 08:49:37 GMT",
+            "sun, 06 nov 1994 08:49:37 gmt",
+            // The weekday must be the one that date fell on.
+            "Mon, 06 Nov 1994 08:49:37 GMT",
+            // Days and months that do not exist.
+            "Thu, 30 Feb 2023 00:00:00 GMT",
+            "Wed, 29 Feb 2023 00:00:00 GMT",
+            "Sun, 00 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Nob 1994 08:49:37 GMT",
+            // Times that do not exist.
+            "Sun, 06 Nov 1994 24:00:00 GMT",
+            "Sun, 06 Nov 1994 08:60:00 GMT",
+            "Sun, 06 Nov 1994 08:49:60 GMT",
+            "Sun, 06 Nov 1994 08-49-37 GMT",
+            // Before the epoch.
+            "Wed, 31 Dec 1969 23:59:59 GMT",
+            // The short weekday belongs to the first form only.
+            "Sun, 06-Nov-94 08:49:37 GMT",
+            "Sunday, 06 Nov 1994 08:49:37 GMT",
+            "Sun Nov 06 08:49:37 94",
+            "Dim, 06 Nov 1994 08:49:37 GMT",
+            "Sün, 06 Nov 1994 08:49:37 GM",
+        ] {
+            assert_eq!(parse_http_date(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn times_the_format_cannot_write_are_clamped() {
+        let before = UNIX_EPOCH - Duration::from_secs(1);
+        assert_eq!(format_http_date(before), "Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(
+            format_http_date(at(LAST_HTTP_SECOND + 1)),
+            "Fri, 31 Dec 9999 23:59:59 GMT"
+        );
+    }
 }
 
 fn parse_set_cookie(url: &url::Url, header: &str, now: SystemTime) -> Option<Cookie> {
@@ -3409,66 +3665,10 @@ impl Socket for NoSocket {
 // written `sha256/<base64>`. Pinning the key rather than the certificate survives a renewal that
 // keeps the key. The DER walk here reads exactly as far as the SPKI and no further.
 
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/// Standard base64 with padding.
-pub(crate) fn base64_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        out.push(B64[(n >> 18) as usize & 63] as char);
-        out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            B64[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            B64[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-/// Standard base64, padding optional, whitespace ignored. `None` on any other character.
-pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let mut acc = 0u32;
-    let mut bits = 0u32;
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    for c in text.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            b' ' | b'\n' | b'\r' | b'\t' => continue,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
-}
+pub(crate) use day_process::base64::{decode as base64_decode, encode as base64_encode};
 
 pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
-    let digest = Sha256::digest(bytes);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(digest.as_slice());
-    out
+    Sha256::digest(bytes)
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -3751,9 +3951,121 @@ fn digest_cnonce() -> String {
 }
 
 fn md5_hex(text: &str) -> String {
-    use md5::{Digest, Md5};
-    let digest = Md5::digest(text.as_bytes());
-    hex(digest.as_slice())
+    hex(&md5(text.as_bytes()))
+}
+
+/// MD5 (RFC 1321), which Digest authentication names as its default algorithm. Nothing else
+/// here uses it, and nothing should: it is kept for servers that offer no other.
+fn md5(data: &[u8]) -> [u8; 16] {
+    /// The rotation of each step, four rounds of sixteen.
+    const SHIFTS: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
+        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
+        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    /// `floor(2^32 * abs(sin(i + 1)))` for each step `i`.
+    const SINES: [u32; 64] = [
+        0xd76a_a478,
+        0xe8c7_b756,
+        0x2420_70db,
+        0xc1bd_ceee,
+        0xf57c_0faf,
+        0x4787_c62a,
+        0xa830_4613,
+        0xfd46_9501,
+        0x6980_98d8,
+        0x8b44_f7af,
+        0xffff_5bb1,
+        0x895c_d7be,
+        0x6b90_1122,
+        0xfd98_7193,
+        0xa679_438e,
+        0x49b4_0821,
+        0xf61e_2562,
+        0xc040_b340,
+        0x265e_5a51,
+        0xe9b6_c7aa,
+        0xd62f_105d,
+        0x0244_1453,
+        0xd8a1_e681,
+        0xe7d3_fbc8,
+        0x21e1_cde6,
+        0xc337_07d6,
+        0xf4d5_0d87,
+        0x455a_14ed,
+        0xa9e3_e905,
+        0xfcef_a3f8,
+        0x676f_02d9,
+        0x8d2a_4c8a,
+        0xfffa_3942,
+        0x8771_f681,
+        0x6d9d_6122,
+        0xfde5_380c,
+        0xa4be_ea44,
+        0x4bde_cfa9,
+        0xf6bb_4b60,
+        0xbebf_bc70,
+        0x289b_7ec6,
+        0xeaa1_27fa,
+        0xd4ef_3085,
+        0x0488_1d05,
+        0xd9d4_d039,
+        0xe6db_99e5,
+        0x1fa2_7cf8,
+        0xc4ac_5665,
+        0xf429_2244,
+        0x432a_ff97,
+        0xab94_23a7,
+        0xfc93_a039,
+        0x655b_59c3,
+        0x8f0c_cc92,
+        0xffef_f47d,
+        0x8584_5dd1,
+        0x6fa8_7e4f,
+        0xfe2c_e6e0,
+        0xa301_4314,
+        0x4e08_11a1,
+        0xf753_7e82,
+        0xbd3a_f235,
+        0x2ad7_d2bb,
+        0xeb86_d391,
+    ];
+    let mut state: [u32; 4] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+    // Padding: 0x80, zeroes to 56 mod 64, then the bit length little-endian.
+    let mut message = data.to_vec();
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&(data.len() as u64).wrapping_mul(8).to_le_bytes());
+    for block in message.as_chunks::<64>().0 {
+        let mut words = [0u32; 16];
+        for (word, bytes) in words.iter_mut().zip(block.as_chunks::<4>().0) {
+            *word = u32::from_le_bytes(*bytes);
+        }
+        let [mut a, mut b, mut c, mut d] = state;
+        for step in 0..64 {
+            let (mixed, word) = match step / 16 {
+                0 => ((b & c) | (!b & d), step),
+                1 => ((d & b) | (!d & c), (5 * step + 1) % 16),
+                2 => (b ^ c ^ d, (3 * step + 5) % 16),
+                _ => (c ^ (b | !d), (7 * step) % 16),
+            };
+            let sum = a
+                .wrapping_add(mixed)
+                .wrapping_add(SINES[step])
+                .wrapping_add(words[word]);
+            (a, d, c, b) = (d, c, b, b.wrapping_add(sum.rotate_left(SHIFTS[step])));
+        }
+        for (word, add) in state.iter_mut().zip([a, b, c, d]) {
+            *word = word.wrapping_add(add);
+        }
+    }
+    let mut out = [0u8; 16];
+    for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+        *bytes = word.to_le_bytes();
+    }
+    out
 }
 
 /// The `Authorization` value answering a Digest challenge (RFC 7616, `qop=auth`), or `None` when
@@ -3841,6 +4153,31 @@ pub(crate) fn verify_digest(authorization: &str, user: &str, password: &str, met
 #[cfg(test)]
 mod auth_tests {
     use super::*;
+
+    /// RFC 1321's test suite (appendix A.5).
+    #[test]
+    fn md5_matches_the_reference_vectors() {
+        for (text, want) in [
+            ("", "d41d8cd98f00b204e9800998ecf8427e"),
+            ("a", "0cc175b9c0f1b6a831c399e269772661"),
+            ("abc", "900150983cd24fb0d6963f7d28e17f72"),
+            ("message digest", "f96b697d7cb7938d525a2f31aaf161d0"),
+            (
+                "abcdefghijklmnopqrstuvwxyz",
+                "c3fcd3d76192e4007dfb496cca67e13b",
+            ),
+            (
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+                "d174ab98d277d9f5a5611c2c9f419d9f",
+            ),
+            (
+                "12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+                "57edf4a22be3c955ac49da2e2107b67a",
+            ),
+        ] {
+            assert_eq!(md5_hex(text), want);
+        }
+    }
 
     fn headers(values: &[&str]) -> Vec<(String, String)> {
         values

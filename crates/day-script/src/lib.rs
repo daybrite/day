@@ -2531,64 +2531,18 @@ fn role_eq(a: day_spec::Role, b: day_spec::Role) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Minimal base64 (no dependency; screenshots cross as one JSON line)
+// base64 (screenshots cross as one JSON line): day-process's, under the names this crate had
 // ---------------------------------------------------------------------------
-
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 #[must_use]
 pub fn b64encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        out.push(B64[(n >> 18) as usize & 63] as char);
-        out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            B64[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            B64[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
+    day_process::base64::encode(data)
 }
 
+/// The bytes `s` encodes, or none when it is not base64.
 #[must_use]
 pub fn b64decode(s: &str) -> Vec<u8> {
-    let val = |c: u8| B64.iter().position(|&x| x == c).unwrap_or(0) as u32;
-    let bytes: Vec<u8> = s.bytes().filter(|&c| c != b'\n' && c != b'\r').collect();
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.chunks(4) {
-        if chunk.len() < 4 {
-            break;
-        }
-        #[expect(
-            clippy::naive_bytecount,
-            reason = "the chunk is four bytes; a byte-counting dependency would buy nothing"
-        )]
-        let pad = chunk.iter().filter(|&&c| c == b'=').count();
-        let n = (val(chunk[0]) << 18)
-            | (val(chunk[1]) << 12)
-            | (val(if chunk[2] == b'=' { b'A' } else { chunk[2] }) << 6)
-            | val(if chunk[3] == b'=' { b'A' } else { chunk[3] });
-        out.push((n >> 16) as u8);
-        if pad < 2 {
-            out.push((n >> 8) as u8);
-        }
-        if pad < 1 {
-            out.push(n as u8);
-        }
-    }
-    out
+    day_process::base64::decode(s).unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -1644,7 +1644,7 @@ fn template_context(
     // cannot reach.
     ctx.insert("day_ci_version", deps.ci_version());
     // Whether the scaffolded workflow names that version at all ([`Deps::ci_pinned`]). Empty is
-    // Handlebars' false.
+    // false to `{{#if}}`.
     ctx.insert(
         "day_ci_pinned",
         if deps.ci_pinned() { "true" } else { "" }.to_string(),
@@ -4014,7 +4014,7 @@ mod scaffold_tests {
             ci.contains("    permissions:\n      contents: write"),
             "{ci}"
         );
-        // GitHub's own `${{ … }}` expressions are meant to survive; a handlebars one is not.
+        // GitHub's `${{ … }}` expressions are meant to survive; a template tag is not.
         assert!(
             !ci.replace("${{", "").contains("{{"),
             "an unrendered placeholder in {ci}"

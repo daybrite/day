@@ -24,13 +24,8 @@ clap = { version = "4.6", features = ["derive", "wrap_help"] }
 # vocabulary clap already uses (so our output shares its color system); `anstream`'s print macros
 # strip the escapes when stdout/stderr isn't a color terminal (NO_COLOR, pipes, files, dumb/legacy
 # consoles). Both are already in the tree via clap, so naming them adds no new compiled crates.
-anstyle = { workspace = true }
-anstream = { workspace = true }
-# `day new app` templates (templates/app/, embedded so a fresh `cargo install day-cli` scaffolds
-# offline): handlebars renders {{name}}/{{id}}/… in both file contents and paths; include_dir bakes
-# the template tree into the binary.
-handlebars = "6"
-include_dir = "0.7"
+anstyle = "1"
+anstream = "1"
 # Interactive `day new` prompts (src/interactive.rs): text input, single-select, and checkbox
 # multi-select (arrow keys / space to toggle / type-to-filter). inquire renders to stderr, so
 # stdout stays clean for `--format json` result events.
@@ -50,7 +45,6 @@ plist = "1"
 json-five = "=0.3.1"
 # Xcode 27 JSON5 project model and comment-preserving edits (marcprux/ycode).
 ycode-project = "0.1.2"
-sha2 = { workspace = true }
 # The screenshot bundle (`day screenshot pack` / `unpack`, src/screenshot.rs): a `.tar.xz` of
 # uncompressed PNG files, which an xz window of hundreds of megabytes compresses across captures
 # to a tenth of what the PNG files compress to alone. `png` decodes captures and writes them
@@ -62,10 +56,6 @@ liblzma = { version = "0.4", default-features = false, features = ["static"] }
 # The vector engine behind `day icon build` and resource/vectors staging (docs/icons.md,
 # docs/vectors.md): SVG parse/raster + the platform icon-format writers.
 day-vector = { workspace = true }
-# Normalizing artifact timestamps before archiving (pack/ios.rs, §20.3). std cannot do this: its
-# `File::set_times` follows symlinks, and on Windows a directory cannot be opened at all without
-# `FILE_FLAG_BACKUP_SEMANTICS`. filetime handles both, and it is small and dependency-free.
-filetime = "0.2"
 # Background "is a newer day-cli on crates.io?" check (update.rs). ureq is a small synchronous HTTP
 # client with bundled roots: no OS cert-store dependency, so it works on a fresh machine.
 ureq = "3"
@@ -76,7 +66,8 @@ day-toolchain = { workspace = true }
 day-fonts = { workspace = true }
 # `Day.toml [app] tint`: the color type and the perceptual math every generated theme derives from.
 day-geometry = { workspace = true }
-# `storage::data_dir_for`: where a launched desktop app keeps its crash-reporter store.
+# `storage::data_dir_for`: where a launched desktop app keeps its crash-reporter store. Also the
+# SHA-256 behind every checksum and fingerprint the CLI writes, and base64 for dayscript payloads.
 day-process = { workspace = true }
 # Resource name → identifier rules (§18.5): the same leaf crate an app's `build.rs` uses to generate
 # the typed `res::…` constants, so the name a stager writes into a backend's native store is exactly
@@ -84,7 +75,8 @@ day-process = { workspace = true }
 day-build = { workspace = true }
 
 
-# Ctrl-C child cleanup uses POSIX signals only (Windows relies on console propagation).
+# Ctrl-C child cleanup uses POSIX signals only (Windows relies on console propagation), and
+# `utimensat` stamps artifact timestamps before archiving (pack/mod.rs, §20.3).
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
@@ -99,9 +91,6 @@ windows = { workspace = true, features = [
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-tempfile = "3"
 
 [lints]
 workspace = true

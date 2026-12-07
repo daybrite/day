@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use sha2::{Digest, Sha256};
+use day_process::sha256::Sha256;
 
 use crate::client::{base64_encode, basic_authorization, hex, sha256, verify_digest};
 
@@ -349,7 +349,7 @@ fn write_head(
     let _ = write!(
         head,
         "Date: {}\r\nServer: day-part-http test server\r\n",
-        httpdate::fmt_http_date(SystemTime::now())
+        crate::format_http_date(SystemTime::now())
     );
     for (k, v) in headers {
         let _ = write!(head, "{k}: {v}\r\n");

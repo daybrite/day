@@ -10,9 +10,11 @@
 //! with placeholders, not code that prints projects).
 //!
 //! Conventions, applied uniformly to built-in and user templates:
-//! * Every UTF-8 file is rendered with handlebars (`{{name}}`, `{{title}}`, `{{id}}`, …) in
-//!   both its content and its path (so `src/{{name}}.rs` works). Strict mode: a typo'd
-//!   placeholder is an error, not silent empty output.
+//! * Every UTF-8 file has its placeholders (`{{name}}`, `{{title}}`, `{{id}}`, …) replaced in
+//!   both its content and its path (so `src/{{name}}.rs` works). The tags are a subset of
+//!   Handlebars ([`render_text`]): placeholders, `{{#if}}` and `{{#unless}}` blocks, comments,
+//!   and `\{{` for a literal brace pair. A typo'd placeholder is an error, not silent empty
+//!   output.
 //! * Non-UTF-8 files (icons, jars) are copied verbatim.
 //! * A trailing `.hbs` on a filename is stripped after rendering; used where the literal name
 //!   would confuse tooling scanning the template tree (`Cargo.toml.hbs` keeps cargo from
@@ -22,12 +24,14 @@
 //!   `cargo package` instead of shipped, and a template repository's own `.github/` is its own
 //!   CI rather than the scaffolded app's).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
-use include_dir::{Dir, include_dir};
-
-static APP_TEMPLATE: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/templates/app");
+// The directory trees `build.rs` embeds, each a list of (forward-slash relative path, bytes)
+// sorted by path: `APP_TEMPLATE` (templates/app/) and, in a macOS build, `IOS_CAPTURE`
+// (resources/ios-capture/).
+include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
 /// One template entry: a forward-slash relative path plus raw bytes.
 pub struct TemplateFile {
@@ -37,22 +41,13 @@ pub struct TemplateFile {
 
 /// The embedded default app template.
 pub fn builtin_app() -> Vec<TemplateFile> {
-    let mut out = Vec::new();
-    collect_embedded(&APP_TEMPLATE, &mut out);
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out
-}
-
-fn collect_embedded(dir: &Dir, out: &mut Vec<TemplateFile>) {
-    for f in dir.files() {
-        out.push(TemplateFile {
-            path: f.path().to_string_lossy().replace('\\', "/"),
-            bytes: unix_newlines(f.contents()),
-        });
-    }
-    for d in dir.dirs() {
-        collect_embedded(d, out);
-    }
+    APP_TEMPLATE
+        .iter()
+        .map(|(path, bytes)| TemplateFile {
+            path: (*path).to_string(),
+            bytes: unix_newlines(bytes),
+        })
+        .collect()
 }
 
 /// Text with `\r\n` folded to `\n`; anything that is not UTF-8 (an icon) passes through untouched.
@@ -199,20 +194,17 @@ pub fn platform_files_for_targets(
         .collect()
 }
 
-/// Render a template against `ctx` (any serde-serializable map): paths and UTF-8 contents go
-/// through handlebars; binary files pass through. Returns (relative path, bytes) pairs.
-pub fn render<S: serde::Serialize>(
+/// Render a template against `ctx`, the value of each placeholder by name: paths and UTF-8
+/// contents have their tags replaced ([`render_text`]); binary files pass through. Returns
+/// (relative path, bytes) pairs.
+pub fn render(
     files: &[TemplateFile],
-    ctx: &S,
+    ctx: &BTreeMap<&str, String>,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let mut hb = handlebars::Handlebars::new();
-    hb.set_strict_mode(true); // a typo'd {{placeholder}} is an error, not empty output
-    hb.register_escape_fn(handlebars::no_escape); // scaffolds are code, not HTML
     let mut out = Vec::with_capacity(files.len());
     for f in files {
-        let mut path = hb
-            .render_template(&f.path, ctx)
-            .map_err(|e| format!("template path {:?}: {e}", f.path))?;
+        let mut path =
+            render_text(&f.path, ctx).map_err(|e| format!("template path {:?}: {e}", f.path))?;
         if let Some(stripped) = path.strip_suffix(".hbs") {
             path = stripped.to_string();
         }
@@ -226,8 +218,7 @@ pub fn render<S: serde::Serialize>(
             path = format!(".github/{rest}");
         }
         let bytes = match std::str::from_utf8(&f.bytes) {
-            Ok(text) => hb
-                .render_template(text, ctx)
+            Ok(text) => render_text(text, ctx)
                 .map_err(|e| format!("template {:?}: {e}", f.path))?
                 .into_bytes(),
             Err(_) => f.bytes.clone(), // binary (icons, …): copy verbatim
@@ -237,10 +228,212 @@ pub fn render<S: serde::Serialize>(
     Ok(out)
 }
 
+/// The tags [`render_text`] takes, for the error that meets any other.
+const TAGS: &str = "a template takes {{name}}, {{#if name}} … {{else}} … {{/if}}, \
+                    {{#unless name}} … {{/unless}} and {{! a comment }}";
+
+/// One `{{#if}}` or `{{#unless}}` that is open.
+struct Block {
+    /// `if` or `unless`: what the closing tag has to name.
+    kind: &'static str,
+    /// The line it opened on, for the error when nothing closes it.
+    line: usize,
+    /// Whether the text up to `{{else}}` is the part that is kept.
+    holds: bool,
+    /// Whether `{{else}}` has been passed.
+    inverted: bool,
+}
+
+/// Replace the tags in `source` with their values from `ctx`. The tags are the subset of
+/// Handlebars that scaffolds need, with its spelling and its whitespace rules, so a template
+/// written for either reads the same:
+///
+/// * `{{name}}` is the value of `name`, inserted as it is (a scaffold is code, not HTML, so
+///   nothing is escaped and `{{{name}}}` means the same). A name `ctx` does not have is an
+///   error wherever it appears: a misspelled placeholder never becomes empty output.
+/// * `{{#if name}} … {{else}} … {{/if}}` keeps the first part when the value is not empty and
+///   the second, which is optional, when it is. `{{#unless name}} … {{/unless}}` is the reverse.
+///   Blocks nest.
+/// * `{{! text }}` and `{{!-- text --}}` are comments and produce nothing.
+/// * `\{{` is a literal `{{`, which is how a template carries another system's braces (a
+///   GitHub workflow's `${{ … }}` is written `$\{{ … }}`).
+///
+/// A block tag or a comment that is alone on its line takes the whole line with it, so the
+/// lines around a conditional part keep their indentation and no blank line is left behind.
+fn render_text(source: &str, ctx: &BTreeMap<&str, String>) -> Result<String, String> {
+    let blank = |c: char| c == ' ' || c == '\t';
+    let line_of = |at: usize| source[..at].matches('\n').count() + 1;
+    let written = |blocks: &[Block]| blocks.iter().all(|b| b.holds != b.inverted);
+    let value = |name: &str, at: usize| {
+        ctx.get(name).ok_or_else(|| {
+            let simple = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            if simple {
+                format!(
+                    "line {}: no placeholder is named {{{{{name}}}}}",
+                    line_of(at)
+                )
+            } else {
+                format!("line {}: {{{{{name}}}}} is not a tag; {TAGS}", line_of(at))
+            }
+        })
+    };
+
+    let mut out = String::with_capacity(source.len());
+    let mut blocks: Vec<Block> = Vec::new();
+    // The literal text since the last tag, and whether that tag took its line with it.
+    let mut text = String::new();
+    let mut after_standalone = false;
+    let mut at = 0;
+    while let Some(found) = source[at..].find("{{") {
+        let open = at + found;
+        let before = &source[at..open];
+        let backslashes = before.len() - before.trim_end_matches('\\').len();
+        if backslashes == 1 {
+            // `\{{` is a literal `{{`, and so is a second pair directly behind it.
+            let end = open
+                + if source[open + 2..].starts_with("{{") {
+                    4
+                } else {
+                    2
+                };
+            text.push_str(&before[..before.len() - 1]);
+            text.push_str(&source[open..end]);
+            at = end;
+            continue;
+        }
+        // Two or more backslashes are one fewer, and the tag behind them is a tag.
+        text.push_str(&before[..before.len() - usize::from(backslashes > 1)]);
+
+        let body = &source[open + 2..];
+        let (inner, end) = if let Some(comment) = body.strip_prefix("!--") {
+            let len = comment
+                .find("--}}")
+                .ok_or_else(|| format!("line {}: this comment is never closed", line_of(open)))?;
+            ("!", open + 5 + len + 4)
+        } else {
+            let (close, skip) = if body.starts_with('{') {
+                ("}}}", 3)
+            } else {
+                ("}}", 2)
+            };
+            let len = source[open + skip..].find(close).ok_or_else(|| {
+                format!(
+                    "line {}: this {{{{ is never closed (a literal one is written \\{{{{)",
+                    line_of(open)
+                )
+            })?;
+            (
+                source[open + skip..open + skip + len].trim(),
+                open + skip + len + skip,
+            )
+        };
+        let is_variable = !inner.starts_with(['!', '#', '/']) && inner != "else";
+        // Alone on its line: nothing but blanks back to the line's start, and on to its end.
+        let standalone = !is_variable && {
+            let after = &source[end..];
+            let lead = source[..open].trim_end_matches(blank);
+            (after.is_empty() || after.trim_start_matches(blank).starts_with(['\n', '\r']))
+                && (lead.is_empty() || lead.ends_with(['\n', '\r']))
+        };
+
+        // The text before the tag, less the rest of the last tag's line and the indentation of
+        // this one's when either stood alone.
+        let mut piece = text.as_str();
+        if after_standalone {
+            piece = piece.trim_start_matches(blank);
+            piece = piece
+                .strip_prefix("\r\n")
+                .or_else(|| piece.strip_prefix('\n'))
+                .unwrap_or(piece);
+        }
+        if standalone {
+            piece = piece.trim_end_matches(blank);
+        }
+        if written(&blocks) {
+            out.push_str(piece);
+        }
+        text.clear();
+        after_standalone = standalone;
+        at = end;
+
+        if is_variable {
+            let value = value(inner, open)?;
+            if written(&blocks) {
+                out.push_str(value);
+            }
+        } else if let Some(opening) = inner.strip_prefix('#') {
+            let mut words = opening.split_whitespace();
+            let (kind, name) = match (words.next(), words.next(), words.next()) {
+                (Some("if"), Some(name), None) => ("if", name),
+                (Some("unless"), Some(name), None) => ("unless", name),
+                _ => {
+                    return Err(format!(
+                        "line {}: {{{{{inner}}}}} is not a tag; {TAGS}",
+                        line_of(open)
+                    ));
+                }
+            };
+            blocks.push(Block {
+                kind,
+                line: line_of(open),
+                holds: value(name, open)?.is_empty() != (kind == "if"),
+                inverted: false,
+            });
+        } else if inner == "else" {
+            match blocks.last_mut() {
+                Some(block) if !block.inverted => block.inverted = true,
+                _ => {
+                    return Err(format!(
+                        "line {}: {{{{else}}}} has no {{{{#if}}}} or {{{{#unless}}}} to divide",
+                        line_of(open)
+                    ));
+                }
+            }
+        } else if let Some(closing) = inner.strip_prefix('/') {
+            match blocks.pop() {
+                Some(block) if block.kind == closing.trim() => {}
+                Some(block) => {
+                    return Err(format!(
+                        "line {}: {{{{{inner}}}}} closes the {{{{#{}}}}} of line {}",
+                        line_of(open),
+                        block.kind,
+                        block.line
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "line {}: {{{{{inner}}}}} closes nothing",
+                        line_of(open)
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(block) = blocks.last() {
+        return Err(format!(
+            "line {}: {{{{#{}}}}} is never closed",
+            block.line, block.kind
+        ));
+    }
+    text.push_str(&source[at..]);
+    let mut piece = text.as_str();
+    if after_standalone {
+        piece = piece.trim_start_matches(blank);
+        piece = piece
+            .strip_prefix("\r\n")
+            .or_else(|| piece.strip_prefix('\n'))
+            .unwrap_or(piece);
+    }
+    out.push_str(piece);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     fn ctx() -> BTreeMap<&'static str, String> {
         let mut m = BTreeMap::new();
@@ -280,6 +473,146 @@ mod tests {
             "day-piece-settings = { version = \"0.0.0\" }".to_string(),
         );
         m
+    }
+
+    /// The tags, each against the output Handlebars gives for the same text (these were
+    /// checked against it when this renderer replaced it), unpinned and then pinned.
+    #[test]
+    fn tags_render_as_handlebars_renders_them() {
+        let unpinned = ctx();
+        let mut pinned = ctx();
+        pinned.insert("day_ci_pinned", "true".into());
+        for (source, without, with) in [
+            // A block tag alone on its line takes the line with it.
+            (
+                "a\n{{#if day_ci_pinned}}\n  yes\n{{else}}\n  no\n{{/if}}\nb\n",
+                "a\n  no\nb\n",
+                "a\n  yes\nb\n",
+            ),
+            // So does an indented one, with blanks after it, at either end of the text.
+            (
+                "  {{#if day_ci_pinned}}  \n    a\n  {{else}}\n    b\n  {{/if}}",
+                "    b\n",
+                "    a\n",
+            ),
+            // A tag that shares its line takes nothing but itself.
+            (
+                "x {{#if day_ci_pinned}}yes{{else}}no{{/if}} y\n",
+                "x no y\n",
+                "x yes y\n",
+            ),
+            (
+                "a {{#if name}}\nb\n{{/if}} c\n",
+                "a \nb\n c\n",
+                "a \nb\n c\n",
+            ),
+            // Line endings are kept as they are.
+            (
+                "a\r\n{{#if day_ci_pinned}}\r\nyes\r\n{{else}}\r\nno\r\n{{/if}}\r\nb\r\n",
+                "a\r\nno\r\nb\r\n",
+                "a\r\nyes\r\nb\r\n",
+            ),
+            (
+                "{{#unless day_ci_pinned}}\nU\n{{else}}\nV\n{{/unless}}\n",
+                "U\n",
+                "V\n",
+            ),
+            // Blocks nest, and a part that is left out leaves its inner tags unread.
+            (
+                "{{#if name}}\n{{#if day_ci_pinned}}\nP\n{{else}}\nQ\n{{/if}}\nN\n{{/if}}\nend\n",
+                "Q\nN\nend\n",
+                "P\nN\nend\n",
+            ),
+            (
+                "{{#if day_ci_pinned}}\n{{#unless name}}\nP\n{{/unless}}\n{{title}}\n{{/if}}\nz",
+                "z",
+                "Hello World\nz",
+            ),
+            // Comments, in both spellings; one alone on its line takes the line.
+            (
+                "a\n{{! note }}\nb\n{{!-- long }} note --}}\nc {{! inline }} d\n",
+                "a\nb\nc  d\n",
+                "a\nb\nc  d\n",
+            ),
+            // A backslash keeps a brace pair literal; two are one, and the tag is a tag.
+            (
+                "$\\{{ github.ref }} and \\\\{{name}} and {{{name}}} {{ name }}\n",
+                "${{ github.ref }} and \\hello-world and hello-world hello-world\n",
+                "${{ github.ref }} and \\hello-world and hello-world hello-world\n",
+            ),
+            (
+                "\\{{{{name}}}} \\{{#if name}} {{name}}",
+                "{{{{name}}}} {{#if name}} hello-world",
+                "{{{{name}}}} {{#if name}} hello-world",
+            ),
+        ] {
+            assert_eq!(
+                render_text(source, &unpinned).as_deref(),
+                Ok(without),
+                "{source:?}"
+            );
+            assert_eq!(
+                render_text(source, &pinned).as_deref(),
+                Ok(with),
+                "{source:?}"
+            );
+        }
+    }
+
+    /// A mistake in a template is reported with its line, never rendered as nothing.
+    #[test]
+    fn a_malformed_template_is_an_error() {
+        for (source, want) in [
+            (
+                "a\n{{nickname}}",
+                "line 2: no placeholder is named {{nickname}}",
+            ),
+            // Also inside a part that is left out, and as a condition.
+            (
+                "{{#if day_ci_pinned}}\n{{nickname}}\n{{/if}}",
+                "line 2: no placeholder is named {{nickname}}",
+            ),
+            (
+                "{{#if nickname}}x{{/if}}",
+                "line 1: no placeholder is named {{nickname}}",
+            ),
+            ("{{#if name}}\nx", "line 1: {{#if}} is never closed"),
+            ("p\n{{/if}}", "line 2: {{/if}} closes nothing"),
+            (
+                "{{#if name}}\n{{/unless}}",
+                "line 2: {{/unless}} closes the {{#if}} of line 1",
+            ),
+            (
+                "p\n{{else}}",
+                "line 2: {{else}} has no {{#if}} or {{#unless}} to divide",
+            ),
+            (
+                "{{#if name}}{{else}}{{else}}{{/if}}",
+                "line 1: {{else}} has no {{#if}} or {{#unless}} to divide",
+            ),
+            (
+                "{{name",
+                "line 1: this {{ is never closed (a literal one is written \\{{)",
+            ),
+            ("{{!-- note", "line 1: this comment is never closed"),
+        ] {
+            assert_eq!(
+                render_text(source, &ctx()),
+                Err(want.to_string()),
+                "{source:?}"
+            );
+        }
+        // The rest of Handlebars is named as what it is, with what a template does take.
+        for source in [
+            "{{#each name}}x{{/each}}",
+            "{{> partial}}",
+            "{{name.len}}",
+            "{{upper name}}",
+            "{{#if name title}}x{{/if}}",
+        ] {
+            let error = render_text(source, &ctx()).expect_err(source);
+            assert!(error.contains("is not a tag; a template takes"), "{error}");
+        }
     }
 
     /// A CLI built from a CRLF checkout (Windows, git autocrlf) scaffolds the same bytes as one

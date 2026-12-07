@@ -403,7 +403,7 @@ mod manager {
 
     use day_async::TimerId;
     use day_part_http::{Body, Client, HttpError, InFlight, Method, Request, Streaming};
-    use sha2::{Digest, Sha256};
+    use day_process::sha256::Sha256;
 
     use crate::{
         Download, DownloadError, DownloadId, Progress, State, SystemEvent, SystemEvents, SystemJob,
@@ -1631,7 +1631,7 @@ mod manager {
         if let Ok(seconds) = value.parse::<u64>() {
             return Some(Duration::from_secs(seconds).min(MAX_BACKOFF));
         }
-        let at = httpdate::parse_http_date(value).ok()?;
+        let at = day_part_http::parse_http_date(value)?;
         Some(
             at.duration_since(SystemTime::now())
                 .unwrap_or_default()

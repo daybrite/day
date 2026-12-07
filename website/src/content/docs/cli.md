@@ -183,6 +183,13 @@ workflow needs (`flavors: $\{{ github.ref }}` scaffolds as `flavors: ${{ github.
 `{{!-- a note --}}` is a comment the scaffolded app never sees. Files under `platform/<os>/` belong
 to that OS's targets and are only scaffolded for targets that need them.
 
+A template can keep or drop part of a file with `{{#if name}} … {{else}} … {{/if}}`: the first
+part is kept when the placeholder's value is not empty, and the `{{else}}` part, which is
+optional, when it is empty. `{{#unless name}} … {{/unless}}` is the reverse. Blocks nest, and a
+block tag alone on its line leaves no blank line behind. These tags and their whitespace rules
+follow Handlebars; its other syntax (`{{#each}}`, partials, helpers) is an error that names the
+tag.
+
 A template repository's own `.git`, `target/` and `.github/` are skipped on load: the workflows
 under `.github/` are that repository's CI, and the ones a scaffolded app should get travel as
 `_github/`.

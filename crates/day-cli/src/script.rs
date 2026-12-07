@@ -851,10 +851,10 @@ pub(crate) fn device_screenshot(
 /// (adb / hdc); desktop and the iOS simulator answer on loopback directly.
 /// Public entry points for `day drive` (drive.rs): the same primitives `run_scripts` uses.
 pub(crate) fn b64decode_public(s: &str) -> Vec<u8> {
-    day_script_b64::b64decode(s)
+    day_process::base64::decode(s).unwrap_or_default()
 }
 pub(crate) fn b64encode_public(bytes: &[u8]) -> String {
-    day_script_b64::b64encode(bytes)
+    day_process::base64::encode(bytes)
 }
 pub(crate) fn forward_engine(kind: TargetKind, port: u16) {
     if kind == TargetKind::Android {
@@ -965,7 +965,6 @@ fn run_scripts_inner(
     restore_native_dialogs: bool,
     reports: &crate::script_report::Reports,
 ) -> Result<ScriptRun, ScriptError> {
-    use sha2::Digest;
     forward_engine(target.kind, port);
     let default_locale = crate::store::default_locale(&crate::store::app_locales(project));
     let window_secs = connect_window_secs(target.kind);
@@ -1118,7 +1117,7 @@ fn run_scripts_inner(
     for (script_index, script) in scripts.iter().enumerate() {
         reports.begin(script_index);
         reports.catalog(
-            &sha2::Sha256::digest(token.as_bytes())
+            &day_process::sha256::Sha256::digest(token.as_bytes())
                 .iter()
                 .fold(String::new(), |mut out, byte| {
                     let _ = write!(out, "{byte:02x}");
@@ -1529,7 +1528,7 @@ fn run_scripts_inner(
                 if path.exists() {
                     std::fs::remove_file(&path).map_err(|e| ScriptError::Other(e.to_string()))?;
                 }
-                let in_process = reply.png_base64.as_deref().map(day_script_b64::b64decode);
+                let in_process = reply.png_base64.as_deref().map(b64decode_public);
                 let write_in_process = |bytes: &[u8]| std::fs::write(&path, bytes).is_ok();
 
                 // On a device or simulator the device capture stays the one that is saved. It is
@@ -1567,9 +1566,7 @@ fn run_scripts_inner(
                             let bytes = roundtrip(&mut stream, &mut reader, &l, 0.0)
                                 .ok()
                                 .and_then(|r| serde_json::from_str::<Reply>(r.trim()).ok())
-                                .and_then(|r| {
-                                    r.png_base64.as_deref().map(day_script_b64::b64decode)
-                                });
+                                .and_then(|r| r.png_base64.as_deref().map(b64decode_public));
                             match bytes {
                                 Some(b) => {
                                     eprintln!(
@@ -3387,67 +3384,6 @@ mod port_tests {
     }
 }
 
-/// A minimal standalone base64 decoder: dayscript replies (screenshots, a11y dumps) come back
-/// base64-encoded. Inlined here so the CLI needn't pull in `day-script` (and its whole runtime
-/// graph: day-core/reactive/pieces/fluent/l10n) for one small function; `day-script` keeps its
-/// own copy for the app side.
-mod day_script_b64 {
-    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-    pub fn b64encode(bytes: &[u8]) -> String {
-        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-        for chunk in bytes.chunks(3) {
-            let b = [
-                chunk[0],
-                *chunk.get(1).unwrap_or(&0),
-                *chunk.get(2).unwrap_or(&0),
-            ];
-            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-            out.push(B64[(n >> 18) as usize & 63] as char);
-            out.push(B64[(n >> 12) as usize & 63] as char);
-            out.push(if chunk.len() > 1 {
-                B64[(n >> 6) as usize & 63] as char
-            } else {
-                '='
-            });
-            out.push(if chunk.len() > 2 {
-                B64[n as usize & 63] as char
-            } else {
-                '='
-            });
-        }
-        out
-    }
-
-    pub fn b64decode(s: &str) -> Vec<u8> {
-        let val = |c: u8| B64.iter().position(|&x| x == c).unwrap_or(0) as u32;
-        let bytes: Vec<u8> = s.bytes().filter(|&c| c != b'\n' && c != b'\r').collect();
-        let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-        for chunk in bytes.chunks(4) {
-            if chunk.len() < 4 {
-                break;
-            }
-            #[expect(
-                clippy::naive_bytecount,
-                reason = "the chunk is four bytes; a byte-counting dependency would buy nothing"
-            )]
-            let pad = chunk.iter().filter(|&&c| c == b'=').count();
-            let n = (val(chunk[0]) << 18)
-                | (val(chunk[1]) << 12)
-                | (val(if chunk[2] == b'=' { b'A' } else { chunk[2] }) << 6)
-                | val(if chunk[3] == b'=' { b'A' } else { chunk[3] });
-            out.push((n >> 16) as u8);
-            if pad < 2 {
-                out.push((n >> 8) as u8);
-            }
-            if pad < 1 {
-                out.push(n as u8);
-            }
-        }
-        out
-    }
-}
-
 #[cfg(test)]
 mod window_tests {
     use super::{STARTUP_SECS, first_read_window, reply_window};
@@ -3633,7 +3569,7 @@ fn write_conformance_report(
         let shot_dir = dir.join("tests").join(test);
         std::fs::create_dir_all(&shot_dir).map_err(|e| e.to_string())?;
         let path = shot_dir.join(format!("{name}.png"));
-        std::fs::write(&path, day_script_b64::b64decode(png)).map_err(|e| e.to_string())?;
+        std::fs::write(&path, b64decode_public(png)).map_err(|e| e.to_string())?;
         if std::env::var_os("DAY_SCREENSHOT_RAW").is_none() {
             let _ = crate::screenshot::normalize_capture(&path);
         }

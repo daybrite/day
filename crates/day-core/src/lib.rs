@@ -376,19 +376,70 @@ pub fn set_log_sink(f: fn(log::Level, &str)) {
 /// splits the finished line at exactly this offset.
 const LEVEL_WIDTH: usize = 5;
 
-/// The terminal color for a level: `env_logger`'s palette, so a Day app's output reads like any
-/// other Rust app's, and the same one `day-cli` uses when it re-emits these lines under
-/// `day launch` (day-cli `src/term.rs`).
+/// The terminal color for a level, as the escape sequence that selects it: `env_logger`'s
+/// palette, so a Day app's output reads like any other Rust app's, and the same one `day-cli`
+/// uses when it re-emits these lines under `day launch` (day-cli `src/term.rs`).
 #[cfg(not(target_arch = "wasm32"))]
-fn level_style(level: log::Level) -> anstyle::Style {
-    let color = match level {
-        log::Level::Error => anstyle::AnsiColor::Red,
-        log::Level::Warn => anstyle::AnsiColor::Yellow,
-        log::Level::Info => anstyle::AnsiColor::Green,
-        log::Level::Debug => anstyle::AnsiColor::Blue,
-        log::Level::Trace => anstyle::AnsiColor::Cyan,
-    };
-    anstyle::Style::new().fg_color(Some(anstyle::Color::Ansi(color)))
+fn level_color(level: log::Level) -> &'static str {
+    match level {
+        log::Level::Error => "\x1b[31m",
+        log::Level::Warn => "\x1b[33m",
+        log::Level::Info => "\x1b[32m",
+        log::Level::Debug => "\x1b[34m",
+        log::Level::Trace => "\x1b[36m",
+    }
+}
+
+/// Whether escape sequences written to stderr would render as color, given whether stderr is a
+/// terminal that takes them and the environment (the `NO_COLOR` and `CLICOLOR` conventions):
+///
+/// - `NO_COLOR` set to anything but the empty string: never.
+/// - `CLICOLOR_FORCE` set to anything but `0`: always, even into a pipe.
+/// - Otherwise only on a terminal, and not when `CLICOLOR=0` or `TERM=dumb`. A terminal
+///   emulator sets `TERM`, so one without it is not asked unless `CLICOLOR` says to. A Windows
+///   console sets none, so there the variable is not required.
+#[cfg(not(target_arch = "wasm32"))]
+fn color_renders(terminal: bool, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    if env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    if env("CLICOLOR_FORCE").is_some_and(|v| v != "0") {
+        return true;
+    }
+    let asked = env("CLICOLOR");
+    if !terminal || asked.as_ref().is_some_and(|v| v == "0") {
+        return false;
+    }
+    match env("TERM") {
+        Some(term) => term != "dumb",
+        None => cfg!(windows) || asked.is_some(),
+    }
+}
+
+/// Whether the console behind stderr renders escape sequences, turning that on when it is
+/// off: a console window started by `cmd.exe` prints them as text until its mode has
+/// `ENABLE_VIRTUAL_TERMINAL_PROCESSING`. False when stderr is not a console. Asked once.
+#[cfg(windows)]
+fn console_takes_escapes() -> bool {
+    use std::os::windows::io::AsRawHandle as _;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleMode(console: *mut std::ffi::c_void, mode: *mut u32) -> i32;
+        fn SetConsoleMode(console: *mut std::ffi::c_void, mode: u32) -> i32;
+    }
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+    static TAKES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TAKES.get_or_init(|| {
+        let console = std::io::stderr().as_raw_handle();
+        let mut mode = 0u32;
+        // SAFETY: the process's stderr handle, which stays open, and a local for the mode.
+        // Both calls fail, changing nothing, when the handle is not a console.
+        unsafe {
+            GetConsoleMode(console, &raw mut mode) != 0
+                && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
+                    || SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
+        }
+    })
 }
 
 /// Write one already-formatted line to stderr, never panicking. That matters because the
@@ -396,17 +447,78 @@ fn level_style(level: log::Level) -> anstyle::Style {
 /// tears the app down, and a panic raised inside a native trampoline aborts the process.
 ///
 /// Only the level column is colored: a fully colored line is noise at `INFO`, and leaving the
-/// message plain keeps it greppable. `anstream` decides whether the escapes survive: they are
-/// stripped when stderr is not a color terminal, which covers the pipe `day launch` gives us
-/// (day-cli re-colors from its own end), logcat, Xcode's console, `NO_COLOR`, and `TERM=dumb`.
+/// message plain keeps it greppable. [`color_renders`] decides whether the escapes are written
+/// at all: they are left out when stderr is not a color terminal, which covers the pipe
+/// `day launch` gives us (day-cli re-colors from its own end), logcat, Xcode's console,
+/// `NO_COLOR`, and `TERM=dumb`.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_line(level: log::Level, line: &str) {
-    use std::io::Write as _;
-    let style = level_style(level);
+    use std::io::{IsTerminal as _, Write as _};
+    let mut stderr = std::io::stderr();
+    let terminal = stderr.is_terminal();
+    #[cfg(windows)]
+    let terminal = terminal && console_takes_escapes();
+    if !color_renders(terminal, |name| std::env::var_os(name)) {
+        let _ = writeln!(stderr, "{line}");
+        return;
+    }
     // The column is ASCII and padded to `LEVEL_WIDTH` by the caller, so this never lands inside a
     // character; `split_at_checked` keeps even a malformed line from panicking.
     let (lvl, rest) = line.split_at_checked(LEVEL_WIDTH).unwrap_or((line, ""));
-    let _ = writeln!(anstream::stderr(), "{style}{lvl}{style:#}{rest}");
+    let _ = writeln!(stderr, "{}{lvl}\x1b[0m{rest}", level_color(level));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod log_color_tests {
+    use super::color_renders;
+
+    /// Decide for a given terminal state and environment, the way `write_line` asks.
+    fn renders(terminal: bool, vars: &[(&str, &str)]) -> bool {
+        color_renders(terminal, |name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| std::ffi::OsString::from(value))
+        })
+    }
+
+    #[test]
+    fn a_terminal_gets_color_and_a_pipe_does_not() {
+        let term = [("TERM", "xterm-256color")];
+        assert!(renders(true, &term));
+        assert!(!renders(false, &term));
+        assert!(!renders(true, &[("TERM", "dumb")]));
+        // A terminal emulator sets TERM, and a Windows console sets none.
+        assert_eq!(renders(true, &[]), cfg!(windows));
+        assert!(renders(true, &[("CLICOLOR", "1")]));
+        assert!(!renders(false, &[("CLICOLOR", "1")]));
+    }
+
+    #[test]
+    fn the_environment_conventions_decide_first() {
+        let term = ("TERM", "xterm-256color");
+        assert!(!renders(true, &[term, ("NO_COLOR", "1")]));
+        assert!(!renders(true, &[term, ("CLICOLOR", "0")]));
+        assert!(renders(true, &[term, ("CLICOLOR", "1")]));
+        // An empty NO_COLOR is unset, by that convention's rule.
+        assert!(renders(true, &[term, ("NO_COLOR", "")]));
+        // Forcing writes color into a pipe.
+        assert!(renders(false, &[("CLICOLOR_FORCE", "1")]));
+        assert!(!renders(false, &[("CLICOLOR_FORCE", "0")]));
+        // NO_COLOR outranks the force.
+        assert!(!renders(
+            true,
+            &[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")]
+        ));
+    }
+
+    /// The console is asked without failing whether or not there is one, and the answer does
+    /// not change.
+    #[cfg(windows)]
+    #[test]
+    fn the_console_is_asked_once() {
+        let first = super::console_takes_escapes();
+        assert_eq!(super::console_takes_escapes(), first);
+    }
 }
 
 /// The wasm fallback, used only if no sink was installed; `day::web::start` installs one before

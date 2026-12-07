@@ -33,13 +33,13 @@ day-bridge = { workspace = true }
 day-async = { workspace = true }
 # The portable client's helpers (docs/http.md "Client"), each measured against the lock before it
 # came in: WHATWG URL parsing for redirect targets and cookie domains (icu4x is already in the
-# tree, so only idna's adapter, form_urlencoded and url arrive), HTTP dates for cookies and
-# Retry-After, the public suffix list for cookie domain safety, and the Digest hashes.
+# tree, so only idna's adapter, form_urlencoded and url arrive) and the public suffix list for
+# cookie domain safety. HTTP dates (cookies, Retry-After) and the MD5 that Digest authentication
+# defaults to are a few dozen lines each in src/client.rs.
 url = "2"
-httpdate = { workspace = true }
 psl = "2"
-sha2 = { workspace = true }
-md-5 = "0.11"
+# SHA-256 (pins, Digest authentication) and base64 (pins, Basic credentials).
+day-process = { workspace = true }
 
 [build-dependencies]
 day-build = { workspace = true }

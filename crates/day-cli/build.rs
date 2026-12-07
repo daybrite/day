@@ -8,7 +8,13 @@
 //! This is purely additive metadata; it never affects the binary at runtime. Off a git checkout
 //! (e.g. a crates.io build), the git lookups fail and the ref is omitted (`0.0.3 (release)`), so
 //! the CLI stays fully portable.
+//!
+//! It also embeds the directory trees the CLI writes out again ([`embed_trees`]): the
+//! `day new app` template, so a fresh `cargo install day-cli` scaffolds offline, and the XCTest
+//! capture project.
 
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Run `git <args>` and return its trimmed stdout, or `None` if git is absent / the command failed /
@@ -44,7 +50,60 @@ fn git_ref() -> Option<String> {
     Some(format!("commit {sha}"))
 }
 
-fn main() {
+/// Every file under `dir`, as (forward-slash path relative to `root`, absolute path).
+fn tree_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            tree_files(root, &path, out)?;
+        } else if path.file_name().is_some_and(|name| name != ".DS_Store") {
+            let relative = path
+                .strip_prefix(root)
+                .map_err(std::io::Error::other)?
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            out.push((relative, path));
+        }
+    }
+    Ok(())
+}
+
+/// Write `$OUT_DIR/embedded.rs`, which `src/template.rs` includes: one `static` per embedded
+/// directory, a list of (relative path, `include_bytes!` of the file) sorted by path. The files
+/// are read by the compiler, not copied, so the crate is rebuilt when one changes; the
+/// directories are watched here so it is also rebuilt when one is added or removed.
+fn embed_trees() -> std::io::Result<()> {
+    let var = |name: &str| std::env::var(name).map_err(std::io::Error::other);
+    let manifest_dir = PathBuf::from(var("CARGO_MANIFEST_DIR")?);
+    let mut trees = vec![("APP_TEMPLATE", "templates/app")];
+    // The capture runner drives the iOS simulator, which only a Mac has.
+    if var("CARGO_CFG_TARGET_OS")? == "macos" {
+        trees.push(("IOS_CAPTURE", "resources/ios-capture"));
+    }
+    let mut source = String::new();
+    for (name, dir) in trees {
+        let root = manifest_dir.join(dir);
+        println!("cargo:rerun-if-changed={}", root.display());
+        let mut files = Vec::new();
+        tree_files(&root, &root, &mut files)?;
+        files.sort();
+        let _ = writeln!(source, "pub(crate) static {name}: &[(&str, &[u8])] = &[");
+        for (relative, path) in files {
+            let path = path
+                .to_str()
+                .ok_or_else(|| std::io::Error::other(format!("{} is not UTF-8", path.display())))?;
+            let _ = writeln!(source, "    ({relative:?}, include_bytes!({path:?})),");
+        }
+        source.push_str("];\n");
+    }
+    std::fs::write(PathBuf::from(var("OUT_DIR")?).join("embedded.rs"), source)
+}
+
+fn main() -> std::io::Result<()> {
+    embed_trees()?;
+
     // Rebuild when the checked-out ref changes so the baked ref stays accurate (best-effort; these
     // paths don't exist for a crates.io tarball, which has no .git).
     if let Some(gitdir) = git(&["rev-parse", "--absolute-git-dir"]) {
@@ -78,4 +137,5 @@ fn main() {
     // e.g. "0.0.3* (debug, branch main, 9b8c387)" · "0.0.3 (release, tag v0.0.3, 1f2e3d4)"
     //    · "0.0.3 (release, commit 9b8c387)" (detached) · "0.0.3 (release)" (no git checkout)
     println!("cargo:rustc-env=DAY_VERSION_LONG={version}{star} ({profile}{git_suffix})");
+    Ok(())
 }

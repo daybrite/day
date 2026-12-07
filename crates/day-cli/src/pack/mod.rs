@@ -391,13 +391,13 @@ pub(crate) fn appimage_tool_probe(tool: &str) -> Option<String> {
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
+    use day_process::sha256::Sha256;
     use std::io::Read;
     let mut file =
         std::fs::File::open(path).map_err(|e| format!("checksum {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
-    // Stream the file through the hasher (sha2 0.11 dropped the `io::Write` hasher impl that let
-    // `io::copy` write into it directly).
+    // Stream the file through the hasher, which is not an `io::Write` that `io::copy` could
+    // write into directly.
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = file
@@ -408,7 +408,6 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buf[..n]);
     }
-    // sha2 0.11's digest output no longer implements `LowerHex`, so hex-encode by hand.
     Ok(hasher.finalize().iter().fold(String::new(), |mut out, b| {
         let _ = write!(out, "{b:02x}");
         out
@@ -484,12 +483,10 @@ pub(crate) fn reproducible_epoch() -> i64 {
 /// Stamp every entry under `root` with [`reproducible_epoch`] so an archive built from it is
 /// byte-identical between runs.
 ///
-/// `filetime::set_symlink_file_times` stamps a symlink itself rather than its target: std has no
-/// equivalent (`File::set_times` follows links, and on Windows a directory cannot even be opened
-/// without `FILE_FLAG_BACKUP_SEMANTICS`). The walk is hand-rolled rather than pulling in `walkdir`:
-/// this is a tree Day just created, so a general walker's loop detection would be unused weight.
+/// The walk is hand-rolled rather than pulling in `walkdir`: this is a tree Day just created, so
+/// a general walker's loop detection would be unused weight.
 pub(crate) fn normalize_mtimes(root: &Path) -> Result<(), String> {
-    let stamp = filetime::FileTime::from_unix_time(reproducible_epoch(), 0);
+    let stamp = reproducible_epoch();
     let mut stack = vec![root.to_path_buf()];
     let mut entries = Vec::new();
     while let Some(dir) = stack.pop() {
@@ -512,10 +509,67 @@ pub(crate) fn normalize_mtimes(root: &Path) -> Result<(), String> {
     // Deepest first, so a directory is stamped after everything inside it.
     entries.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
     for path in entries {
-        filetime::set_symlink_file_times(&path, stamp, stamp)
+        set_entry_times(&path, stamp)
             .map_err(|e| format!("set mtime on {}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+/// Set the access and modification times of the entry at `path` to `seconds` after the Unix
+/// epoch. A symlink is stamped itself, not what it names, so a broken link is stamped too.
+///
+/// std alone cannot do this here: `File::set_times` needs the entry opened, and opening
+/// follows a link. `utimensat` takes the path and a flag not to.
+#[cfg(unix)]
+fn set_entry_times(path: &Path, seconds: i64) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: `timespec` is integers, for which all-zero is a value. Zeroing rather than
+    // naming the fields also fills the padding some targets declare in it.
+    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+    time.tv_sec = seconds as libc::time_t;
+    let times = [time, time];
+    // SAFETY: a NUL-terminated path and the two `timespec` the call reads (access, then
+    // modification), both alive for the call.
+    let status = unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            c_path.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Set the access and modification times of the entry at `path` to `seconds` after the Unix
+/// epoch. A symlink is stamped itself, not what it names, so a broken link is stamped too.
+///
+/// A plain `File::open` cannot reach every entry on Windows: a directory opens only with
+/// `FILE_FLAG_BACKUP_SEMANTICS`, and a link is followed unless `FILE_FLAG_OPEN_REPARSE_POINT`
+/// is given. The handle asks for the one right `set_times` needs, so a read-only file is
+/// stamped as well.
+#[cfg(windows)]
+fn set_entry_times(path: &Path, seconds: i64) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let time = std::time::UNIX_EPOCH
+        + std::time::Duration::from_secs(u64::try_from(seconds).unwrap_or_default());
+    let entry = std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    entry.set_times(
+        std::fs::FileTimes::new()
+            .set_accessed(time)
+            .set_modified(time),
+    )
 }
 
 /// [`reproducible_epoch`] as a packed MS-DOS (date, time) pair, the form ZIP stores.
@@ -654,6 +708,69 @@ mod repro_tests {
     /// visible to the other, which then read 2009 where it asserted 2020. Same lock pattern as
     /// mobile.rs's ABI tests; `into_inner` because a panic in one must not cascade into the other.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Every kind of entry a staging tree holds is stamped, itself: a file, a read-only file,
+    /// nested directories, the root, and (where the system lets a test make one) a symlink
+    /// whose target does not exist.
+    #[test]
+    fn normalize_mtimes_stamps_every_entry_itself() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: ENV_LOCK is held, so no other test here touches SOURCE_DATE_EPOCH meanwhile.
+        unsafe { std::env::set_var("SOURCE_DATE_EPOCH", "1234567890") };
+        let root = std::env::temp_dir().join(format!("day-pack-mtimes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let nested = root.join("Payload").join("App.app");
+        std::fs::create_dir_all(&nested).expect("create tree");
+        let file = nested.join("Info.plist");
+        std::fs::write(&file, b"x").expect("write file");
+        let locked = nested.join("locked.bin");
+        std::fs::write(&locked, b"x").expect("write file");
+        let mut permissions = std::fs::metadata(&locked).expect("stat").permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&locked, permissions).expect("set read-only");
+        // A dangling symbolic link is stamped itself, where a test can make one unprivileged.
+        #[cfg(unix)]
+        let link = {
+            let link = nested.join("dangling");
+            std::os::unix::fs::symlink("no-such-target", &link).expect("symlink");
+            Some(link)
+        };
+        #[cfg(not(unix))]
+        let link: Option<std::path::PathBuf> = None;
+        let entries: Vec<std::path::PathBuf> = [
+            root.clone(),
+            root.join("Payload"),
+            nested.clone(),
+            file,
+            locked.clone(),
+        ]
+        .into_iter()
+        .chain(link)
+        .collect();
+
+        let result = normalize_mtimes(&root);
+        // SAFETY: ENV_LOCK is still held.
+        unsafe { std::env::remove_var("SOURCE_DATE_EPOCH") };
+        result.expect("normalize");
+
+        let want = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567_890);
+        for entry in &entries {
+            let meta = std::fs::symlink_metadata(entry).expect("stat");
+            assert_eq!(meta.modified().expect("mtime"), want, "{}", entry.display());
+        }
+
+        // A read-only file cannot be deleted on Windows until it is writable again.
+        let mut permissions = std::fs::metadata(&locked).expect("stat").permissions();
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "a scratch file this test made, about to be deleted"
+        )]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&locked, permissions).expect("clear read-only");
+        std::fs::remove_dir_all(&root).expect("remove tree");
+    }
 
     #[test]
     fn epoch_honors_source_date_epoch_above_the_zip_floor() {

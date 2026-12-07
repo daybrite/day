@@ -25,8 +25,9 @@ license.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Networking_Connectivity"] }
 
+# `dlopen`, for the optional libsystemd that reads NetworkManager's Metered property.
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
-libloading = "0.9"
+libc = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 day-bridge = { workspace = true }

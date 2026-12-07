@@ -27,7 +27,6 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::Digest as _;
 
 use crate::meta::Project;
 use crate::term::BOLD;
@@ -147,7 +146,7 @@ pub(crate) fn png_dims(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = sha2::Sha256::new();
+    let mut h = day_process::sha256::Sha256::new();
     h.update(bytes);
     h.finalize().iter().fold(String::new(), |mut out, b| {
         let _ = write!(out, "{b:02x}");
@@ -1536,7 +1535,7 @@ fn xz_stream(
 /// the bytes as they are written.
 struct HashingWriter<W: std::io::Write> {
     inner: W,
-    hash: sha2::Sha256,
+    hash: day_process::sha256::Sha256,
     written: u64,
 }
 
@@ -1753,7 +1752,7 @@ pub fn pack(opts: &PackOptions) -> Result<PathBuf, String> {
         );
         let mut file = HashingWriter {
             inner: std::io::BufWriter::new(std::fs::File::create(out).map_err(io)?),
-            hash: sha2::Sha256::new(),
+            hash: day_process::sha256::Sha256::new(),
             written: 0,
         };
         xz_stream(&mut file, dict, |w| {
@@ -4363,7 +4362,8 @@ mod tests {
     #[test]
     fn simulator_frame_preserves_pixels_through_all_rotations() {
         use crate::ios_capture::Rotation::{Down, Left, Right, Up};
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::ios_capture::ScratchDir::create(&std::env::temp_dir(), "day-frame-test-")
+            .unwrap();
         let src = dir.path().join("panel.png");
         let dst = dir.path().join("gallery.png");
         for (kind, channels) in [("rgb24", 3), ("rgba", 4)] {

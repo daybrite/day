@@ -10,8 +10,6 @@
 // Note: since Android 10, apps can only read the clipboard while they hold input focus, so
 // `get_text`/`has_text` answer empty/false in the background. Writing is always allowed.
 
-use base64::Engine as _;
-
 pub fn set_text(text: &str) -> bool {
     set_text_native(text).unwrap_or(false)
 }
@@ -31,10 +29,8 @@ pub fn has_text() -> bool {
 }
 
 pub fn write_content(content: &crate::Content) -> Result<Vec<String>, crate::Error> {
-    if write_content_native(
-        &base64::engine::general_purpose::STANDARD.encode(crate::content::pack(content)),
-    )
-    .unwrap_or(false)
+    if write_content_native(&day_process::base64::encode(&crate::content::pack(content)))
+        .unwrap_or(false)
     {
         Ok(content.0.iter().map(|r| r.mime.clone()).collect())
     } else {
@@ -44,9 +40,7 @@ pub fn write_content(content: &crate::Content) -> Result<Vec<String>, crate::Err
 pub fn read_content(preferred: &[&str]) -> Result<Option<crate::Representation>, crate::Error> {
     let encoded =
         read_content_native(&preferred.join("\n")).map_err(|_| crate::Error::Unavailable)?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|_| crate::Error::InvalidData)?;
+    let bytes = day_process::base64::decode(&encoded).ok_or(crate::Error::InvalidData)?;
     if bytes.is_empty() {
         return Err(crate::Error::Unavailable);
     }

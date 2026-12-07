@@ -85,7 +85,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, KeychainError> {
 pub(crate) fn path_for(dir: &Path, key: &str) -> PathBuf {
     dir.join(format!(
         "{}.{EXTENSION}",
-        crate::sha256::hex_digest(key.as_bytes())
+        day_process::sha256::hex_digest(key)
     ))
 }
 
@@ -119,7 +119,7 @@ pub(crate) fn write(
     let final_path = path_for(dir, key);
     let temp_path = dir.join(format!(
         "{}.{}.tmp",
-        crate::sha256::hex_digest(key.as_bytes()),
+        day_process::sha256::hex_digest(key),
         std::process::id()
     ));
     let bytes = encode(key, protection, payload);

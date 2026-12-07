@@ -1089,7 +1089,7 @@ fn set_cookie_line(cookie: &NSHTTPCookie) -> String {
     }
     let _ = write!(line, "; Path={}", cookie.path());
     if let Some(expires) = cookie.expiresDate().as_deref().and_then(system_time) {
-        let _ = write!(line, "; Expires={}", httpdate::fmt_http_date(expires));
+        let _ = write!(line, "; Expires={}", crate::format_http_date(expires));
     }
     if cookie.isSecure() {
         line.push_str("; Secure");

@@ -76,7 +76,8 @@ pub use client::{
     Body, Cache, CachePolicy, Capabilities, Challenge, ChallengeReply, Client, ClientBuilder,
     Collecting, Connecting, Cookie, CookieJar, Cookies, Fetching, Form, Head, Hop, Identity,
     InFlight, Message, Metrics, NextChunk, NextMessage, RedirectReply, Redirects, Scheme, Sending,
-    ServerTrust, Streaming, Trust, TrustReply, WebSocket, WsSender,
+    ServerTrust, Streaming, Trust, TrustReply, WebSocket, WsSender, format_http_date,
+    parse_http_date,
 };
 pub(crate) use client::{Payload, ProgressFn};
 

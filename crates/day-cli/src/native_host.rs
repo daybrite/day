@@ -143,7 +143,11 @@ fn rendered(project: &Project, platform: &str) -> Result<Vec<(String, Vec<u8>)>,
         let json = serde_json::to_string(s).expect("string is JSON serializable");
         json[1..json.len() - 1].to_owned()
     };
-    let context = serde_json::json!({"id": escape(&app.id), "title": escape(&app.title), "scheme": escape(&app.scheme())});
+    let context = std::collections::BTreeMap::from([
+        ("id", escape(&app.id)),
+        ("title", escape(&app.title)),
+        ("scheme", escape(&app.scheme())),
+    ]);
     let prefix = format!("platform/{platform}/");
     let files: Vec<_> = crate::template::builtin_app()
         .into_iter()

@@ -1535,8 +1535,7 @@ fn apply_round_mask(canvas: &mut tiny_skia::Pixmap, inset: f32, edge: f32, radiu
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    let mut h = sha2::Sha256::new();
+    let mut h = day_process::sha256::Sha256::new();
     h.update(bytes);
     h.finalize().iter().fold(String::new(), |mut out, b| {
         let _ = write!(out, "{b:02x}");

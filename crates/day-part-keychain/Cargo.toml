@@ -31,7 +31,7 @@ license.workspace = true
 # Dependency budget. No crypto crate and no randomness crate: every cipher is the platform's
 # (Keychain, Keystore, DPAPI, libsecret, HUKS), and the two nonces this crate draws come from the
 # OS random device. The hashing for file names and the base64 the Linux arm stores are a few
-# dozen lines each, with their test vectors. The Apple arm uses the objc2 Security wrapper the
+# dozen lines each in day-process. The Apple arm uses the objc2 Security wrapper the
 # tree already pins; Windows uses the `windows` crate; HarmonyOS links the public keystore NDK.
 
 [dependencies]
@@ -40,6 +40,9 @@ license.workspace = true
 day-bridge = { workspace = true }
 # The oneshot behind `get_future` (docs/async.md).
 day-async = { workspace = true }
+# SHA-256 for the file-backed stores' file names, base64 for the Linux arm's stored text, and on
+# Windows `storage::data_dir()`, where the DPAPI-sealed items are kept.
+day-process = { workspace = true }
 
 # Apple: SecItem* and SecAccessControl through the typed wrapper (the dictionaries have enough
 # keys in play that hand-rolled CF calls would be the riskier budget), raw `objc2` for the one
@@ -75,8 +78,6 @@ windows = { workspace = true, features = [
     "Win32_Security_Cryptography",
 ] }
 day-part-biometrics = { workspace = true }
-# `storage::data_dir()`: where the DPAPI-sealed items are kept.
-day-process = { workspace = true }
 
 # HarmonyOS: the keystore is C, the user-authentication dialog is ArkTS (day-part-biometrics).
 [target.'cfg(target_env = "ohos")'.dependencies]

@@ -465,12 +465,8 @@ pub(crate) fn app_id() -> String {
 // Linux arm. Compiled only where used, plus under test.
 // ---------------------------------------------------------------------------
 
-#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
-mod base64;
 #[cfg(any(target_os = "windows", target_env = "ohos", test))]
 mod record;
-#[cfg(any(target_os = "windows", target_env = "ohos", test))]
-mod sha256;
 
 // ---------------------------------------------------------------------------
 // Per-OS implementations. Each exposes:

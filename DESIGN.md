@@ -396,7 +396,7 @@ pillars deliberately build on each other:
 │ day-spec: Toolkit trait · renderer registry · events · a11y · DrawOp│
 ├─────────────────────────────────────────────────────────────────────┤
 │ day-process: app id · directories · startup services · route buffer │
-│              · FFI panic guard · Support   (no UI; parts link this) │
+│       · FFI panic guard · Support · codecs (no UI; parts link this) │
 ├────────┬───────┬────────┬───────┬───────┬───────┬────────┬──────────┤
 │ appkit │ uikit │ android│  gtk  │  qt   │ xaml │ arkui  │   mock   │
 └────────┴───────┴────────┴───────┴───────┴───────┴────────┴──────────┘
@@ -441,7 +441,7 @@ and platform contracts remain in the linked documentation.
 | `day-script` | the embedded dayscript engine: step executor, element index, recorder, localhost-TCP transport (token-gated, newline-delimited JSON); re-exports the shared protocol at its existing public paths | day-script-protocol, day-core, day-localization-ui |
 | `day-vector` | the vector-graphics engine ([docs/icons.md](docs/icons.md), [docs/vectors.md](docs/vectors.md)): SVG parse/raster (resvg, text shaping off), SF Symbol template handling, VectorDrawable/.ico/.icns/.symbolset writers, the seeded icon generator (`icongen`) — consumed by day-cli (`day prepare`, `day icon new`, `resource/vectors/` staging) | resvg, tiny-skia, roxmltree |
 | `day-mock` | headless toolkit for tests (records ops, deterministic measurement, synthetic events) | day-spec |
-| `day-process` | what a process has without a user interface: `storage` (the app id and its data, cache and configuration directories, [§8.6](#86-app-directories)), `services` (the link-time registry of startup services and native notification delivery), `routes` (the buffer a notification tap or shortcut requests a route through before any window exists), `ffi_guard` (panic containment for every foreign entry point) and `Support`. A part that runs headless (background work, push, the bridged parts) depends on it and on no UI crate. Its manifest declares `links`, so Cargo refuses a graph that would build two copies and split the registries, as long as both copies declare the key: the framework taken from two git refs, or from a checkout and a pinned release. It is no guard when one side is an open `0.*` requirement on crates.io, which is what every Day crate writes. The resolver then steps that side back to 0.7.5, the last release before this crate existed, and the graph resolves with two copies of `day-core`. The `day` commands catch that case, refusing a doubled graph before compiling ([§15.2](#152-package-layout-and-aggregation)) | log, linkme |
+| `day-process` | what a process has without a user interface: `storage` (the app id and its data, cache and configuration directories, [§8.6](#86-app-directories)), `services` (the link-time registry of startup services and native notification delivery), `routes` (the buffer a notification tap or shortcut requests a route through before any window exists), `ffi_guard` (panic containment for every foreign entry point) and `Support`. It also holds the two codecs the crates above it share, `base64` and `sha256`, each a few dozen lines with its test vectors, so no Day crate links a codec or hashing crate for them. A part that runs headless (background work, push, the bridged parts) depends on it and on no UI crate. Its manifest declares `links`, so Cargo refuses a graph that would build two copies and split the registries, as long as both copies declare the key: the framework taken from two git refs, or from a checkout and a pinned release. It is no guard when one side is an open `0.*` requirement on crates.io, which is what every Day crate writes. The resolver then steps that side back to 0.7.5, the last release before this crate existed, and the graph resolves with two copies of `day-core`. The `day` commands catch that case, refusing a doubled graph before compiling ([§15.2](#152-package-layout-and-aggregation)) | log, linkme |
 | `day-async` | the std-only async support parts ([docs/async.md](docs/async.md)): a `oneshot` future any executor can await, the `TokenRegistry` a platform completion resolves through, and the process's one timer thread (`schedule`/`unschedule`) — no runtime, no reactor, no pool | — |
 | `day-bridge` | daybridge's runtime half ([§15.6](#156-daybridge-foreign-language-implementations-of-a-rust-api), [docs/bridge.md](docs/bridge.md)): the body-discarding `bridge!` macro, `Error`, the `Support` it re-exports from day-process, the callback tier's `Done<T>`, `Registry<T>` and `Completion<T>`, and the stream tier's `Emit<T>`, `Streams<T>` and `Item<T>` | day-process, day-async |
 | `day-platform-linux` | a std-only session-bus client for the freedesktop backends: the wire format, SASL `EXTERNAL` over a unix socket, one reader thread per `Connection` (calls with a timeout, signals, exported objects); `sni`, a `StatusNotifierItem` + `com.canonical.dbusmenu` server for the Linux status item; `launcher`, the Unity `LauncherEntry` badge/progress signal; `instance`, single-instance claim + argument forwarding for backends without `GApplication`. Compiles everywhere; off unix `Connection::session()` returns `Unsupported` | — |
@@ -7684,12 +7684,13 @@ the Unix epoch, because ZIP's DOS field cannot encode anything before 1980 and a
 would be clamped back into variance. Measured: two clean packs now produce a byte-identical `.ipa`.
 
 The walk is plain `read_dir` rather than `walkdir` — this is a tree Day just created, so a general
-walker's loop detection and ordering guarantees would be unused weight. The stamping is `filetime`,
-because std genuinely cannot do it: `File::set_times` follows symlinks, and on Windows a directory
-cannot be opened at all without `FILE_FLAG_BACKUP_SEMANTICS`. `filetime` was already in the tree via
-`tar`, so naming it added one dependency edge and zero compiled crates. Keeping this in Rust rather
-than shelling out to `find`/`touch` also means it ports to the Windows and Android containers when
-their turn comes.
+walker's loop detection and ordering guarantees would be unused weight. The stamping is two
+system calls the CLI makes itself (`pack/mod.rs::set_entry_times`), because a plain `File::set_times`
+cannot do it: opening an entry follows a symlink, and on Windows a directory cannot be opened at all
+without `FILE_FLAG_BACKUP_SEMANTICS`. On Unix it is `utimensat` with `AT_SYMLINK_NOFOLLOW`; on
+Windows it opens the entry with that flag and `FILE_FLAG_OPEN_REPARSE_POINT`, then calls
+`File::set_times`. Keeping this in Rust rather than shelling out to `find`/`touch` also means it
+ports to the Windows and Android containers when their turn comes.
 
 The same normalization is applied wherever a container tool reads the clock, via two shared helpers
 in `pack/mod.rs`. Which one applies depends on whether Day stages the tree the archiver reads:

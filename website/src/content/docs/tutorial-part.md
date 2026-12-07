@@ -192,8 +192,7 @@ edition.workspace = true
 [dependencies]
 
 [target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.10"
-core-foundation-sys = "0.8"
+objc2-foundation = { version = "0.3", features = ["NSString"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
@@ -217,13 +216,25 @@ API. The following sections cover four implementations.
 
 [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") has no crate wrapping the power API, so `macos.rs` declares the three IOKit functions it needs
 with a plain `extern "C"` block and force-links the framework with `#[link(name = "IOKit", kind =
-"framework")]`. CoreFoundation (via the `core-foundation` crate) handles the dictionary access:
+"framework")]`. The six CoreFoundation functions that read the result are declared the same way,
+and the dictionary keys are `NSString`s from `objc2-foundation`, which CoreFoundation accepts as
+`CFString`s:
 
 ```rust
 use super::{BatteryState, BatteryStatus};
-use core_foundation_sys::base::{CFRelease, CFTypeRef};
-use core_foundation_sys::array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef};
-use core_foundation_sys::dictionary::CFDictionaryRef;
+use std::os::raw::c_void;
+
+type CFTypeRef = *const c_void;
+type CFArrayRef = *const c_void;
+type CFDictionaryRef = *const c_void;
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(object: CFTypeRef);
+    fn CFArrayGetCount(array: CFArrayRef) -> isize;
+    fn CFArrayGetValueAtIndex(array: CFArrayRef, index: isize) -> CFTypeRef;
+    // … and CFDictionaryGetValueIfPresent, CFNumberGetValue, CFStringGetCString
+}
 
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {

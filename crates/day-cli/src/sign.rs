@@ -1373,7 +1373,6 @@ fn sign_mac_app_store(
 /// to the root and its bytes, and every symlink's target, in sorted order. Stable across copies,
 /// which is all the report needs from it.
 fn sha256_tree(root: &Path) -> Result<String, String> {
-    use sha2::Digest;
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         let entries = std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?;
         for e in entries.flatten() {
@@ -1390,7 +1389,7 @@ fn sha256_tree(root: &Path) -> Result<String, String> {
     let mut files = Vec::new();
     walk(root, &mut files)?;
     files.sort();
-    let mut hasher = sha2::Sha256::new();
+    let mut hasher = day_process::sha256::Sha256::new();
     for path in files {
         let rel = path.strip_prefix(root).unwrap_or(&path);
         hasher.update(rel.to_string_lossy().as_bytes());
@@ -2245,8 +2244,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    let mut h = sha2::Sha256::new();
+    let mut h = day_process::sha256::Sha256::new();
     h.update(bytes);
     h.finalize().iter().fold(String::new(), |mut out, b| {
         let _ = write!(out, "{b:02x}");

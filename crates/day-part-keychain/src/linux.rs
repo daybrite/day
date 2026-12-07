@@ -15,8 +15,9 @@
 //! (`dev.daybrite.day.keychain`) with two attributes: `application` (the app id) and `key`. The
 //! schema name is matched on lookups, so another libsecret client's items are never read as ours,
 //! and the `application` attribute keeps two Day apps apart. The secret is stored as base64 text
-//! with the `text/plain` content type, which every implementation behind the interface keeps
-//! intact (see `base64.rs`).
+//! with the `text/plain` content type. An item's value may be any bytes, but some implementations
+//! behind the interface (`KWallet`'s, historically) keep text only, and base64 text is intact in
+//! every one of them. The cost is a third more bytes on a value that is at most 64 KiB.
 //!
 //! # Protection
 //!
@@ -386,7 +387,7 @@ pub fn set(key: &str, secret: &[u8], protection: Protection) -> Result<(), Keych
     let attrs = Attributes::new(lib, Some(key))?;
     let label = CString::new(format!("{}: {key}", crate::app_id()))
         .map_err(|_| KeychainError::InvalidKey)?;
-    let mut text = crate::base64::encode(secret);
+    let mut text = day_process::base64::encode(secret);
     let password =
         CString::new(std::mem::take(&mut text)).map_err(|_| KeychainError::InvalidKey)?;
     let mut error: *mut GError = std::ptr::null_mut();
@@ -430,7 +431,7 @@ fn lookup(lib: &'static Lib, key: &str) -> Result<Vec<u8>, KeychainError> {
         let decoded = CStr::from_ptr(text)
             .to_str()
             .ok()
-            .and_then(crate::base64::decode);
+            .and_then(day_process::base64::decode);
         (lib.password_free)(text);
         decoded.ok_or(KeychainError::Unreadable)
     }

@@ -13,11 +13,11 @@ day-geometry = { workspace = true }
 # The layer below the UI: `Support` and the FFI panic guard are re-exported from here.
 day-process = { workspace = true }
 day-fonts = { workspace = true }
-# The default resource opener mmaps the backing file for zero-copy random access (the "plain file
-# handle on Apple" path + desktop dev). Native backends (Android AAsset, GTK GResource, Qt
-# QResource, ArkUI rawfile) register their own opener and don't go through this.
-memmap2 = "0.9"
 
+# `localtime_r`/`localtime_s` for the date and time controls, and on Unix the `mmap` behind the
+# default resource opener (src/resource.rs), which maps the backing file for zero-copy random
+# access (the "plain file handle on Apple" path + desktop dev). Native backends (Android AAsset,
+# GTK GResource, Qt QResource, ArkUI rawfile) register their own opener and don't go through it.
 [target.'cfg(any(unix, windows))'.dependencies]
 libc.workspace = true
 

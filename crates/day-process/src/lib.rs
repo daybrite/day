@@ -3,7 +3,8 @@
 
 //! What a Day process has before, and without, a user interface: its identity and directories,
 //! the services that start with it, native notification delivery, and the panic guard every
-//! foreign entry point runs through.
+//! foreign entry point runs through. It also holds the two small codecs the crates above share,
+//! [`base64`] and [`sha256`], because it is the one crate below all of them.
 //!
 //! Nothing here depends on the widget tree, a toolkit or the reactive runtime, so a background
 //! worker, a push handler, an app extension or a command-line tool links this crate alone.
@@ -539,6 +540,405 @@ pub mod storage {
             assert_eq!(folder_name("a/b\\c:d"), "a_b_c_d");
             assert_eq!(folder_name(".."), "day-app");
             assert_eq!(folder_name(""), "day-app");
+        }
+    }
+}
+
+/// Standard base64 (RFC 4648 §4), the one copy every Day crate uses.
+///
+/// It lives here because this crate is below all of them: the dayscript engine and the CLI
+/// that drives it, the clipboard's Android arm, the HTTP client's pins and credentials, and the
+/// keychain's Linux store each need a few lines of it and none needs a codec crate.
+pub mod base64 {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    /// Encode `bytes`, with padding.
+    #[must_use]
+    pub fn encode(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b = [
+                chunk[0],
+                chunk.get(1).copied().unwrap_or(0),
+                chunk.get(2).copied().unwrap_or(0),
+            ];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+            out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                ALPHABET[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                ALPHABET[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    /// Decode `text`. Padding may be left off, and spaces, tabs and line breaks are skipped, so
+    /// a wrapped PEM body and an unpadded pin both decode. `None` for anything else: a
+    /// character outside the alphabet, data after the padding, padding that does not complete
+    /// a group of four, or a length no encoder produces.
+    #[must_use]
+    pub fn decode(text: &str) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(text.len() / 4 * 3 + 2);
+        let (mut acc, mut bits) = (0u32, 0u32);
+        let (mut sextets, mut padding) = (0usize, 0usize);
+        for c in text.bytes() {
+            let value = match c {
+                b' ' | b'\t' | b'\r' | b'\n' => continue,
+                b'=' => {
+                    padding += 1;
+                    continue;
+                }
+                _ if padding > 0 => return None,
+                b'A'..=b'Z' => c - b'A',
+                b'a'..=b'z' => c - b'a' + 26,
+                b'0'..=b'9' => c - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            sextets += 1;
+            acc = (acc << 6) | u32::from(value);
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((acc >> bits) as u8);
+                acc &= (1 << bits) - 1;
+            }
+        }
+        // One sextet alone carries no byte, and padding, where written, fills the last group.
+        let whole = sextets % 4 != 1;
+        let padded = padding == 0 || (padding <= 2 && (sextets + padding).is_multiple_of(4));
+        (whole && padded).then_some(out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{decode, encode};
+
+        /// RFC 4648 §10: the vectors are the prefixes of one six-byte word.
+        #[test]
+        fn known_vectors() {
+            let plain = b"foobar";
+            let texts = [
+                "", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy",
+            ];
+            for (n, text) in texts.into_iter().enumerate() {
+                assert_eq!(encode(&plain[..n]), text);
+                assert_eq!(decode(text).as_deref(), Some(&plain[..n]));
+            }
+        }
+
+        #[test]
+        fn every_byte_round_trips() {
+            let all: Vec<u8> = (0..=255).collect();
+            assert_eq!(decode(&encode(&all)), Some(all.clone()));
+            for n in 0..8 {
+                assert_eq!(decode(&encode(&all[..n])).as_deref(), Some(&all[..n]));
+            }
+        }
+
+        #[test]
+        fn padding_is_optional_and_whitespace_is_skipped() {
+            assert_eq!(decode("Zg").as_deref(), Some(&b"f"[..]));
+            assert_eq!(decode("Zm9vYg").as_deref(), Some(&b"foob"[..]));
+            assert_eq!(decode("Zm9v\r\nYmFy\n").as_deref(), Some(&b"foobar"[..]));
+            assert_eq!(decode(" Zm9v\tYg== ").as_deref(), Some(&b"foob"[..]));
+        }
+
+        #[test]
+        fn malformed_text_is_rejected() {
+            assert_eq!(decode("Zg="), None);
+            assert_eq!(decode("Zg==Zg=="), None);
+            assert_eq!(decode("Z==="), None);
+            assert_eq!(decode("Z"), None);
+            assert_eq!(decode("Zm9vY"), None);
+            assert_eq!(decode("Zm8=="), None);
+            assert_eq!(decode("===="), None);
+            assert_eq!(decode("Zm9!"), None);
+        }
+    }
+}
+
+/// SHA-256 (FIPS 180-4), the one copy every Day crate uses.
+///
+/// Written from the specification in portable Rust, with its test vectors below. It names
+/// files after keys, checks a download against the digest its caller gave, pins a
+/// certificate's public key and fingerprints build output. It uses no processor SHA
+/// instructions, so it is slower than a library that does; Day hashes nothing where that
+/// decides anything.
+pub mod sha256 {
+    const K: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+
+    const H0: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+
+    /// A hash in progress: [`update`](Self::update) it with the data in any number of pieces,
+    /// then [`finalize`](Self::finalize) it.
+    #[derive(Clone)]
+    pub struct Sha256 {
+        state: [u32; 8],
+        /// The bytes of a block that is not yet whole.
+        block: [u8; 64],
+        filled: usize,
+        /// How many bytes have been hashed.
+        length: u64,
+    }
+
+    impl Default for Sha256 {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl Sha256 {
+        /// An empty hash.
+        #[must_use]
+        pub fn new() -> Self {
+            Sha256 {
+                state: H0,
+                block: [0; 64],
+                filled: 0,
+                length: 0,
+            }
+        }
+
+        /// Hash `data` after everything given so far.
+        pub fn update(&mut self, data: impl AsRef<[u8]>) {
+            let mut data = data.as_ref();
+            self.length = self.length.wrapping_add(data.len() as u64);
+            if self.filled > 0 {
+                let take = (64 - self.filled).min(data.len());
+                self.block[self.filled..self.filled + take].copy_from_slice(&data[..take]);
+                self.filled += take;
+                data = &data[take..];
+                if self.filled < 64 {
+                    return;
+                }
+                compress(&mut self.state, &self.block);
+                self.filled = 0;
+            }
+            let (blocks, rest) = data.as_chunks::<64>();
+            for block in blocks {
+                compress(&mut self.state, block);
+            }
+            self.block[..rest.len()].copy_from_slice(rest);
+            self.filled = rest.len();
+        }
+
+        /// The digest of everything given.
+        #[must_use]
+        pub fn finalize(mut self) -> [u8; 32] {
+            // Padding: 0x80, zeroes up to 56 bytes into a block, then the bit length big-endian.
+            let bits = self.length.wrapping_mul(8);
+            let zeroes = (119 - self.filled) % 64;
+            let mut padding = [0u8; 72];
+            padding[0] = 0x80;
+            padding[1 + zeroes..9 + zeroes].copy_from_slice(&bits.to_be_bytes());
+            self.update(&padding[..9 + zeroes]);
+            let mut out = [0u8; 32];
+            for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+                *bytes = word.to_be_bytes();
+            }
+            out
+        }
+
+        /// The digest of `data`, when it is all in hand.
+        #[must_use]
+        pub fn digest(data: impl AsRef<[u8]>) -> [u8; 32] {
+            let mut hash = Sha256::new();
+            hash.update(data);
+            hash.finalize()
+        }
+    }
+
+    /// The digest of `data` as lowercase hex: 64 characters, a file name on every file system.
+    #[must_use]
+    pub fn hex_digest(data: impl AsRef<[u8]>) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut text = String::with_capacity(64);
+        for byte in Sha256::digest(data) {
+            text.push(HEX[usize::from(byte >> 4)] as char);
+            text.push(HEX[usize::from(byte & 15)] as char);
+        }
+        text
+    }
+
+    /// Fold one 64-byte block into `state`.
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+            *word = u32::from_be_bytes(*bytes);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for (k, w) in K.iter().zip(w) {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(*k)
+                .wrapping_add(w);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (word, add) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *word = word.wrapping_add(add);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{Sha256, hex_digest};
+
+        /// FIPS 180-4 and NIST CAVP vectors.
+        #[test]
+        fn known_vectors() {
+            assert_eq!(
+                hex_digest(b""),
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            );
+            assert_eq!(
+                hex_digest(b"abc"),
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            );
+            assert_eq!(
+                hex_digest(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+            );
+            assert_eq!(
+                hex_digest(b"The quick brown fox jumps over the lazy dog"),
+                "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592"
+            );
+            let million_a = vec![b'a'; 1_000_000];
+            assert_eq!(
+                hex_digest(&million_a),
+                "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+            );
+        }
+
+        /// The digest does not depend on how the data was cut up, including at every length
+        /// around the block and padding boundaries.
+        #[test]
+        fn pieces_hash_like_the_whole() {
+            let data: Vec<u8> = (0..300u32).map(|i| (i * 7 + 3) as u8).collect();
+            for len in 0..data.len() {
+                let whole = Sha256::digest(&data[..len]);
+                for piece in [1, 3, 55, 56, 63, 64, 65, 128] {
+                    let mut hash = Sha256::new();
+                    for part in data[..len].chunks(piece) {
+                        hash.update(part);
+                    }
+                    assert_eq!(hash.finalize(), whole, "{len} bytes in pieces of {piece}");
+                }
+            }
+        }
+
+        /// A clone carries on from where the original stood.
+        #[test]
+        fn a_clone_continues_independently() {
+            let mut first = Sha256::new();
+            first.update(b"abc");
+            let mut second = first.clone();
+            second.update(b"def");
+            assert_eq!(first.finalize(), Sha256::digest(b"abc"));
+            assert_eq!(second.finalize(), Sha256::digest(b"abcdef"));
         }
     }
 }

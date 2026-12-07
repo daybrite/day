@@ -14,9 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::cli::CliError;
 use crate::ops;
-use include_dir::{Dir, include_dir};
 
-const PROJECT: Dir = include_dir!("$CARGO_MANIFEST_DIR/resources/ios-capture");
 const RUNNER: &str = "dev.daybrite.uitest.capture.xctrunner";
 const MAILBOX: &str = "DAY_IOS_CAPTURE_DIR";
 const DEVICE: &str = "DAY_IOS_CAPTURE_UDID";
@@ -82,8 +80,45 @@ pub fn run(simulator: Option<&str>, argv: &[OsString]) -> Result<i32, CliError> 
     }
 }
 
+/// A directory made under `parent` with a name nothing else has, and removed with everything
+/// in it when dropped.
+pub(crate) struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    /// Make `<parent>/<prefix><sixteen hex digits>`.
+    pub(crate) fn create(parent: &Path, prefix: &str) -> std::io::Result<Self> {
+        use std::hash::{BuildHasher as _, Hasher as _};
+        let mut exists = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        for _ in 0..8 {
+            // Each `RandomState` carries fresh keys seeded from the system's random source, so
+            // the name cannot be guessed; `create_dir` refuses a name that is taken, and then
+            // another is drawn.
+            let unique = std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish();
+            let path = parent.join(format!("{prefix}{unique:016x}"));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => exists = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(exists)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 struct Session {
-    project: tempfile::TempDir,
+    project: ScratchDir,
     _lock: File,
     test: Child,
     mailbox: PathBuf,
@@ -91,9 +126,7 @@ struct Session {
 
 impl Session {
     fn start(udid: &str) -> Result<Self, String> {
-        let dir = tempfile::Builder::new()
-            .prefix("day-ios-capture-")
-            .tempdir()
+        let dir = ScratchDir::create(&std::env::temp_dir(), "day-ios-capture-")
             .map_err(|e| e.to_string())?;
         let id = dir.path().file_name().unwrap().to_string_lossy();
         // XCTest admits one UI test per simulator. Another wrapper can still use simctl.
@@ -106,7 +139,13 @@ impl Session {
             .map_err(|e| e.to_string())?;
         lock.try_lock()
             .map_err(|e| format!("simulator capture is already in use: {e}"))?;
-        PROJECT.extract(dir.path()).map_err(|e| e.to_string())?;
+        for (relative, bytes) in crate::template::IOS_CAPTURE {
+            let path = dir.path().join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::write(path, bytes).map_err(|e| e.to_string())?;
+        }
         let orientation = crate::devices::device_orientation(udid)
             .filter(|o| {
                 matches!(
@@ -305,10 +344,7 @@ fn capture_in_session(
 }
 
 fn frame(dir: &Path, udid: &str, path: &Path) -> Result<(), String> {
-    let request = tempfile::Builder::new()
-        .prefix("request-")
-        .tempdir_in(dir)
-        .map_err(|e| e.to_string())?;
+    let request = ScratchDir::create(dir, "request-").map_err(|e| e.to_string())?;
     let frame = request.path().join("frame.png");
     let start = Instant::now();
     let info = ops::output_within(
@@ -334,7 +370,7 @@ mod tests {
 
     #[test]
     fn each_launch_needs_a_full_native_frame_and_a_failed_helper_stays_disabled() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = ScratchDir::create(&std::env::temp_dir(), "day-ios-capture-test-").unwrap();
         fs::write(dir.path().join("ready"), []).unwrap();
         let backend = |launch, native_ok, helper_ok| {
             capture_in_session(
