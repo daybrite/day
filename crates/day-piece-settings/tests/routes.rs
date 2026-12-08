@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Settings routes on a platform with no app menu (a phone; the mock reports none): an app
-//! that places Settings in its own navigation owns `settings/<group>`, and an app that does not
-//! gets the Settings cover on that group.
+//! that places Settings in its own navigation owns `settings/<group>` while that navigation
+//! stands, and an app that does not gets the Settings cover on that group.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -99,6 +99,33 @@ fn without_a_settings_section_the_cover_opens_on_the_group() {
         prefs().install();
         label("A browser's own chrome").any()
     });
+    assert!(navigate("settings/search"));
+    flush_sync();
+    assert_eq!(preference_windows(&probe), 1);
+}
+
+/// An app that carries the Settings row at a phone's width only, and a pane beside its content
+/// when wide: once the narrow arrangement is torn down no navigation of the app's holds
+/// Settings, so the cover opens on the group again.
+#[test]
+fn a_settings_row_gone_with_its_arrangement_gives_the_routes_back() {
+    let section = Signal::new("home".to_string());
+    let narrow = Signal::new(true);
+    let probe = boot(move || {
+        let p = prefs().install();
+        when(
+            move || narrow.get(),
+            move || {
+                nav(section)
+                    .item("home", "Home", || label("Home"))
+                    .items(p.nav_item_everywhere("settings"))
+            },
+        )
+        .otherwise(|| label("A pane beside the content"))
+        .any()
+    });
+    narrow.set(false);
+    flush_sync();
     assert!(navigate("settings/search"));
     flush_sync();
     assert_eq!(preference_windows(&probe), 1);

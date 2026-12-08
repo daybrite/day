@@ -1116,12 +1116,23 @@ struct Installed {
     selected: Signal<String>,
     /// The pushed path in the navigation presentation.
     path: Signal<Vec<SettingsRoute>>,
-    /// The app placed the navigation presentation in its own navigation (a nav item or an
-    /// embedded page), which then owns the `settings` route.
-    in_nav: std::cell::Cell<bool>,
+    /// How many places hold the navigation presentation in the app's own navigation (a nav
+    /// item or an embedded page). While any does, the app owns the `settings` route.
+    in_nav: std::cell::Cell<u32>,
 }
 
 impl Installed {
+    /// Count a placement of Settings in the app's own navigation, until the scope building it
+    /// is disposed. A shell that has the Settings row at a phone's width only gives the
+    /// `settings` routes back to the cover when it rebuilds wide.
+    fn mount_in_nav(self: &Rc<Self>) {
+        self.in_nav.set(self.in_nav.get() + 1);
+        let inst = self.clone();
+        day_reactive::Scope::current().on_cleanup(move || {
+            inst.in_nav.set(inst.in_nav.get().saturating_sub(1));
+        });
+    }
+
     fn visible_groups(&self) -> Vec<&Group> {
         self.groups.iter().filter(|g| g.is_available()).collect()
     }
@@ -1201,7 +1212,7 @@ impl Prefs {
     /// The Settings entry on every platform, menu or not: for an app that wants Settings in
     /// its sidebar on the desktop too. Most apps want [`nav_item`](Self::nav_item).
     pub fn nav_item_everywhere<K>(&self, key: impl Into<K>) -> NavItem<K> {
-        self.0.in_nav.set(true);
+        self.0.mount_in_nav();
         let title = self.0.title.clone();
         let inst = self.0.clone();
         item(key, move || title.initial()).page(move || navigation_shell(inst.clone()))
@@ -1209,7 +1220,7 @@ impl Prefs {
     /// The navigation presentation as a piece: the destination of the nav item, or any place
     /// the app embeds settings.
     pub fn page(&self) -> AnyPiece {
-        self.0.in_nav.set(true);
+        self.0.mount_in_nav();
         navigation_shell(self.0.clone())
     }
     /// One group's page alone (an in-reader sheet, a sidebar pane).
@@ -1282,9 +1293,9 @@ pub const NAV_KEY: &str = "settings";
 pub fn page() -> AnyPiece {
     match installed() {
         Some(inst) => {
-            // The app is placing Settings in its own navigation, which then owns the
-            // `settings` route (the phone cover controller stands aside).
-            inst.in_nav.set(true);
+            // The app is placing Settings in its own navigation, which owns the `settings`
+            // route while it stands (the phone cover controller stands aside).
+            inst.mount_in_nav();
             navigation_shell(inst)
         }
         None => column(()).any(),
@@ -1400,8 +1411,8 @@ fn register_route_controller(inst: Rc<Installed>) {
 /// ([`day_core::register_nav_fallback`]): consulted only when no mounted surface accepts the
 /// route, so an app with a `settings` section of its own (built yet or not: a sidebar builds a
 /// page on its first visit) selects that section, whose Settings stack then takes the group.
-/// It also stands aside once the app has mounted Settings anywhere in its own navigation
-/// ([`Prefs::nav_item`], [`Prefs::page`], [`page`]).
+/// It also stands aside while the app has Settings mounted anywhere in its own navigation
+/// ([`Prefs::nav_item`], [`Prefs::page`], [`page`]), and answers again once that is torn down.
 fn register_cover_route_controller(inst: Rc<Installed>) {
     let root = inst.clone();
     let active = inst.clone();
@@ -1435,7 +1446,7 @@ fn register_cover_route_controller(inst: Rc<Installed>) {
         segments: Box::new(Vec::new),
         depth: 0,
         layer: Box::new(|| 0),
-        active: Box::new(move || !active.in_nav.get()),
+        active: Box::new(move || active.in_nav.get() == 0),
     });
 }
 

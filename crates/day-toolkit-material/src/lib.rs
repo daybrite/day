@@ -1626,7 +1626,8 @@ mod imp {
         /// carrying a bridge-assigned cell id would widen the wire for a case never observed.
         static LIST_SOURCES: std::cell::RefCell<std::collections::HashMap<i64, ListSource>> =
             std::cell::RefCell::new(std::collections::HashMap::new());
-        /// Latest logical row of a physical holder; invalidates deferred binds on recycle.
+        /// Latest logical row of a physical holder, a list's or a tree's: a recycle invalidates
+        /// a deferred bind, and a bind cancels a deferred recycle.
         static LIST_BINDINGS: std::cell::RefCell<std::collections::HashMap<(i64, i32), (usize, u64)>> =
             std::cell::RefCell::new(std::collections::HashMap::new());
         static LIST_NODE: std::cell::RefCell<std::collections::HashMap<usize, i64>> =
@@ -1899,6 +1900,14 @@ mod imp {
                 if let Some((source, tokens, _)) = entry
                     && let Some(token) = tokens.get(position as usize)
                 {
+                    // Recorded as a list's bind is. A relayout inside Day's borrow recycles
+                    // every holder and binds it again at once; `list_recycle` puts that
+                    // recycle off to the next turn, where it asks this map whether the cell
+                    // was bound since. Unrecorded, it parked the ids of rows on screen.
+                    LIST_BINDINGS.with(|m| {
+                        m.borrow_mut()
+                            .insert((host_id, hash), (position as usize, *token));
+                    });
                     (source.bind_row)(*token, raw);
                     // SAFETY: a list cell is the DayFixed View the adapter created.
                     let width = unsafe { env.as_cast_unchecked::<framework::View>(&cell) }
