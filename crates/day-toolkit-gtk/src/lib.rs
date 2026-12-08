@@ -10104,6 +10104,13 @@ impl Toolkit for Gtk {
         });
         let key = widget_key(&h);
         DOCUMENT_MENU_KEYS.with(|m| m.borrow_mut().remove(&key));
+        // A nav menu's recorded rows go with it. Left behind, the entry is inherited by whatever
+        // widget the allocator next puts at this address, and `insert` then walks that widget's
+        // ancestors looking for a suite. From inside a list row that is being bound, the walk
+        // takes the row's floating reference and destroys the row under GtkListView's item
+        // manager: the CI segfault after `gtk_widget_set_state_flags: assertion 'GTK_IS_WIDGET
+        // (widget)' failed`.
+        NAV_MENU_ROWS.with(|m| m.borrow_mut().remove(&key));
         // One call clears this pointer out of every SideTable registered on this thread (canvas
         // OPS, IMAGE_SOURCE, LIST_CELL_ROWS, COVER_IDS, SURFACE's css providers, the
         // picker/textarea state, the toolbar tables), running each table's teardown hook —
