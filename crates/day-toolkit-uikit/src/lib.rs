@@ -9477,6 +9477,8 @@ mod imp {
         icons: RefCell<Vec<Option<Retained<objc2_ui_kit::UIImage>>>>,
         /// Trailing status glyphs per row, resolved the same way as `icons`.
         icon_progress: RefCell<Vec<(usize, Option<f64>)>>,
+        /// Rows whose badge slot shows a spinner (`NavMenuPatch::BadgeSpinner`).
+        badge_spinner: RefCell<Vec<usize>>,
         badges: RefCell<Vec<Option<String>>>,
         badge_icons: RefCell<Vec<Option<Retained<objc2_ui_kit::UIImage>>>>,
         /// Tint for `badge_icons`; `None` keeps the neutral template look.
@@ -9592,20 +9594,6 @@ mod imp {
                     .get(row)
                     .and_then(std::clone::Clone::clone);
                 let tint = self.ivars().tints.borrow().get(row).copied().flatten();
-                let badge_text = self.ivars().badges.borrow().get(row).cloned().flatten();
-                let bimg = self
-                    .ivars()
-                    .badge_icons
-                    .borrow()
-                    .get(row)
-                    .and_then(std::clone::Clone::clone);
-                let btint = self
-                    .ivars()
-                    .badge_tints
-                    .borrow()
-                    .get(row)
-                    .copied()
-                    .flatten();
                 // Both configurations are the ADAPTIVE ones: each reads the `listEnvironment`
                 // trait the list publishes and resolves itself to that appearance. In a sidebar
                 // list that means the inset rounded pill, the tinted label while selected and no
@@ -9648,12 +9636,7 @@ mod imp {
                             &cell.defaultBackgroundConfiguration(),
                         ));
                     }
-                    cell.setAccessories(&nav_accessories(
-                        mtm,
-                        badge_text.as_deref(),
-                        bimg.as_deref(),
-                        btint,
-                    ));
+                    cell.setAccessories(&self.accessories_for(row));
                     let progress = self
                         .ivars()
                         .icon_progress
@@ -9871,9 +9854,24 @@ mod imp {
         text: Option<&str>,
         badge: Option<&objc2_ui_kit::UIImage>,
         badge_tint: Option<day_spec::Ink>,
+        spinning: bool,
     ) -> Retained<objc2_foundation::NSArray<objc2_ui_kit::UICellAccessory>> {
         let mut items: Vec<Retained<objc2_ui_kit::UICellAccessory>> = Vec::new();
-        if let Some(text) = text.filter(|s| !s.is_empty()) {
+        if spinning {
+            // The system's activity indicator stands where the count is while the row's work
+            // runs (`NavMenuPatch::BadgeSpinner`).
+            let spinner = UIActivityIndicatorView::initWithActivityIndicatorStyle(
+                UIActivityIndicatorView::alloc(mtm),
+                objc2_ui_kit::UIActivityIndicatorViewStyle::Medium,
+            );
+            spinner.startAnimating();
+            let acc = objc2_ui_kit::UICellAccessoryCustomView::initWithCustomView_placement(
+                objc2_ui_kit::UICellAccessoryCustomView::alloc(mtm),
+                &spinner,
+                objc2_ui_kit::UICellAccessoryPlacement::Trailing,
+            );
+            items.push(objc2::rc::Retained::into_super(acc));
+        } else if let Some(text) = text.filter(|s| !s.is_empty()) {
             let label = objc2_ui_kit::UICellAccessoryLabel::initWithText(
                 objc2_ui_kit::UICellAccessoryLabel::alloc(mtm),
                 &NSString::from_str(text),
@@ -9902,6 +9900,20 @@ mod imp {
         );
         items.push(objc2::rc::Retained::into_super(chevron));
         objc2_foundation::NSArray::from_retained_slice(&items)
+    }
+
+    /// Whether a row's trailing accessories hold the spinner (`NavMenuPatch::BadgeSpinner`).
+    fn nav_cell_spinning(cell: &objc2_ui_kit::UICollectionViewListCell) -> bool {
+        cell.accessories().iter().any(|accessory| {
+            accessory
+                .downcast_ref::<objc2_ui_kit::UICellAccessoryCustomView>()
+                .is_some_and(|custom| {
+                    custom
+                        .customView()
+                        .downcast_ref::<UIActivityIndicatorView>()
+                        .is_some()
+                })
+        })
     }
 
     /// Move a sidebar list's highlight to `row`, or clear it (`NavMenuProps::selected`), looking
@@ -9969,6 +9981,7 @@ mod imp {
                 items: RefCell::new(items.iter().map(|s| NSString::from_str(s)).collect()),
                 icons: RefCell::new(resolved),
                 icon_progress: RefCell::new(Vec::new()),
+                badge_spinner: RefCell::new(Vec::new()),
                 badges: RefCell::new(badges.to_vec()),
                 badge_icons: RefCell::new(resolve_nav_images(badge_icons)),
                 badge_tints: RefCell::new(badge_tints.to_vec()),
@@ -10003,6 +10016,36 @@ mod imp {
                 }
             }
             out
+        }
+
+        /// A row's trailing accessories from what is stored for it: its count, or the spinner
+        /// while its work runs, then its status glyph and the chevron.
+        fn accessories_for(
+            &self,
+            row: usize,
+        ) -> Retained<objc2_foundation::NSArray<objc2_ui_kit::UICellAccessory>> {
+            let text = self.ivars().badges.borrow().get(row).cloned().flatten();
+            let image = self
+                .ivars()
+                .badge_icons
+                .borrow()
+                .get(row)
+                .and_then(std::clone::Clone::clone);
+            let tint = self
+                .ivars()
+                .badge_tints
+                .borrow()
+                .get(row)
+                .copied()
+                .flatten();
+            let spinning = self.ivars().badge_spinner.borrow().contains(&row);
+            nav_accessories(
+                self.mtm(),
+                text.as_deref(),
+                image.as_deref(),
+                tint,
+                spinning,
+            )
         }
 
         /// The flat row an index path addresses, and the reverse — everything above this backend
@@ -10045,6 +10088,7 @@ mod imp {
             *self.ivars().menus.borrow_mut() = menus.to_vec();
             *self.ivars().icons.borrow_mut() = resolve_nav_images(icons);
             self.ivars().icon_progress.borrow_mut().clear();
+            self.ivars().badge_spinner.borrow_mut().clear();
             *self.ivars().badges.borrow_mut() = badges.to_vec();
             *self.ivars().badge_icons.borrow_mut() = resolve_nav_images(badge_icons);
             *self.ivars().badge_tints.borrow_mut() = badge_tints.to_vec();
@@ -17535,6 +17579,37 @@ mod imp {
                                         .downcast_ref::<objc2_ui_kit::UICollectionViewListCell>()
                                 {
                                     crate::nav_progress::update(cell, value, self.mtm());
+                                }
+                            }
+                        });
+                    } else if let Some(NavMenuPatch::BadgeSpinner(active)) =
+                        patch.downcast_ref::<NavMenuPatch>()
+                    {
+                        NAV_MENUS.with(|menus| {
+                            let menus = menus.borrow();
+                            let Some((data, _)) = menus.get(&ptr_of(h)) else {
+                                return;
+                            };
+                            data.ivars().badge_spinner.replace(active.clone());
+                            let Some(cv) = h.downcast_ref::<objc2_ui_kit::UICollectionView>()
+                            else {
+                                return;
+                            };
+                            // Every showing row is compared with what its cell shows: a rows
+                            // patch forgets the stored set, while the cells it did not reload
+                            // still show theirs.
+                            for ip in cv.indexPathsForVisibleItems() {
+                                let Some(index) =
+                                    data.row_of(ip.section() as usize, ip.item() as usize)
+                                else {
+                                    continue;
+                                };
+                                if let Some(cell) = cv.cellForItemAtIndexPath(&ip)
+                                    && let Some(cell) = cell
+                                        .downcast_ref::<objc2_ui_kit::UICollectionViewListCell>()
+                                    && nav_cell_spinning(cell) != active.contains(&index)
+                                {
+                                    cell.setAccessories(&data.accessories_for(index));
                                 }
                             }
                         });

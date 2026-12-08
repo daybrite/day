@@ -2330,6 +2330,7 @@ impl Toolkit for MockToolkit {
             } else if let Some(p) = patch.downcast_ref::<NavMenuPatch>() {
                 match p {
                     NavMenuPatch::IconProgress(values) => format!("menu icon_progress={values:?}"),
+                    NavMenuPatch::BadgeSpinner(rows) => format!("menu badge_spinner={rows:?}"),
                     NavMenuPatch::Selected(sel) => {
                         w.value = sel.map_or(-1.0, |i| i as f64);
                         format!("menu selected={sel:?}")

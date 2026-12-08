@@ -2868,7 +2868,8 @@ impl Toolkit for Xaml {
                                 });
                             }
                         }
-                        Some(NavMenuPatch::IconProgress(_)) | None => {}
+                        Some(NavMenuPatch::IconProgress(_) | NavMenuPatch::BadgeSpinner(_))
+                        | None => {}
                     }
                 }
                 // Split navs show the current destination in the NavigationView Header (the whole

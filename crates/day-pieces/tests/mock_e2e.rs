@@ -11211,6 +11211,90 @@ fn nav_icon_progress_updates_without_rebuilding_rows_and_remaps_after_filtering(
 }
 
 #[test]
+fn nav_badge_spinner_updates_without_rebuilding_rows_and_remaps_after_filtering() {
+    let current = Signal::new(Option::<String>::None);
+    let rows = Signal::new(vec!["a".to_string(), "b".to_string()]);
+    let active = Signal::new(vec![Some("b".to_string())]);
+    let probe = boot(move || {
+        nav(current)
+            .style(NavStyle::Sidebar)
+            .badge_spinner(move || active.get())
+            .items(nav_items(
+                move || rows.get(),
+                |name: &String| item(name.clone(), name.clone()).badge("7"),
+            ))
+            .destination(|_: &Option<String>| label("Fixture page"))
+    });
+    let menu = probe.find_by_kind("day.nav_menu")[0].0;
+    let sent = |probe: &MockProbe, rows: &str| {
+        probe
+            .log()
+            .iter()
+            .any(|op| op.contains(&format!("badge_spinner={rows}")))
+    };
+    assert!(sent(&probe, "[1]"));
+    probe.clear_log();
+    // A second key starts: one patch, the rows stay as they are.
+    active.set(vec![Some("b".into()), Some("a".into())]);
+    flush_sync();
+    assert!(sent(&probe, "[0, 1]"));
+    assert!(
+        !probe
+            .log()
+            .iter()
+            .any(|op| op.contains("menu items=") || op.starts_with("create "))
+    );
+    assert_eq!(probe.widget(menu).text, "a|b");
+    probe.clear_log();
+    // Filtering moves the active key to another index, after the row patch.
+    active.set(vec![Some("b".into())]);
+    rows.set(vec!["b".into()]);
+    flush_sync();
+    assert!(sent(&probe, "[0]"));
+    probe.clear_log();
+    // A key with no row is dropped, and an empty set takes every spinner away.
+    active.set(vec![Some("gone".into())]);
+    flush_sync();
+    assert!(sent(&probe, "[]"));
+    assert!(!probe.log().iter().any(|op| op.contains("menu items=")));
+}
+
+#[test]
+fn nav_row_activation_reports_the_rows_key_and_leaves_selection_to_the_click() {
+    let current = Signal::new(Option::<String>::None);
+    let rows = Signal::new(vec!["a".to_string(), "b".to_string()]);
+    let activated = Signal::new(Vec::<Option<String>>::new());
+    let probe = boot(move || {
+        nav(current)
+            .style(NavStyle::Sidebar)
+            .on_activate(move |key: &Option<String>| {
+                activated.update(|seen| seen.push(key.clone()))
+            })
+            .items(nav_items(
+                move || rows.get(),
+                |name: &String| item(name.clone(), name.clone()),
+            ))
+            .destination(|_: &Option<String>| label("Fixture page"))
+    });
+    let menu = NodeId(probe.find_by_kind("day.nav_menu")[0].1.node);
+    probe.emit(menu, Event::ListActivated(1));
+    flush_sync();
+    assert_eq!(activated.get_untracked(), [Some("b".to_string())]);
+    // Activation alone does not select: the toolkit's first click does that.
+    assert_eq!(current.get_untracked(), None);
+    // The index follows the rows as they are now, and one past the end is ignored.
+    rows.set(vec!["b".into()]);
+    flush_sync();
+    probe.emit(menu, Event::ListActivated(0));
+    probe.emit(menu, Event::ListActivated(1));
+    flush_sync();
+    assert_eq!(
+        activated.get_untracked(),
+        [Some("b".to_string()), Some("b".to_string())]
+    );
+}
+
+#[test]
 fn list_viewport_reports_update_the_bound_signal() {
     let visible = Signal::new(0..0);
     let probe = boot(move || {

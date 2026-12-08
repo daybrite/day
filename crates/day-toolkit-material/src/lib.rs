@@ -5681,7 +5681,8 @@ mod imp {
                         Some(NavMenuPatch::Selected(sel)) => {
                             with_env(|env| nav_menu_select(env, h, *sel));
                         }
-                        Some(NavMenuPatch::IconProgress(_)) | None => {}
+                        Some(NavMenuPatch::IconProgress(_) | NavMenuPatch::BadgeSpinner(_))
+                        | None => {}
                     }
                 }
                 kinds::NAV => {

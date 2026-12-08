@@ -1403,12 +1403,36 @@ fn sidebar_progress<K: Route>(
     )
     .any()
 }
+/// A composed row's badge: its text, or a spinner while the row's key is active
+/// ([`Nav::badge_spinner`]).
+fn sidebar_badge<K: Route>(
+    slot: ItemSlot<SidebarRow<K>, String>,
+    spinning: Option<BadgeSpinnerSource<K>>,
+) -> AnyPiece {
+    when(
+        move || {
+            let Some(key) = slot.field(|row| row.key.clone()) else {
+                return false;
+            };
+            spinning
+                .as_ref()
+                .is_some_and(|active| active().iter().any(|k| k.key() == key.key()))
+        },
+        || spinner().frame(16.0, 16.0),
+    )
+    .otherwise(move || {
+        label(move || slot.field(|r| r.badge.clone().unwrap_or_default()))
+            .font(day_spec::Font::Caption)
+    })
+    .any()
+}
 fn section_sidebar<K: Route, S: Binding<K>>(
     rows: Rc<SelItems<K>>,
     selection: S,
     collapsed: AnyBinding<std::collections::HashSet<String>>,
     changed: Option<Rc<dyn Fn(String, bool)>>,
     progress: Option<IconProgressSource<K>>,
+    spinning: Option<BadgeSpinnerSource<K>>,
 ) -> AnyPiece {
     use crate::structure::{branches, tree};
     let snapshot = Signal::new(day_reactive::untrack(|| sidebar_rows(rows.derive())));
@@ -1439,6 +1463,7 @@ fn section_sidebar<K: Route, S: Binding<K>>(
         ),
         move |slot| {
             let progress = progress.clone();
+            let spinning = spinning.clone();
             piece_fn(move |cx| {
                 let node = when(
                     move || slot.field(|r| r.key.is_none()),
@@ -1465,8 +1490,7 @@ fn section_sidebar<K: Route, S: Binding<K>>(
                         label(move || slot.field(|r| r.title.clone()))
                             .single_line()
                             .grow(Dimension::Width),
-                        label(move || slot.field(|r| r.badge.clone().unwrap_or_default()))
-                            .font(day_spec::Font::Caption),
+                        sidebar_badge(slot, spinning.clone()),
                         when(
                             move || slot.field(|r| r.badge_icon.is_some()),
                             move || sidebar_image(slot, true),
@@ -1578,6 +1602,7 @@ fn reorder_sidebar<K: Route, S: Binding<K>>(
     selection: S,
     drag: SidebarDrag<K>,
     progress: Option<IconProgressSource<K>>,
+    spinning: Option<BadgeSpinnerSource<K>>,
 ) -> AnyPiece {
     // Pure drag callbacks read the committed snapshot, never re-run application row builders.
     let snapshot = Signal::new(day_reactive::untrack(|| sidebar_rows(rows.derive())));
@@ -1599,6 +1624,7 @@ fn reorder_sidebar<K: Route, S: Binding<K>>(
         items(move || read(), |r: &SidebarRow<K>| r.id.clone()),
         move |slot| {
             let activity = progress.clone();
+            let spinning = spinning.clone();
             let tapped_selection = tapped_selection.clone();
             piece_fn(move |cx| {
                 let node = row((when(
@@ -1623,8 +1649,7 @@ fn reorder_sidebar<K: Route, S: Binding<K>>(
                         label(move || slot.field(|r| r.title.clone()))
                             .single_line()
                             .grow(Dimension::Width),
-                        label(move || slot.field(|r| r.badge.clone().unwrap_or_default()))
-                            .font(day_spec::Font::Caption),
+                        sidebar_badge(slot, spinning.clone()),
                         when(
                             move || slot.field(|r| r.badge_icon.is_some()),
                             move || sidebar_image(slot, true),
@@ -1883,6 +1908,7 @@ impl<K: Route> SelItems<K> {
 }
 
 type IconProgressSource<K> = Rc<dyn Fn() -> Vec<(K, Option<f64>)>>;
+type BadgeSpinnerSource<K> = Rc<dyn Fn() -> Vec<K>>;
 
 /// A one-of-N nav whose active key is an app-owned signal (two-way, exactly like
 /// `Picker`/`Toggle`). Deep links and dayscript address items by key (docs/navigation.md).
@@ -1899,6 +1925,7 @@ type IconProgressSource<K> = Rc<dyn Fn() -> Vec<(K, Option<f64>)>>;
 /// ```
 type DocumentEvent = Rc<dyn Fn(&Event)>;
 type RefreshSource = (Reactive<bool>, Rc<dyn Fn()>);
+type ActivateHandler<K> = Rc<dyn Fn(&K)>;
 
 #[must_use]
 pub struct Nav<S: Binding<K>, K: Route = String> {
@@ -1906,6 +1933,8 @@ pub struct Nav<S: Binding<K>, K: Route = String> {
     documents: Option<day_spec::props::DocumentTabsConfig>,
     document_event: Option<DocumentEvent>,
     icon_progress: Option<IconProgressSource<K>>,
+    badge_spinner: Option<BadgeSpinnerSource<K>>,
+    on_activate: Option<ActivateHandler<K>>,
     refresh: Option<RefreshSource>,
     style: NavStyle,
     title: TextSource,
@@ -2610,6 +2639,8 @@ pub fn nav<K: Route, S: Binding<K>>(selection: S) -> Nav<S, K> {
         documents: None,
         document_event: None,
         icon_progress: None,
+        badge_spinner: None,
+        on_activate: None,
         refresh: None,
         style: NavStyle::default(),
         sidebar_toggle: true,
@@ -2775,6 +2806,26 @@ impl<K: Route, S: Binding<K>> Nav<S, K> {
     /// other toolkits currently leave icons unchanged. Bind separately from `.items`.
     pub fn icon_progress(mut self, progress: impl Fn() -> Vec<(K, Option<f64>)> + 'static) -> Self {
         self.icon_progress = Some(Rc::new(progress));
+        self
+    }
+
+    /// A spinner in the badge slot of the rows whose work is running, without rebuilding rows.
+    /// Return the active route keys; a row shows its badge again when its key is omitted.
+    /// AppKit/UIKit put the platform's small spinner there, and a composed sidebar draws
+    /// [`spinner`]; other native sidebars keep showing the badge. Bind separately from
+    /// `.items`.
+    pub fn badge_spinner(mut self, active: impl Fn() -> Vec<K> + 'static) -> Self {
+        self.badge_spinner = Some(Rc::new(active));
+        self
+    }
+
+    /// Run when a sidebar row is activated, which is more than selecting it: a double-click on
+    /// a desktop sidebar, the way Mail opens a mailbox in its own window. The handler gets the
+    /// row's route key; the first click has already selected the row. AppKit reports it today;
+    /// on other toolkits the handler does not run, so keep the same command in the row's
+    /// context menu.
+    pub fn on_activate(mut self, activated: impl Fn(&K) + 'static) -> Self {
+        self.on_activate = Some(Rc::new(activated));
         self
     }
 
@@ -3435,6 +3486,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     // root is captured here: the effect below re-runs long after this build, when the ambient
     // window would answer the primary one instead of ours.
     let icon_progress = sel.icon_progress;
+    let badge_spinner = sel.badge_spinner;
     let progress_revision = Signal::new(0u64);
     let window = day_core::window_being_built();
     let can_split =
@@ -3835,6 +3887,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
             Vec::new()
         };
         let document_event = sel.document_event.clone();
+        let on_activate = sel.on_activate.clone();
         let refresh = sel.refresh;
         let list_pred_click = sel.content_list_pred.clone();
         let pres_click = presentation_cell.clone();
@@ -3846,6 +3899,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 collapsed,
                 sel.on_section_expansion,
                 icon_progress.clone(),
+                badge_spinner.clone(),
             )
         } else if let Some(reorder) = sel
             .reorder_items
@@ -3856,6 +3910,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 selection.clone(),
                 reorder,
                 icon_progress.clone(),
+                badge_spinner.clone(),
             )
         } else {
             piece_fn(move |mcx| {
@@ -3944,6 +3999,17 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 }
                 if let Some(event) = document_event {
                     mcx.on(node, move |ev| event(ev));
+                }
+                if let Some(activated) = on_activate {
+                    let keys = ks.clone();
+                    mcx.on(node, move |ev| {
+                        if let Event::ListActivated(row) = *ev {
+                            let key = keys.borrow().get(row).cloned();
+                            if let Some(key) = key {
+                                activated(&key);
+                            }
+                        }
+                    });
                 }
                 // A row the sidebar itself dragged: `from` moved to where `to` stood, both
                 // item indices into the keys as they were before the move.
@@ -4827,7 +4893,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         });
     }
 
-    let icon_progress_enabled = icon_progress.is_some();
+    let row_activity_bound = icon_progress.is_some() || badge_spinner.is_some();
     let documents = sel.documents.is_some();
     let retain_selection = sel.retain_selection;
     // Re-derive the row set when a dynamic block's signal changes (re-patch the native menu,
@@ -5009,7 +5075,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                     });
                 }
                 // Re-map active route keys after insertions/filtering, after the row patch.
-                if icon_progress_enabled {
+                if row_activity_bound {
                     progress_revision.update(|n| *n = n.wrapping_add(1));
                 }
                 // Document collections can add in the background and reorder existing keys.
@@ -5079,6 +5145,35 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                         t.patch(
                             menu,
                             Box::new(NavMenuPatch::IconProgress(values.clone())),
+                            false,
+                        );
+                    });
+                }
+            },
+        );
+    }
+    if let Some(active) = badge_spinner {
+        let mh = menu_holder.clone();
+        let keys = typed.clone();
+        bind(
+            move || {
+                let revision = progress_revision.get();
+                let active = active();
+                let keys = keys.borrow();
+                let mut rows = active
+                    .iter()
+                    .filter_map(|key| keys.iter().position(|k| k.key() == key.key()))
+                    .collect::<Vec<_>>();
+                rows.sort_unstable();
+                rows.dedup();
+                (revision, rows)
+            },
+            move |(_, rows)| {
+                if let Some(menu) = mh.get() {
+                    with_tree(|t| {
+                        t.patch(
+                            menu,
+                            Box::new(NavMenuPatch::BadgeSpinner(rows.clone())),
                             false,
                         );
                     });

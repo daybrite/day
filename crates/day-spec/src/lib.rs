@@ -868,6 +868,8 @@ pub enum Event {
     SelectionChanged(i64),
     /// A list row was activated: desktop double-click/Enter, or a touch tap.
     /// Separate from selection so keyboard browsing need not open or play the row.
+    /// A sidebar (`kinds::NAV_MENU`) sends it too, for a double-click on a row, with the
+    /// row's item index (`Nav::on_activate`); AppKit does so today.
     ListActivated(usize),
     /// The platform's own undo affordance fired through a native front (⌘Z on the Edit menu,
     /// a three-finger swipe, shake-to-undo); `redo` distinguishes the pair. Only backends
@@ -8812,6 +8814,10 @@ pub mod props {
         /// Rows absent from this complete snapshot have no overlay. Does not relayout rows.
         /// Currently rendered by AppKit/UIKit; other backends may ignore this decoration.
         IconProgress(Vec<(usize, Option<f64>)>),
+        /// Rows, by index, whose badge slot shows the platform's small spinner in place of
+        /// the badge text. Rows absent from this complete snapshot show their badge again.
+        /// Currently rendered by AppKit/UIKit; other backends may ignore this decoration.
+        BadgeSpinner(Vec<usize>),
         /// Programmatic highlight sync: toolkits apply without re-emitting
         /// `SelectionChanged` (the `TextField` `from_native` echo rule).
         Selected(Option<usize>),

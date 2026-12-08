@@ -4732,6 +4732,8 @@ struct NavMenuIvars {
     /// Trailing accessory GLYPH per row, in the same slot as `badges` and drawn after it —
     /// a starred page's star. Resolved to images once per rebuild, like `icons`.
     icon_progress: RefCell<Vec<(usize, Option<f64>)>>,
+    /// Item rows whose badge slot shows a spinner (`NavMenuPatch::BadgeSpinner`).
+    badge_spinner: RefCell<Vec<usize>>,
     badge_icons: RefCell<Vec<Option<Retained<objc2_app_kit::NSImage>>>>,
     /// Tint for `badge_icons`; `None` keeps the neutral template tint.
     badge_tints: RefCell<Vec<Option<day_spec::Ink>>>,
@@ -4765,6 +4767,13 @@ struct NavCellIvars {
     accessory: RefCell<Option<Retained<NSView>>>,
     /// The unread count among them, sized to follow the row's text.
     count: RefCell<Option<Retained<NSTextField>>>,
+    /// The stack the trailing accessories are arranged in; item rows have one.
+    stack: RefCell<Option<Retained<objc2_app_kit::NSStackView>>>,
+    /// Whether the row has a count or a status glyph, apart from the spinner.
+    decorated: std::cell::Cell<bool>,
+    /// The spinner standing in for the count while the row's work runs
+    /// (`NavMenuPatch::BadgeSpinner`).
+    spinner: RefCell<Option<Retained<NSProgressIndicator>>>,
     /// How much of the icon's box its drawing spans (`nav_icon_fill`).
     icon_fill: std::cell::Cell<f64>,
 }
@@ -4797,11 +4806,52 @@ impl DayNavCell {
         let this = Self::alloc(mtm).set_ivars(NavCellIvars {
             accessory: RefCell::new(None),
             count: RefCell::new(None),
+            stack: RefCell::new(None),
+            decorated: std::cell::Cell::new(false),
+            spinner: RefCell::new(None),
             icon_fill: std::cell::Cell::new(1.0),
         });
         // SAFETY: NSView's `init` on a fresh DayNavCell allocation with its ivars set; returns it
         // +1.
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Put the system's small spinner where the count is, or take it away and show the count
+    /// again (`NavMenuPatch::BadgeSpinner`). Repeating the same value changes nothing.
+    fn set_spinner(&self, on: bool) {
+        let Some(stack) = self.ivars().stack.borrow().clone() else {
+            return;
+        };
+        if on == self.ivars().spinner.borrow().is_some() {
+            return;
+        }
+        if on {
+            let spinner = NSProgressIndicator::new(self.mtm());
+            // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
+            unsafe {
+                spinner.setStyle(NSProgressIndicatorStyle::Spinning);
+                spinner.setControlSize(objc2_app_kit::NSControlSize::Small);
+                spinner.setIndeterminate(true);
+                spinner.setTranslatesAutoresizingMaskIntoConstraints(false);
+                spinner.startAnimation(None);
+            }
+            stack.insertArrangedSubview_atIndex(&spinner, 0);
+            *self.ivars().spinner.borrow_mut() = Some(spinner);
+        } else if let Some(spinner) = self.ivars().spinner.take() {
+            // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
+            unsafe { spinner.stopAnimation(None) };
+            stack.removeArrangedSubview(&spinner);
+            spinner.removeFromSuperview();
+        }
+        // The stack leaves a hidden view out of its layout, so the spinner takes the count's
+        // place and the status glyph, if any, stays beside it.
+        if let Some(count) = self.ivars().count.borrow().as_ref() {
+            count.setHidden(on);
+        }
+        let accessory: Option<Retained<NSView>> =
+            (on || self.ivars().decorated.get()).then(|| objc2::rc::Retained::into_super(stack));
+        *self.ivars().accessory.borrow_mut() = accessory;
+        self.setNeedsLayout(true);
     }
 
     /// After AppKit's layout: the count takes a size two points under the label's, and the
@@ -5257,6 +5307,8 @@ define_class!(
                     if has_accessory {
                         *cell.ivars().accessory.borrow_mut() = Some(trailing.clone());
                     }
+                    *cell.ivars().stack.borrow_mut() = Some(accessory.clone());
+                    cell.ivars().decorated.set(has_accessory);
                     objc2_app_kit::NSLayoutConstraint::activateConstraints(
                         &objc2_foundation::NSArray::from_retained_slice(&[
                             trailing
@@ -5267,6 +5319,9 @@ define_class!(
                                 .constraintEqualToAnchor(&cell.centerYAnchor()),
                         ]),
                     );
+                }
+                if self.ivars().badge_spinner.borrow().contains(&index) {
+                    cell.set_spinner(true);
                 }
                 if let Some(img) = icon {
                     let fill = self.ivars().icon_fills.borrow().get(index).copied();
@@ -5311,6 +5366,18 @@ define_class!(
                 // it +1.
                 unsafe { msg_send![DayNavRowView::alloc(self.mtm()), init] };
             objc2::rc::Retained::into_super(row)
+        }
+
+        /// The outline's double action: the double-clicked row is activated, which the first
+        /// click's selection alone is not (`Nav::on_activate`). A double-click on a section
+        /// header or on the empty area names no item and sends nothing.
+        #[unsafe(method(navRowDoubleClicked:))]
+        fn row_double_clicked(&self, outline: &objc2_app_kit::NSOutlineView) {
+            ffi_guard::contain((), || {
+                if let Some(item) = self.item_of_row(outline.clickedRow()) {
+                    emit(self.ivars().node, Event::ListActivated(item));
+                }
+            });
         }
 
         #[unsafe(method(outlineViewSelectionDidChange:))]
@@ -5446,6 +5513,7 @@ impl DayNavMenuData {
             sorted: RefCell::new(Vec::new()),
             badges: RefCell::new(ns_badges(badges)),
             icon_progress: RefCell::new(Vec::new()),
+            badge_spinner: RefCell::new(Vec::new()),
             badge_icons: RefCell::new(resolve_nav_icons(badge_icons)),
             badge_tints: RefCell::new(badge_tints.to_vec()),
             rows: RefCell::new(Vec::new()),
@@ -5482,6 +5550,7 @@ impl DayNavMenuData {
         *self.ivars().menus.borrow_mut() = menus.to_vec();
         *self.ivars().badges.borrow_mut() = ns_badges(badges);
         self.ivars().icon_progress.borrow_mut().clear();
+        self.ivars().badge_spinner.borrow_mut().clear();
         *self.ivars().badge_icons.borrow_mut() = resolve_nav_icons(badge_icons);
         *self.ivars().badge_tints.borrow_mut() = badge_tints.to_vec();
         self.rebuild_rows(items, sections);
@@ -11648,6 +11717,10 @@ impl Toolkit for AppKit {
                     );
                     outline.setDataSource(Some(ProtocolObject::from_ref(&*data)));
                     outline.setDelegate(Some(ProtocolObject::from_ref(&*data)));
+                    // A double-click activates the row (`Event::ListActivated`). The target is
+                    // held weakly, like the delegate.
+                    outline.setTarget(Some(&data));
+                    outline.setDoubleAction(Some(sel!(navRowDoubleClicked:)));
                     outline.reloadData();
                 }
                 let scroll = NSScrollView::new(mtm);
@@ -12337,6 +12410,30 @@ impl Toolkit for AppKit {
                                 && let Some(icon) = unsafe { cell.imageView() }
                             {
                                 nav_progress::update(&icon, value);
+                            }
+                        }
+                    });
+                } else if let Some(NavMenuPatch::BadgeSpinner(active)) =
+                    patch.downcast_ref::<NavMenuPatch>()
+                {
+                    NAV_MENUS.with(|menus| {
+                        let menus = menus.borrow();
+                        let Some((outline, data)) = menus.get(&ptr_of(h)) else {
+                            return;
+                        };
+                        data.ivars().badge_spinner.replace(active.clone());
+                        // Every showing row is set, and a row that already agrees returns at
+                        // once: a rows patch forgets the stored set, while the cells it did not
+                        // reload still show theirs.
+                        for (row, item) in data.ivars().rows.borrow().iter().enumerate() {
+                            let Some(index) = item else {
+                                continue;
+                            };
+                            if let Some(view) =
+                                outline.viewAtColumn_row_makeIfNecessary(0, row as isize, false)
+                                && let Some(cell) = view.downcast_ref::<DayNavCell>()
+                            {
+                                cell.set_spinner(active.contains(index));
                             }
                         }
                     });
