@@ -11,6 +11,7 @@ python3 -B scripts/ci/test-cargo-configs.py
 python3 -B scripts/ci/check-crate-names.py
 python3 -B scripts/ci/test-crate-names.py
 bash scripts/ci/check-matrices.sh
+python3 -B scripts/ci/conformance-coverage.py --require kinds,pieces
 python3 -B scripts/ci/check-platform-runtimes.py
 python3 -B scripts/ci/test-readiness.py
 cargo fmt --all -- --check

@@ -5350,6 +5350,7 @@ mod imp {
             match cap {
                 Cap::SearchField => Support::Native,
                 Cap::ComboBox => Support::Native,
+                Cap::DisclosureGroup => Support::Emulated,
                 Cap::Stepper => Support::Emulated,
                 Cap::DateTimePicker => Support::Native,
                 Cap::ColorPicker => Support::Emulated,

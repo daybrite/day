@@ -2469,6 +2469,7 @@ impl Toolkit for Dom {
         match cap {
             Cap::SearchField => Support::Native,
             Cap::ComboBox => Support::Native,
+            Cap::DisclosureGroup => Support::Native,
             Cap::Stepper => Support::Emulated,
             Cap::DateTimePicker => Support::Native,
             Cap::ColorPicker => Support::Native,
@@ -4335,6 +4336,9 @@ impl Toolkit for Dom {
         }
         if let Some(on) = a11y.selected {
             attr(h.0, "aria-selected", if on { "true" } else { "false" });
+        }
+        if let Some(on) = a11y.expanded {
+            attr(h.0, "aria-expanded", if on { "true" } else { "false" });
         }
         // A range role reads its value through `aria-valuetext`, with `aria-valuenow` beside it
         // when the text leads with a number ("72%" is 72). Any other role has no value

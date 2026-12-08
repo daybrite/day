@@ -3824,6 +3824,8 @@ pub enum Cap {
     /// interrupts a followed scroll before it reaches the end can be taken back to the end by
     /// the next row.
     ListReaderScroll,
+    /// A platform disclosure header controlling expandable page content.
+    DisclosureGroup,
     /// The list host honors [`ListScroll::align`] and [`ListScroll::animated`]
     /// ([`Toolkit::list_scroll`]). `Unsupported`: a row scroll reveals the row where the
     /// platform's own "scroll to row" puts it.
@@ -3847,7 +3849,7 @@ pub enum Cap {
 impl Cap {
     /// Every capability, in declaration order: what a conformance run asks the toolkit about,
     /// so the evidence can be held against the declared coverage matrix (docs/testing.md).
-    pub const ALL: [Cap; 104] = [
+    pub const ALL: [Cap; 105] = [
         Cap::DragDrop,
         Cap::DragExternalImport,
         Cap::DragExternalExport,
@@ -3952,6 +3954,7 @@ impl Cap {
         Cap::HitSlop,
         Cap::LabelSelection,
         Cap::ListReaderScroll,
+        Cap::DisclosureGroup,
     ];
 
     /// The capability's place in [`Cap::ALL`]. Exhaustive, so a new variant fails to compile
@@ -4063,6 +4066,7 @@ impl Cap {
             Cap::HitSlop => 101,
             Cap::LabelSelection => 102,
             Cap::ListReaderScroll => 103,
+            Cap::DisclosureGroup => 104,
         }
     }
 }
@@ -5350,6 +5354,8 @@ pub struct A11yProps {
     /// Whether the element is the selected one among its peers (a tab, a row): the
     /// platform's selected state, read aloud as such. `None` leaves the widget's own answer.
     pub selected: Option<bool>,
+    /// Whether this control currently discloses its content.
+    pub expanded: Option<bool>,
 }
 
 impl A11yProps {
@@ -5377,6 +5383,9 @@ impl A11yProps {
         self.decorative |= other.decorative;
         if other.selected.is_some() {
             self.selected = other.selected;
+        }
+        if other.expanded.is_some() {
+            self.expanded = other.expanded;
         }
     }
 

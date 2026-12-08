@@ -1329,6 +1329,26 @@ connectivity, sensors, clipboard, preferences, haptics, sound, wakelock, http, f
 keychain, biometrics, location, local notifications, permissions, downloads) and external parts
 such as auth, push and Bluetooth. [§15](#15-extensibility-pieces-parts-and-tweaks) has the extension model.
 
+A page can put optional content in `disclosure_group(title, || content)`. It starts
+collapsed, or takes a two-way boolean binding with `.expanded(binding)`. Opening
+builds the body in a child scope. Closing disposes it and releases its layout space.
+Store drafts and other values that should survive closing in the enclosing scope.
+The group's ID addresses its header for scripted activation. AppKit places its native
+push-disclosure button after a clickable caption, with the system down/up states. For sibling sections,
+`.grouped()` places an AppKit disclosure triangle before the caption.
+UIKit renders a full-width settings row with an independently laid-out title and
+trailing SF Symbol. One chevron rotates in place, mirrors its closed direction in RTL,
+and respects Reduce Motion. The row reports expanded state to VoiceOver on iOS 18
+and later. GTK and WinUI host the body inside their native expanders. Qt uses a
+flat checkable tool button whose arrow follows the widget’s reading direction.
+HTML uses a summary inside details. Material uses a text button with a
+toolkit-owned trailing chevron. TalkBack actions and expanded state are applied
+independently of the button’s content. UIKit and Material report emulated support
+because their standalone disclosure headers are composed from native buttons.
+ArkUI, legacy XAML and mock use the shared button composition. GTK reports the
+settled expander property after native activation. Binding-driven patches do
+not echo as new user input. See [disclosure groups](docs/disclosure.md).
+
 The native stepper accepts committed values only from its `stepper:value` custom event
 (or the legacy bridge's empty tag) and `TextChanged`/`ValueCommitted`. Synthetic typing
 sends `day:synthesized-text` before `TextChanged`; the paint notification must not commit

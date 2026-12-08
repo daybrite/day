@@ -870,6 +870,7 @@ const env = {
     // on every keystroke: the caret went to <body> and only the first character landed.
     if (el === ref || el.__daySlopEl === ref || (el.parentNode === target && el.nextSibling === ref)) return;
     target.insertBefore(el, ref);
+    if (el.tagName === 'SUMMARY' && target.tagName === 'DETAILS') target.open = el.getAttribute('aria-expanded') === 'true';
     placeSlopSibling(el);
     // A cover's strip travels with it (each present re-homes the cover at the end of the root),
     // so it stays the next sibling: painted over the cover, and hidden with it when it closes.
@@ -957,6 +958,9 @@ const env = {
   },
   day_dom_set_attr(id, a, al, v, vl) {
     const el = V(id); const name = str(a, al); const val = str(v, vl);
+    if (name === 'aria-expanded' && el.tagName === 'SUMMARY' && el.parentElement?.tagName === 'DETAILS') {
+      el.parentElement.open = val === 'true';
+    }
     if (name === 'data-day-presented') {
       el.style.visibility = val === 'true' ? 'visible' : 'hidden';
       el.__dayHidden = val !== 'true';
@@ -3578,6 +3582,8 @@ function listen(id, mask) {
     el.addEventListener('pointerdown', (e) => { pointerType = e.pointerType; });
     el.addEventListener('pointercancel', () => { pointerType = undefined; });
     el.addEventListener('click', (e) => {
+      // Day commits expansion through the binding on mouse and keyboard activation.
+      if (el.tagName === 'SUMMARY') e.preventDefault();
       clickPointerType = pointerType ?? e.pointerType;
       pointerType = undefined;
       if (!rowControl(e)) wasm.day_dom_event(id, 1, mods(e), 1, clickPointerType === 'touch' ? 1 : 0, 0);

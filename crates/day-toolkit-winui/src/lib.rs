@@ -1968,6 +1968,10 @@ impl Toolkit for Xaml {
         match cap {
             Cap::SearchField => Support::Native,
             Cap::ComboBox => Support::Native,
+            #[cfg(feature = "winui")]
+            Cap::DisclosureGroup => Support::Native,
+            #[cfg(not(feature = "winui"))]
+            Cap::DisclosureGroup => Support::Emulated,
             Cap::Stepper => Support::Emulated,
             Cap::DateTimePicker => Support::Native,
             Cap::ColorPicker => Support::Native,

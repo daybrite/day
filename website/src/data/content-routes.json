@@ -271,6 +271,12 @@
     "type": "reference",
     "audience": "app developer"
   },
+  "internal/disclosure": {
+    "route": "/docs/reference/disclosure",
+    "source": "docs/disclosure.md",
+    "type": "reference",
+    "audience": "app developer"
+  },
   "internal/forms": {
     "route": "/docs/reference/forms",
     "source": "docs/forms.md",

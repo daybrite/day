@@ -62,6 +62,24 @@ form((
   The label also becomes the control's accessible name (a live text follows its source), unless
   the control names itself with [`.a11y`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.a11y)`(|a| a`[`.label`](https://docs.rs/day-pieces/latest/day_pieces/struct.A11yBuilder.html#method.label)`(..))`, so a form needs no repeated label.
 
+## Disclose optional settings
+
+A [`disclosure_group`](https://docs.rs/day-pieces/latest/day_pieces/fn.disclosure_group.html)
+can hold fields, text, or another group. Its title stays visible when the body is collapsed.
+
+```rust
+let folder = Signal::new(String::new());
+disclosure_group(res::str::advanced_settings(), move || {
+    labeled(res::str::folder(), text_field(folder))
+})
+```
+
+The group starts collapsed. Use [`.expanded(binding)`](https://docs.rs/day-pieces/latest/day_pieces/struct.DisclosureGroup.html#method.expanded) to set its initial state and
+observe or change it from elsewhere on the page. Day rebuilds the body each time
+the group opens. Use [`.grouped()`](https://docs.rs/day-pieces/latest/day_pieces/struct.DisclosureGroup.html#method.grouped)
+for sibling disclosure sections. On macOS each section gets a leading disclosure triangle.
+Keep the field's signal outside the closure so edits survive closing it. See [Disclosure groups](/docs/reference/disclosure) for platform behavior and nested groups.
+
 ## Disabling a group
 
 [`.enabled(reactive)`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.enabled)

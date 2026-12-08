@@ -49,6 +49,8 @@
 #include <functional>
 #include <QToolBar>
 #include <QToolButton>
+#include <QStylePainter>
+#include <QStyleOptionToolButton>
 #include <QStyle>
 #include <QStyleFactory>
 #include <QTabBar>
@@ -2557,6 +2559,70 @@ void day_qt_button_set_style(void *w, int kind, unsigned argb, unsigned fg_argb)
                               hex(fill.lighter(140).rgb()), hex(QColor(150, 150, 150).rgb())));
 }
 
+// A disclosure header keeps Qt's button input, focus and text metrics. Only the
+// arrow shows the persistent state. Qt styles can keep a tool button's icon at the
+// physical left, so mirror the arrow and text rectangles with QStyle::visualRect.
+class DayDisclosureButton : public QToolButton {
+public:
+    void refreshArrow() {
+        setArrowType(isChecked() ? Qt::DownArrow : isRightToLeft() ? Qt::LeftArrow : Qt::RightArrow);
+    }
+protected:
+    void changeEvent(QEvent *event) override {
+        QToolButton::changeEvent(event);
+        if (event->type() == QEvent::LayoutDirectionChange) refreshArrow();
+    }
+    void paintEvent(QPaintEvent *) override {
+        QStyleOptionToolButton opt;
+        initStyleOption(&opt);
+        opt.state &= ~QStyle::State_On;
+        QStylePainter painter(this);
+        const int inset = style()->pixelMetric(QStyle::PM_ButtonMargin, &opt, this) / 2;
+        const QRect content = opt.rect.adjusted(inset, 0, -inset, 0);
+        const int side = qMin(opt.iconSize.width(), content.width());
+        const QRect leading(content.x(), content.center().y() - side / 2, side, side);
+        const QRect caption = content.adjusted(side + inset, 0, 0, 0);
+        QStyleOption arrow(opt);
+        arrow.rect = QStyle::visualRect(opt.direction, content, leading);
+        const auto glyph = isChecked() ? QStyle::PE_IndicatorArrowDown :
+            isRightToLeft() ? QStyle::PE_IndicatorArrowLeft : QStyle::PE_IndicatorArrowRight;
+        painter.drawPrimitive(glyph, arrow);
+        const auto align = QStyle::visualAlignment(opt.direction, Qt::AlignLeft | Qt::AlignVCenter);
+        style()->drawItemText(&painter, QStyle::visualRect(opt.direction, content, caption),
+                              align | Qt::TextShowMnemonic, opt.palette, isEnabled(), text(), QPalette::ButtonText);
+        if (hasFocus()) {
+            QStyleOptionFocusRect focus;
+            focus.initFrom(this);
+            painter.drawPrimitive(QStyle::PE_FrameFocusRect, focus);
+        }
+    }
+};
+void day_qt_disclosure_expanded(void *h, int expanded) {
+    auto *button = static_cast<DayDisclosureButton *>(h);
+    button->setChecked(expanded != 0);
+    button->refreshArrow();
+}
+void day_qt_disclosure_title(void *h, const char *title) {
+    auto *button = static_cast<QToolButton *>(h);
+    button->setText(QString::fromUtf8(title));
+}
+void *day_qt_disclosure_new(const char *title, int expanded, int rtl, uint64_t id,
+                            void (*changed)(uint64_t, int)) {
+    auto *button = new DayDisclosureButton();
+    button->setLayoutDirection(rtl ? Qt::RightToLeft : Qt::LeftToRight);
+    button->setCheckable(true);
+    button->setAutoRaise(true);
+    button->setFocusPolicy(Qt::StrongFocus);
+    button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    day_qt_disclosure_title(button, title);
+    day_qt_disclosure_expanded(button, expanded);
+    QObject::connect(button, &QToolButton::clicked, [button, id, changed](bool on) {
+        button->refreshArrow();
+        changed(id, on);
+    });
+    return button;
+}
+
 // --- toggle (checkbox: Qt Widgets has no native switch) ---
 void *day_qt_checkbox_new(int on, uint64_t id, void (*cb)(uint64_t, int)) {
     QCheckBox *c = new QCheckBox();
@@ -3250,7 +3316,10 @@ public:
             const QVariant v = prop("day_a11y_value");
             if (v.isValid()) return v.toString();
         }
-        return QAccessibleWidget::text(t);
+        const QString result = QAccessibleWidget::text(t);
+        if (t == QAccessible::Name && result.isEmpty())
+            if (auto *button = qobject_cast<QAbstractButton *>(widget())) return button->text();
+        return result;
     }
     QAccessible::State state() const override {
         QAccessible::State s = QAccessibleWidget::state();
@@ -3264,7 +3333,24 @@ public:
             s.selectable = true;
             s.selected = selected.toBool();
         }
+        const QVariant expanded = prop("day_a11y_expanded");
+        if (expanded.isValid()) {
+            s.expandable = true;
+            s.expanded = expanded.toBool();
+            s.collapsed = !s.expanded;
+        }
         return s;
+    }
+    QStringList actionNames() const override {
+        auto names = QAccessibleWidget::actionNames();
+        if (qobject_cast<QAbstractButton *>(widget()) && !names.contains(pressAction()))
+            names.append(pressAction());
+        return names;
+    }
+    void doAction(const QString &action) override {
+        if (auto *button = qobject_cast<QAbstractButton *>(widget()); button && action == pressAction())
+            button->click();
+        else QAccessibleWidget::doAction(action);
     }
     int childCount() const override { return hidden() ? 0 : QAccessibleWidget::childCount(); }
     QAccessibleInterface *child(int index) const override {
@@ -3312,7 +3398,7 @@ static void day_qt_install_a11y_factory() { QAccessible::installFactory(day_qt_a
 
 // `role`/`level` per the table above (0 = none); `value` NULL = none; `hidden` is sticky;
 // `selected` -1 = unset, else the selected state.
-void day_qt_set_a11y_traits(void *w, int role, int level, const char *value, int hidden, int selected) {
+void day_qt_set_a11y_traits(void *w, int role, int level, const char *value, int hidden, int selected, int expanded) {
     auto *widget = static_cast<QWidget *>(w);
     if (role > 0) {
         widget->setProperty("day_a11y_role", role);
@@ -3321,7 +3407,10 @@ void day_qt_set_a11y_traits(void *w, int role, int level, const char *value, int
     if (value) widget->setProperty("day_a11y_value", QString::fromUtf8(value));
     if (hidden) widget->setProperty("day_a11y_hidden", true);
     if (selected >= 0) widget->setProperty("day_a11y_selected", selected != 0);
-    if (role <= 0 && !value && !hidden && selected < 0) return;
+    const QVariant previous = widget->property("day_a11y_expanded");
+    const bool expansionChanged = expanded >= 0 && (!previous.isValid() || previous.toBool() != (expanded != 0));
+    if (expansionChanged) widget->setProperty("day_a11y_expanded", expanded != 0);
+    if (role <= 0 && !value && !hidden && selected < 0 && !expansionChanged) return;
     widget->setProperty("day_a11y", true);
     // A query made while the widget was still plain cached Qt's stock interface, which cannot
     // carry Day's role or value: drop it so the next query builds Day's. Not only when a bridge
@@ -3342,6 +3431,12 @@ void day_qt_set_a11y_traits(void *w, int role, int level, const char *value, int
         QAccessible::State changed;
         changed.invisible = true;
         changed.offscreen = true;
+        QAccessibleStateChangeEvent ev(widget, changed);
+        QAccessible::updateAccessibility(&ev);
+    }
+    if (expansionChanged) {
+        QAccessible::State changed;
+        changed.expandable = changed.collapsed = changed.expanded = true;
         QAccessibleStateChangeEvent ev(widget, changed);
         QAccessible::updateAccessibility(&ev);
     }

@@ -48,6 +48,7 @@ fallbacks are reported separately by the capability table below.
 | colorpicker | `day.piece.colorpicker` | ✓ | ✓ | ✓ | ✓ | ✓ | · | · | ✓ |
 | combobox | `day.piece.combobox` | ✓ | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | datetime | `day.piece.datepicker`, `day.piece.timepicker` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| disclosure | `day.piece.disclosure.group`, `day.piece.disclosure` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ |
 | pager | `day.piece.pager` | · | ✓ | · | · | · | ✓ | ✓ | · |
 | pullrefresh | `day.piece.pullrefresh` | · | ✓ | · | · | · | ✓ | ✓ | · |
 | searchfield | `day.piece.searchfield` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -177,6 +178,7 @@ An app branches on this rather than on the target name.
 | `PagerProgress` | – | N | – | – | – | N | N | – |
 | `ListViewport` | N | N | N | N | N | N | N | N |
 | `ListReaderScroll` | N | N | N | N | N | N | N | N |
+| `DisclosureGroup` | N | E | N | N | N | E | E | N |
 | `ListScrollAlign` | N | N | N | N | N | N | N | N |
 | `Focusable` | N | N | N | N | N | N | N | N |
 | `KeyPhases` | N | N | N | N | N | N | N | N |

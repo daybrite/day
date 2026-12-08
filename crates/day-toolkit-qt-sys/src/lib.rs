@@ -502,6 +502,7 @@ unsafe extern "C" {
         value: *const c_char,
         hidden: c_int,
         selected: c_int,
+        expanded: c_int,
     );
     /// 1 when the Qt linked carries `QAccessibleAnnouncementEvent` (6.8+), else 0.
     pub fn day_qt_can_announce() -> c_int;

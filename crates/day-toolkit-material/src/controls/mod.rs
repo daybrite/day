@@ -1,5 +1,6 @@
 mod combobox;
 mod datetime;
+mod disclosure;
 mod pager;
 mod pullrefresh;
 mod searchfield;

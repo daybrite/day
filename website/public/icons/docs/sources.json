@@ -20,6 +20,10 @@
       "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/calendar_month/materialsymbolsoutlined/calendar_month_24px.svg",
       "sha256": "bdc60a3e813b0db2928261ff7376870a7af445a0bd498bcb83f43a7e6ef26987"
     },
+    "expand_more": {
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/expand_more/materialsymbolsoutlined/expand_more_24px.svg",
+      "sha256": "6760bd2307f7ec3c1a5f2905af907aa7a12ad5ad7448289c8624f5d5ec6057e4"
+    },
     "dynamic_form": {
       "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/dynamic_form/materialsymbolsoutlined/dynamic_form_24px.svg",
       "sha256": "ce2fd658973ef6bc162a362c755d11ce5290794fa2902a868faa9c04bffdbef0"

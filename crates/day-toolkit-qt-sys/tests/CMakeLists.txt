@@ -37,6 +37,13 @@ target_compile_options(qt-tabs PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UN
 add_test(NAME qt-tabs COMMAND qt-tabs)
 set_tests_properties(qt-tabs PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(qt-disclosure disclosure.cpp ../src/shim.cpp)
+target_compile_features(qt-disclosure PRIVATE cxx_std_17)
+target_link_libraries(qt-disclosure PRIVATE Qt6::Widgets Qt6::Svg)
+target_compile_options(qt-disclosure PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+add_test(NAME qt-disclosure COMMAND qt-disclosure)
+set_tests_properties(qt-disclosure PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(qt-list list.cpp ../src/shim.cpp)
 target_compile_features(qt-list PRIVATE cxx_std_17)
 target_link_libraries(qt-list PRIVATE Qt6::Widgets Qt6::Svg)

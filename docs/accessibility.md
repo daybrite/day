@@ -61,6 +61,9 @@ modifier ([docs/api-style](api-style.md) "Modifier classes"): it annotates the n
 far, so put it before [`.frame()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.frame)/[`.padding()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.padding) on canvas/leaf pieces, which wrap in a handle-less
 layout node that annotations placed after them would land on.
 
+Use [`A11yBuilder::expanded`](https://docs.rs/day-pieces/latest/day_pieces/struct.A11yBuilder.html#method.expanded) on a custom control that shows or hides content.
+It accepts a boolean, signal, or closure. The annotation reports the current state to assistive technology. The control’s action still owns the change. A [disclosure group](/docs/reference/disclosure) provides both automatically.
+
 ## Roles
 
 `Role`: `None`, `Button`, `Toggle`, `Slider`, `TextInput`, `Heading(u8)`, `Image`, `Meter`, `Group`,
@@ -87,6 +90,7 @@ Platform guidance: [Apple: accessibility](https://developer.apple.com/design/hum
 | value | `accessibilityValue` | `accessibilityValue` | `Property::ValueText` | [`QAccessibleInterface::text(Value)`](https://doc.qt.io/qt-6/qaccessibleinterface.html) | `stateDescription` (API 30+; appended to the label below) | `ItemStatus` | `NODE_ACCESSIBILITY_VALUE` | `aria-valuetext` (+ `aria-valuenow`) on meters and sliders, else in `aria-description` |
 | role (explicit) | `accessibilityRole` (+ the tab-button subrole for `Tab`) | `accessibilityTraits` (button, adjustable, header, image, tab bar) | `accessible-role`, set before the widget meets an AT | [`QAccessibleInterface::role()`](https://doc.qt.io/qt-6/qaccessibleinterface.html) | `className` and `heading` through a delegate | `HeadingLevel`; `LocalizedControlType` for the rest | `NODE_ACCESSIBILITY_ROLE` | `role` (+ `aria-level`) |
 | selected | `accessibilitySelected` | the selected trait | `State::Selected` | `selected` state through Day's interface | [`View.setSelected`](https://developer.android.com/reference/android/view/View) | not applied: no automation property short of a custom peer | not applied: no state attribute in the bound NDK | `aria-selected` |
+| expanded | `accessibilityExpanded` | `accessibilityExpandedStatus` (iOS 18+) | `State::Expanded` | expandable and expanded/collapsed states | expand/collapse actions and expanded state on API 36+ | native WinUI expander peer only | no expanded-state attribute in the bound NDK | `aria-expanded` |
 | hidden / decorative | `accessibilityElement = false`, no children | `isAccessibilityElement = false`, descendants hidden | `State::Hidden` | `invisible` + `offscreen` state, no children | `importantForAccessibility = NO_HIDE_DESCENDANTS` | `AccessibilityView.Raw` | `NODE_ACCESSIBILITY_MODE` disabled for descendants | `aria-hidden`, out of the tab order |
 | identifier | `accessibilityIdentifier` | `accessibilityIdentifier` | `widget name` (Inspector only) | `objectName` | `uniqueId` through the delegate (API 33+; node extras below) | `AutomationId` | `NODE_ID` | `id` |
 

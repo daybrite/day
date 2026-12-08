@@ -2372,10 +2372,13 @@ mod imp {
         static fn requestFrame(token: jlong),
         static fn scrollToRect(v: android.view.View, x: jint, y: jint, w: jint, h: jint, animated: jboolean),
         static fn navScrollToEdge(v: android.view.View, bottom: jboolean) -> jboolean,
-        static fn setA11y(v: android.view.View, label: JString, hint: JString, value: JString, id: JString, role: jint, level: jint, hidden: jboolean, selected: jint),
+        static fn setA11y(v: android.view.View, label: JString, hint: JString, value: JString, id: JString, role: jint, level: jint, hidden: jboolean, selected: jint, expanded: jint),
         static fn setAppBack(on: jboolean),
         static fn setAppearance(mode: jint),
         static fn setAppMenu(spec: JString),
+        static fn makeDisclosure(id: jlong, title: JString, expanded: jboolean) -> android.view.View,
+        static fn setDisclosureExpanded(view: android.view.View, expanded: jboolean),
+        static fn setDisclosureTitle(view: android.view.View, title: JString),
         static fn setButtonContent(view: android.view.View, title: JString, icon_name: JString, icon_only: jboolean),
         static fn setButtonSelected(v: android.view.View, on: jboolean),
         static fn setButtonStyle(v: android.view.View, kind: jint, argb: jint, fg_argb: jint),
@@ -4577,6 +4580,7 @@ mod imp {
             Cap::ShareActions => Support::Unsupported,
             Cap::SearchField => Support::Native,
             Cap::ComboBox => Support::Native,
+            Cap::DisclosureGroup => Support::Emulated,
             Cap::Stepper => Support::Emulated,
             Cap::DateTimePicker => Support::Native,
             Cap::ColorPicker => Support::Emulated,
@@ -6918,6 +6922,7 @@ mod imp {
                         level,
                         a11y.hidden,
                         selected,
+                        a11y.expanded.map_or(-1, i32::from),
                     )
                 });
             });

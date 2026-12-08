@@ -1851,6 +1851,7 @@ impl Toolkit for MockToolkit {
     )]
     fn capability(&self, cap: Cap) -> Support {
         match cap {
+            Cap::DisclosureGroup => Support::Emulated,
             Cap::Snapshot => Support::Native,
             // With native behavior on (the conformance harness), the mock stands in for a
             // toolkit with a toolbar and dialogs: it records the toolbar edits and the

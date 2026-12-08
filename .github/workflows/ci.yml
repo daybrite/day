@@ -159,6 +159,8 @@ jobs:
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@v2
+      - name: Built-in kind and piece conformance coverage
+        run: python3 scripts/ci/conformance-coverage.py --require kinds,pieces
       - name: Debug, release, LTO, cfg, unused dependencies, and deliberate registration loss
         run: python3 scripts/ci/conformance-registry.py
 
@@ -585,6 +587,9 @@ jobs:
           python3 "$GITHUB_WORKSPACE/crates/day-toolkit-material/tests/android/run-native.py" \
             --test NavHost --serial "$ANDROID_SERIAL" --package dev.daybrite.showcase \
             --classes "$APP_BUILD/intermediates/javac/debug/compileDebugJavaWithJavac/classes"
+          python3 "$GITHUB_WORKSPACE/crates/day-toolkit-material/tests/android/run-native.py" \
+            --test Disclosure --serial "$ANDROID_SERIAL" --package dev.daybrite.showcase \
+            --classes "$APP_BUILD/intermediates/javac/debug/compileDebugJavaWithJavac/classes"
           AVD_NAME="$("$ANDROID_HOME/platform-tools/adb" -s "$ANDROID_SERIAL" shell getprop ro.boot.qemu.avd_name | tr -d '\r')"
           if [ "$AVD_NAME" = day-ci-medium-tablet ]; then
             export SHOWCASE_SKIP_PHYSICS=1
@@ -757,6 +762,9 @@ jobs:
       # backend's feature and the tweaks as members of this workspace, under its lint policy.
       - name: Clippy (${{ matrix.toolkit }} backend crates)
         run: scripts/ci/toolkit-clippy.sh ${{ matrix.toolkit }}
+      - name: Native GTK disclosure activation
+        if: matrix.toolkit == 'gtk'
+        run: xvfb-run -a cargo test --locked -p day-toolkit-gtk --test native_disclosure
       - name: Native AppKit links, menus, lists, scrolling, text, colour, hit testing and motion
         if: matrix.toolkit == 'appkit'
         run: >-

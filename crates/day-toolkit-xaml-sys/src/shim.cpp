@@ -4113,6 +4113,12 @@ void day_xaml_nav_set_back_visible(void* navh, int visible) {
 
 void day_xaml_add_child(void* parent, void* child) {
     guard([&] {
+#ifdef DAY_WINUI
+        if (auto expander = elem(parent).try_as<WUXC::Expander>()) {
+            expander.Content(elem(child));
+            return;
+        }
+#endif
         if (auto p = elem(parent).try_as<WUXC::Panel>()) {
             p.Children().Append(elem(child));
             if (g_field_live.count(child)) g_field_parents[child] = winrt::make_weak(p);
@@ -4143,6 +4149,12 @@ void day_xaml_reparent(void* parent, void* child) {
 }
 void day_xaml_remove_child(void* parent, void* child) {
     guard([&] {
+#ifdef DAY_WINUI
+        if (auto expander = elem(parent).try_as<WUXC::Expander>()) {
+            if (expander.Content() == elem(child)) expander.Content(nullptr);
+            return;
+        }
+#endif
         if (auto p = elem(parent).try_as<WUXC::Panel>()) {
             uint32_t idx = 0;
             if (p.Children().IndexOf(elem(child), idx)) p.Children().RemoveAt(idx);

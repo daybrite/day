@@ -20,6 +20,8 @@ pub mod async_image;
 pub mod colorpicker;
 pub mod combobox;
 pub mod datetime;
+mod disclosure;
+pub use disclosure::{DisclosureGroup, DisclosureGroupBuilder, disclosure_group};
 pub mod pager;
 pub mod pullrefresh;
 pub mod searchfield;
@@ -117,6 +119,7 @@ pub mod prelude {
         DatePicker, DatePickerBuilder, DayDate, DayTime, TimePicker, TimePickerBuilder,
         date_picker, time_picker,
     };
+    pub use crate::disclosure::{DisclosureGroup, DisclosureGroupBuilder, disclosure_group};
     pub use crate::pager::{Pager, PagerBuilder, PagerState, pager};
     pub use crate::pullrefresh::{PullRefresh, PullRefreshBuilder, pull_to_refresh};
     pub use crate::searchfield::{SearchField, SearchFieldBuilder, search_field};

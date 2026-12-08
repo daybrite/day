@@ -16104,6 +16104,7 @@ mod imp {
             Cap::ShareActions => Support::Native,
             Cap::SearchField => Support::Native,
             Cap::ComboBox => Support::Unsupported,
+            Cap::DisclosureGroup => Support::Emulated,
             Cap::Stepper => Support::Emulated,
             Cap::DateTimePicker => Support::Native,
             Cap::ColorPicker => Support::Native,
@@ -19510,6 +19511,16 @@ mod imp {
             // SAFETY: `h` is a live UIView; the UIAccessibility setters and getter use the declared
             // NSString, BOOL and UIAccessibilityTraits types.
             unsafe {
+                if let Some(on) = a11y.expanded
+                    && h.respondsToSelector(sel!(setAccessibilityExpandedStatus:))
+                {
+                    let state = if on {
+                        objc2_ui_kit::UIAccessibilityExpandedStatus::Expanded
+                    } else {
+                        objc2_ui_kit::UIAccessibilityExpandedStatus::Collapsed
+                    };
+                    let _: () = msg_send![&**h, setAccessibilityExpandedStatus: state];
+                }
                 if let Some(id) = &a11y.identifier {
                     let ns = NSString::from_str(id);
                     let _: () = msg_send![&**h, setAccessibilityIdentifier: &*ns];

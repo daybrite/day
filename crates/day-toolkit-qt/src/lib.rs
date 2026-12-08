@@ -3492,6 +3492,7 @@ impl Toolkit for Qt {
             }
             Cap::SearchField => Support::Native,
             Cap::ComboBox => Support::Native,
+            Cap::DisclosureGroup => Support::Native,
             Cap::Stepper => Support::Native,
             Cap::DateTimePicker => Support::Native,
             Cap::ColorPicker => Support::Native,
@@ -5753,7 +5754,12 @@ impl Toolkit for Qt {
                 Role::TabList => (12, 0),
             };
             let value = a11y.value.as_deref().map(cstr);
-            if role != 0 || value.is_some() || a11y.hidden || a11y.selected.is_some() {
+            if role != 0
+                || value.is_some()
+                || a11y.hidden
+                || a11y.selected.is_some()
+                || a11y.expanded.is_some()
+            {
                 ffi::day_qt_set_a11y_traits(
                     h.0,
                     role,
@@ -5761,6 +5767,7 @@ impl Toolkit for Qt {
                     value.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
                     c_int::from(a11y.hidden),
                     a11y.selected.map_or(-1, c_int::from),
+                    a11y.expanded.map_or(-1, c_int::from),
                 );
             }
         }

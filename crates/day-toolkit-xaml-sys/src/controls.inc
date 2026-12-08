@@ -571,6 +571,59 @@ void day_xaml_button_set_title(void* h, const char* t) {
     }
 }
 
+#ifdef DAY_WINUI
+// Report changes to IsExpanded from native input, including UI Automation.
+static bool g_disclosure_writing = false;
+void* day_xaml_disclosure_new(const char* title, int expanded, unsigned long long id,
+                              void (*changed)(unsigned long long, int)) {
+    WUXC::Expander control;
+    control.Header(winrt::box_value(hs(title)));
+    control.Padding(WUX::ThicknessHelper::FromUniformLength(0.0));
+    control.HorizontalContentAlignment(WUX::HorizontalAlignment::Stretch);
+    control.VerticalContentAlignment(WUX::VerticalAlignment::Top);
+    control.IsExpanded(expanded != 0);
+    control.RegisterPropertyChangedCallback(WUXC::Expander::IsExpandedProperty(),
+        [id, changed](WUX::DependencyObject const& sender, WUX::DependencyProperty const&) {
+            if (!g_disclosure_writing) changed(id, sender.as<WUXC::Expander>().IsExpanded());
+        });
+    return boxh(control);
+}
+void day_xaml_measure(void*, double, double, double*, double*);
+void day_xaml_disclosure_measure_header(void* h, double width, double* w, double* height) {
+    // Measuring the control first loads its theme and template even on the first layout,
+    // when ApplyTemplate alone can still leave the visual tree empty.
+    day_xaml_measure(h, width, -1.0, w, height);
+    guard([&] {
+        auto control = elem(h).as<WUXC::Expander>();
+        if (WUXM::VisualTreeHelper::GetChildrenCount(control) == 0) return;
+        auto root = WUXM::VisualTreeHelper::GetChild(control, 0);
+        const int count = WUXM::VisualTreeHelper::GetChildrenCount(root);
+        for (int i = 0; i < count; ++i) {
+            auto child = WUXM::VisualTreeHelper::GetChild(root, i).try_as<FrameworkElement>();
+            if (!child || child.Name() != L"ExpanderHeader") continue;
+            const float inf = std::numeric_limits<float>::infinity();
+            child.Measure({width < 0 ? inf : static_cast<float>(width), inf});
+            auto header = child.DesiredSize();
+            if (header.Width > 0 && header.Height > 0) {
+                *w = header.Width;
+                *height = header.Height;
+            }
+            break;
+        }
+    });
+}
+void day_xaml_disclosure_title(void* h, const char* title) {
+    elem(h).as<WUXC::Expander>().Header(winrt::box_value(hs(title)));
+}
+void day_xaml_disclosure_expanded(void* h, int expanded) {
+    auto control = elem(h).as<WUXC::Expander>();
+    if (control.IsExpanded() == (expanded != 0)) return;
+    g_disclosure_writing = true;
+    control.IsExpanded(expanded != 0);
+    g_disclosure_writing = false;
+}
+#endif
+
 // ---- toggle (ToggleSwitch) ----
 
 void* day_xaml_toggle_new(int on, unsigned long long id, void (*cb)(unsigned long long, int)) {

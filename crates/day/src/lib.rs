@@ -73,7 +73,10 @@ pub use day_piece_swiftui as swiftui;
 pub use day_piece_text_editor as texteditor;
 #[cfg(feature = "text-editor")]
 pub use day_piece_text_editor::{TextEditor, TextEditorBuilder, text_editor};
-pub use day_pieces::{AsyncImage, AsyncImageBuilder, async_image};
+pub use day_pieces::{
+    AsyncImage, AsyncImageBuilder, DisclosureGroup, DisclosureGroupBuilder, async_image,
+    disclosure_group,
+};
 /// Canvas export (docs/canvas.md "Exporting"): render a recorded `Drawing` to a bitmap or a PDF
 /// through the toolkit's own painter. `canvas_exports()` says which of the two this target
 /// offers; the PDF writer is native on AppKit, UIKit, GTK, Qt and Android only.

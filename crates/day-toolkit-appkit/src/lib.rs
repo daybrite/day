@@ -10837,6 +10837,7 @@ impl Toolkit for AppKit {
             Cap::ShareActions => Support::Native,
             Cap::SearchField => Support::Native,
             Cap::ComboBox => Support::Native,
+            Cap::DisclosureGroup => Support::Native,
             Cap::Stepper => Support::Native,
             Cap::DateTimePicker => Support::Native,
             Cap::ColorPicker => Support::Native,
@@ -14195,6 +14196,9 @@ impl Toolkit for AppKit {
             // already report the right role, so Day records but doesn't override theirs (§13).
             if let Some(role) = ns_role(a11y.role) {
                 h.setAccessibilityRole(Some(role));
+            }
+            if let Some(on) = a11y.expanded {
+                h.setAccessibilityExpanded(on);
             }
             if a11y.role == day_spec::Role::Tab {
                 h.setAccessibilitySubrole(Some(objc2_app_kit::NSAccessibilityTabButtonSubrole));

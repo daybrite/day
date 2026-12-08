@@ -2564,6 +2564,24 @@ public final class DayBridge extends DayRuntime {
     private static final java.util.WeakHashMap<View, android.content.res.ColorStateList> buttonIconColors = new java.util.WeakHashMap<>();
     static final java.util.WeakHashMap<View, int[]> buttonMetrics = new java.util.WeakHashMap<>();
 
+    public static View makeDisclosure(long id, String title, boolean expanded) {
+        MaterialButton button = (MaterialButton) makeButton(id, title);
+        setButtonStyle(button, 5, 0, 0);
+        button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+        button.setIconGravity(MaterialButton.ICON_GRAVITY_END);
+        setDisclosureExpanded(button, expanded);
+        return button;
+    }
+
+    public static void setDisclosureTitle(View view, String title) {
+        ((MaterialButton) view).setText(title);
+    }
+
+    public static void setDisclosureExpanded(View view, boolean expanded) {
+        ((MaterialButton) view).setIcon(drawableByName(view.getContext(),
+                expanded ? "day_disclosure_less" : "day_disclosure_more"));
+    }
+
     public static void setButtonContent(View view, String title, String iconName, boolean iconOnly) {
         if (!(view instanceof com.google.android.material.button.MaterialButton)) return;
         com.google.android.material.button.MaterialButton button = (com.google.android.material.button.MaterialButton) view;
@@ -6232,6 +6250,7 @@ public final class DayBridge extends DayRuntime {
     private static final class A11yTraits {
         String hint = "";
         int role = ROLE_NONE;
+        int expanded = -1;
         String id = "";
     }
     /** Per-view traits, read by `A11yDelegate` each time TalkBack builds the node. */
@@ -6256,6 +6275,16 @@ public final class DayBridge extends DayRuntime {
             else super.onInitializeAccessibilityNodeInfo(host, info);
             A11yTraits t = a11yTraits.get(host);
             if (t == null) return;
+            if (t.expanded >= 0) {
+                if (android.os.Build.VERSION.SDK_INT >= 36) {
+                    info.unwrap().setExpandedState(t.expanded == 1
+                            ? android.view.accessibility.AccessibilityNodeInfo.EXPANDED_STATE_FULL
+                            : android.view.accessibility.AccessibilityNodeInfo.EXPANDED_STATE_COLLAPSED);
+                }
+                info.addAction(t.expanded == 1
+                        ? android.view.accessibility.AccessibilityNodeInfo.ACTION_COLLAPSE
+                        : android.view.accessibility.AccessibilityNodeInfo.ACTION_EXPAND);
+            }
             // hintText is TalkBack's "usage hint", read after the label; the visible tooltip
             // twin is left alone because its long-press trigger would collide with Day's
             // long-press context menu (docs/menus.md).
@@ -6327,6 +6356,11 @@ public final class DayBridge extends DayRuntime {
         }
         @Override public boolean performAccessibilityAction(View host, int action,
                 android.os.Bundle args) {
+            A11yTraits t = a11yTraits.get(host);
+            if (t != null && ((t.expanded == 1 && action == android.view.accessibility.AccessibilityNodeInfo.ACTION_COLLAPSE)
+                    || (t.expanded == 0 && action == android.view.accessibility.AccessibilityNodeInfo.ACTION_EXPAND))) {
+                return host.performClick();
+            }
             return inner != null
                     ? inner.performAccessibilityAction(host, action, args)
                     : super.performAccessibilityAction(host, action, args);
@@ -6417,7 +6451,7 @@ public final class DayBridge extends DayRuntime {
      *  set once stays set, so re-sending the same values changes nothing. `level` is the heading
      *  level, informational here: Android's node has heading yes/no and no level. */
     public static void setA11y(View v, String label, String hint, String value, String id,
-            int role, int level, boolean hidden, int selected) {
+            int role, int level, boolean hidden, int selected, int expanded) {
         try {
             // The selected state (-1 unset): the view's own, which TalkBack reads as "selected".
             if (selected >= 0) v.setSelected(selected == 1);
@@ -6439,7 +6473,7 @@ public final class DayBridge extends DayRuntime {
             }
             boolean hasHint = hint != null && !hint.isEmpty();
             boolean hasId = id != null && !id.isEmpty();
-            if (!hasHint && !hasId && role == ROLE_NONE) return;
+            if (!hasHint && !hasId && role == ROLE_NONE && expanded < 0) return;
             A11yTraits t = a11yTraits.get(v);
             if (t == null) {
                 // First traits for this view: the delegate goes on once, wrapping the one the
@@ -6449,6 +6483,10 @@ public final class DayBridge extends DayRuntime {
                 a11yTraits.put(v, t);
                 androidx.core.view.ViewCompat.setAccessibilityDelegate(v,
                         new A11yDelegate(androidx.core.view.ViewCompat.getAccessibilityDelegate(v)));
+            }
+            if (expanded >= 0 && t.expanded != expanded) {
+                t.expanded = expanded;
+                v.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
             }
             if (hasHint) t.hint = hint;
             if (hasId) t.id = id;

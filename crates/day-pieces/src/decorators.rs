@@ -660,26 +660,13 @@ fn op_a11y(f: impl FnOnce(A11yBuilder) -> A11yBuilder + 'static) -> impl FnOnce(
     move |inner| {
         Box::new(move |cx| {
             let n = inner(cx);
-            let (props, live, selected) = f(A11yBuilder::default()).split();
-            let seed = props.selected;
+            let (props, live, states) = f(A11yBuilder::default()).split();
             with_tree(|t| t.set_a11y(n, props));
-            // The selected state follows its signal the same way: re-sent alone, merged by
-            // day-core onto the node's set.
-            if let Some(selected) = selected {
+            for (state, seed, patch) in states {
                 day_reactive::bind_seeded(
-                    seed.unwrap_or(false),
-                    move || selected.get(),
-                    move |on: &bool| {
-                        with_tree(|t| {
-                            t.set_a11y(
-                                n,
-                                A11yProps {
-                                    selected: Some(*on),
-                                    ..Default::default()
-                                },
-                            );
-                        });
-                    },
+                    seed,
+                    move || state.get(),
+                    move |on| with_tree(|t| t.set_a11y(n, patch(*on))),
                 );
             }
             // A string that reads a signal or the locale re-sends itself alone; day-core
@@ -2868,6 +2855,7 @@ impl<P: Piece> Decorate for P {}
 
 /// One a11y string that reads a signal or the locale, with the patch that re-sends it alone.
 type LiveA11yString = (TextSource, fn(String) -> A11yProps);
+type LiveA11yState = (Reactive<bool>, bool, fn(bool) -> A11yProps);
 
 /// The annotations `.a11y(|a| …)` collects (docs/accessibility.md). The three strings are
 /// [`TextSource`]s, so each takes a literal, a `String`, a `Signal<String>` or a closure: a
@@ -2880,6 +2868,7 @@ pub struct A11yBuilder {
     value: Option<TextSource>,
     /// The selected state, reactive so a tab or row follows the selection.
     selected: Option<Reactive<bool>>,
+    expanded: Option<Reactive<bool>>,
     props: A11yProps,
 }
 
@@ -2912,6 +2901,11 @@ impl A11yBuilder {
         self.selected = Some(on.into_reactive());
         self
     }
+    /// Whether this control currently shows the content it discloses. Accepts a signal or closure.
+    pub fn expanded<M>(mut self, on: impl IntoReactive<bool, M>) -> Self {
+        self.expanded = Some(on.into_reactive());
+        self
+    }
     /// Hide this element from assistive tech (still visible on screen), e.g. a redundant chrome
     /// element already announced by its labeled sibling.
     pub fn hidden(mut self) -> Self {
@@ -2927,22 +2921,29 @@ impl A11yBuilder {
     }
 
     /// The annotations as first applied, with every string resolved once, the sources that
-    /// can change, each paired with the patch that re-sends it, and the selected state when it
-    /// reads a signal.
-    fn split(self) -> (A11yProps, Vec<LiveA11yString>, Option<Reactive<bool>>) {
+    /// can change, each paired with the patch that re-sends it.
+    fn split(self) -> (A11yProps, Vec<LiveA11yString>, Vec<LiveA11yState>) {
         let mut props = self.props;
         let mut live = Vec::new();
-        let selected = match self.selected {
-            Some(Reactive::Const(on)) => {
-                props.selected = Some(on);
-                None
-            }
-            Some(dynamic @ Reactive::Dyn(_)) => {
-                props.selected = Some(day_reactive::untrack(|| dynamic.get()));
-                Some(dynamic)
-            }
-            None => None,
-        };
+        let mut states = Vec::new();
+        let mut take_state =
+            |src: Option<Reactive<bool>>, slot: &mut Option<bool>, patch: fn(bool) -> A11yProps| {
+                if let Some(src) = src {
+                    let seed = day_reactive::untrack(|| src.get());
+                    *slot = Some(seed);
+                    if matches!(src, Reactive::Dyn(_)) {
+                        states.push((src, seed, patch));
+                    }
+                }
+            };
+        take_state(self.selected, &mut props.selected, |on| A11yProps {
+            selected: Some(on),
+            ..Default::default()
+        });
+        take_state(self.expanded, &mut props.expanded, |on| A11yProps {
+            expanded: Some(on),
+            ..Default::default()
+        });
         let mut take =
             |src: Option<TextSource>, slot: &mut Option<String>, patch: fn(String) -> A11yProps| {
                 if let Some(src) = src {
@@ -2964,7 +2965,7 @@ impl A11yBuilder {
             value: Some(value),
             ..Default::default()
         });
-        (props, live, selected)
+        (props, live, states)
     }
 }
 

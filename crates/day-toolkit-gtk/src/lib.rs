@@ -7542,6 +7542,7 @@ impl Toolkit for Gtk {
             Cap::NavReorder => Support::Emulated,
             Cap::SearchField => Support::Native,
             Cap::ComboBox => Support::Native,
+            Cap::DisclosureGroup => Support::Native,
             Cap::Stepper => Support::Native,
             Cap::DateTimePicker => Support::Emulated,
             Cap::ColorPicker => Support::Native,
@@ -10184,6 +10185,10 @@ impl Toolkit for Gtk {
     }
 
     fn insert(&mut self, parent: &Handle, child: &Handle, index: usize) {
+        if let Some(expander) = parent.downcast_ref::<gtk4::Expander>() {
+            expander.set_child(Some(child));
+            return;
+        }
         // The first mount into a dialog-hosted panel decides the dialog: Day content gets the
         // plain one (the settings shell claimed its own before mounting anything).
         if let Some(h) = dialog_host_for(parent) {
@@ -10404,6 +10409,12 @@ impl Toolkit for Gtk {
     }
 
     fn remove(&mut self, parent: &Handle, child: &Handle) {
+        if let Some(expander) = parent.downcast_ref::<gtk4::Expander>() {
+            if expander.child().as_ref() == Some(child) {
+                expander.set_child(gtk4::Widget::NONE);
+            }
+            return;
+        }
         let handled = NAV_STATE.with(|m| {
             let mut m = m.borrow_mut();
             let Some(state) = m.get_mut(&widget_key(parent)) else {
@@ -11512,6 +11523,9 @@ impl Toolkit for Gtk {
         }
         if !props.is_empty() {
             h.update_property(&props);
+        }
+        if let Some(on) = a11y.expanded {
+            h.update_state(&[State::Expanded(Some(on))]);
         }
         // The selected state, which AT-SPI reports for a tab or a row.
         if let Some(on) = a11y.selected {
