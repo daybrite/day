@@ -4798,6 +4798,15 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), layout] };
             ffi_guard::contain((), || self.fit_accessories());
         }
+
+        /// The row tells its cell when its selection fill changes. AppKit passes that on to
+        /// the label and the count; the spinner is no control with a cell, so it hears it here.
+        #[unsafe(method(setBackgroundStyle:))]
+        fn set_background_style(&self, style: objc2_app_kit::NSBackgroundStyle) {
+            // SAFETY: forwards NSTableCellView's own setter with the argument AppKit passed.
+            let _: () = unsafe { msg_send![super(self), setBackgroundStyle: style] };
+            ffi_guard::contain((), || self.tint_spinner());
+        }
     }
 );
 
@@ -4837,6 +4846,7 @@ impl DayNavCell {
             }
             stack.insertArrangedSubview_atIndex(&spinner, 0);
             *self.ivars().spinner.borrow_mut() = Some(spinner);
+            self.tint_spinner();
         } else if let Some(spinner) = self.ivars().spinner.take() {
             // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
             unsafe { spinner.stopAnimation(None) };
@@ -4852,6 +4862,26 @@ impl DayNavCell {
             (on || self.ivars().decorated.get()).then(|| objc2::rc::Retained::into_super(stack));
         *self.ivars().accessory.borrow_mut() = accessory;
         self.setNeedsLayout(true);
+    }
+
+    /// On a selected row's accent fill the spinner draws white in both themes, as the row's
+    /// label and count do; on any other row it follows the sidebar. The sidebar hands its rows
+    /// a vibrant appearance, and the spinner blends with what is under it: the light one comes
+    /// out white on the fill, the dark one black, so a selected row always takes the light one.
+    fn tint_spinner(&self) {
+        let Some(spinner) = self.ivars().spinner.borrow().clone() else {
+            return;
+        };
+        let emphasized = self.backgroundStyle() == objc2_app_kit::NSBackgroundStyle::Emphasized;
+        let appearance = if emphasized {
+            // SAFETY: an AppKit-owned constant name, read on the main thread.
+            objc2_app_kit::NSAppearance::appearanceNamed(unsafe {
+                objc2_app_kit::NSAppearanceNameVibrantLight
+            })
+        } else {
+            None
+        };
+        spinner.setAppearance(appearance.as_deref());
     }
 
     /// After AppKit's layout: the count takes a size two points under the label's, and the
@@ -5020,6 +5050,21 @@ define_class!(
     struct DayNavMenuData;
 
     unsafe impl NSObjectProtocol for DayNavMenuData {}
+
+    // The class's own methods: a protocol block takes only that protocol's selectors.
+    impl DayNavMenuData {
+        /// The outline's double action: the double-clicked row is activated, which the first
+        /// click's selection alone is not (`Nav::on_activate`). A double-click on a section
+        /// header or on the empty area names no item and sends nothing.
+        #[unsafe(method(navRowDoubleClicked:))]
+        fn row_double_clicked(&self, outline: &objc2_app_kit::NSOutlineView) {
+            ffi_guard::contain((), || {
+                if let Some(item) = self.item_of_row(outline.clickedRow()) {
+                    emit(self.ivars().node, Event::ListActivated(item));
+                }
+            });
+        }
+    }
 
     unsafe impl NSOutlineViewDataSource for DayNavMenuData {
         #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
@@ -5366,18 +5411,6 @@ define_class!(
                 // it +1.
                 unsafe { msg_send![DayNavRowView::alloc(self.mtm()), init] };
             objc2::rc::Retained::into_super(row)
-        }
-
-        /// The outline's double action: the double-clicked row is activated, which the first
-        /// click's selection alone is not (`Nav::on_activate`). A double-click on a section
-        /// header or on the empty area names no item and sends nothing.
-        #[unsafe(method(navRowDoubleClicked:))]
-        fn row_double_clicked(&self, outline: &objc2_app_kit::NSOutlineView) {
-            ffi_guard::contain((), || {
-                if let Some(item) = self.item_of_row(outline.clickedRow()) {
-                    emit(self.ivars().node, Event::ListActivated(item));
-                }
-            });
         }
 
         #[unsafe(method(outlineViewSelectionDidChange:))]

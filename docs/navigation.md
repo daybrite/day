@@ -1046,6 +1046,37 @@ runs. Only changed visible cells receive updates, and newly displayed/reused cel
 the stored state. Completion removes the layer/view and its animation. Text, badges and row
 geometry stay unchanged. Other toolkits currently ignore this optional decoration.
 
+## A spinner in the badge slot
+
+[`nav`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav.html)`(selection)`[`.badge_spinner`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.badge_spinner)`(move || active`[`.get`](https://docs.rs/day-reactive/latest/day_reactive/struct.Signal.html#method.get)`())` accepts a reactive closure returning
+`Vec<K>`: the route keys of the rows whose work is running. Each of those rows shows the
+platform's small spinner where its badge stands, and shows the badge again when its key is
+omitted. Use it when the badge is what the work will change: a feed's unread count while the
+feed is fetched, an account's follower count while the account is read.
+
+Like [`.icon_progress`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.icon_progress), this binding is independent of [`.items`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.items): it emits `NavMenuPatch::BadgeSpinner`
+with the active row indexes and leaves the rows as they are. A change to the row set maps the
+keys to their current indexes again, and a key with no row is dropped.
+
+AppKit puts a small [`NSProgressIndicator`](https://developer.apple.com/documentation/appkit/nsprogressindicator) in the row's trailing accessories, ahead of a
+status glyph, and UIKit puts a [`UIActivityIndicatorView`](https://developer.apple.com/documentation/uikit/uiactivityindicatorview) in the cell's trailing accessories.
+The row's title ends before the spinner, as it does before a badge, and a row with no badge
+shows the spinner too. On a selected AppKit row the spinner draws white on the accent fill in
+both themes. A composed sidebar (collapsible sections, emulated reorder) draws the
+[`spinner`](https://docs.rs/day-pieces/latest/day_pieces/fn.spinner.html) piece in the same place. The other native sidebars keep showing the badge.
+
+## Activating a sidebar row
+
+[`.on_activate`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.on_activate)`(|key| …)` runs when a row is activated, which is more than selecting it:
+a double-click on a desktop sidebar, the way Mail opens a mailbox in its own window. The
+handler receives the row's route key, and the first click has already selected the row. A
+double-click on a section header or on the empty area below the rows runs nothing.
+
+At the toolkit boundary this is `Event::ListActivated(index)` from the `NAV_MENU` node, the
+event a list sends for its rows ([list.md](list.md)). AppKit sends it from the outline view's
+double action. The other toolkits do not send it yet, so keep the same command in the row's
+context menu.
+
 ## Reordering sidebar destinations
 
 Use [`.reorder_items(|key| is_movable(key), |moved, target| persist_move(moved, target))`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.reorder_items) to

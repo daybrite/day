@@ -11268,7 +11268,7 @@ fn nav_row_activation_reports_the_rows_key_and_leaves_selection_to_the_click() {
         nav(current)
             .style(NavStyle::Sidebar)
             .on_activate(move |key: &Option<String>| {
-                activated.update(|seen| seen.push(key.clone()))
+                activated.update(|seen| seen.push(key.clone()));
             })
             .items(nav_items(
                 move || rows.get(),

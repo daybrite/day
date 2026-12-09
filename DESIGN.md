@@ -4813,7 +4813,13 @@ and network faults can leave a write's outcome ambiguous; consumers must reconci
 rather than a row rebuild. Row changes re-map progress to current indexes. AppKit/UIKit
 render a muted circular Core Animation overlay, indeterminate rotation or determinate fill,
 without Rust timers or changes to text geometry; visible cells update in place and recycled
-cells use stored state. Other toolkits ignore the optional decoration. Progress can be sourced
+cells use stored state. Other toolkits ignore the optional decoration. `Nav::badge_spinner` is
+the same kind of binding for the badge slot: the route keys of the rows whose work is running,
+lowered to `NavMenuPatch::BadgeSpinner(Vec<usize>)`. AppKit and UIKit put the platform's small
+spinner in the row's trailing accessories in place of the badge text, a composed sidebar draws
+`spinner()` there, and the other native sidebars keep showing the badge. `Nav::on_activate`
+hears `Event::ListActivated` from the sidebar's node, which AppKit sends for a double-click on
+a row ([docs/navigation.md](docs/navigation.md)). Progress can be sourced
 from `fetch_limited_with_progress_future`, whose observer runs on the polling thread and
 reports unknown total for absent or encoded content lengths. See the HTTP and navigation docs
 and their progress-accounting/no-row-rebuild regressions.
