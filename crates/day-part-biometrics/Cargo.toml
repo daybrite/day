@@ -59,7 +59,6 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-future = { workspace = true }
 
 # --- iOS / macOS framework linking (docs/extending.md) ---
 # Rust's own `#[link]` is honored only when cargo drives the final link; on iOS xcodebuild links

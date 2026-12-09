@@ -28,6 +28,7 @@
 
 use std::sync::Mutex;
 
+use windows::Foundation::IAsyncOperation;
 use windows::Security::Credentials::UI::{
     UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
 };
@@ -39,7 +40,6 @@ use windows::Win32::System::WinRT::{
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::{HSTRING, factory};
-use windows_future::IAsyncOperation;
 
 use crate::{Availability, BiometricError, Biometry, Method, OnDone, Prompt, Support, Verified};
 
