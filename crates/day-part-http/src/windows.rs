@@ -1274,11 +1274,14 @@ impl Exchange {
         let chunk = buffer[..n.min(PIECE)].to_vec();
         {
             let mut st = lock(&self.state);
-            st.reading = false;
             st.demand = st.demand.saturating_sub(1);
             st.received += n as u64;
         }
+        // Hand the chunk over before admitting the next read. `demand` arrives on the reader's
+        // thread; with `reading` already clear it would start a read whose completion could
+        // deliver the following chunk ahead of this one.
         self.emit(Event::Chunk(chunk));
+        lock(&self.state).reading = false;
         self.pump();
     }
 
@@ -1609,7 +1612,6 @@ impl WsConn {
             let buffer: &[u8] = unsafe { &*self.buffer.get() };
             let bytes = &buffer[..n.min(PIECE)];
             st.message.extend_from_slice(bytes);
-            st.receiving = false;
             #[expect(
                 clippy::match_same_arms,
                 reason = "the fragment arm names the two frame types the catch-all would otherwise hide"
@@ -1632,15 +1634,20 @@ impl WsConn {
             };
             if matches!(got, Received::Message(_)) {
                 st.demand = st.demand.saturating_sub(1);
+            } else {
+                st.receiving = false;
             }
             (st.events.clone(), got)
         };
         match got {
             Received::More => self.pump(),
             Received::Message(message) => {
+                // Deliver before admitting the next receive, as `Exchange::read` does: a grant
+                // from the reader's thread must not start one that could overtake this message.
                 if let Some(events) = events {
                     events(WsEvent::Message(message));
                 }
+                lock(&self.state).receiving = false;
                 self.pump();
             }
             Received::Close => self.peer_closed(),
