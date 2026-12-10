@@ -3259,7 +3259,8 @@ fn gated_detail_nested<K: Route>(cfg: GatedDetail<K>) -> impl Piece {
                 _ => {}
             });
         }
-        wire_gated_detail(&cfg, &target);
+        // The list is this host's own root, so `""` stops there.
+        wire_gated_detail(&cfg, &target, false);
         host
     })
 }
@@ -3288,7 +3289,8 @@ fn gated_detail_merged<K: Route>(cfg: GatedDetail<K>) -> impl Piece {
                 (cfg.list)().grow(Dimension::Both).build(cx)
             })
         });
-        wire_gated_detail(&cfg, &target);
+        // The detail is a page of the enclosing host's own stack, whose root is the rows.
+        wire_gated_detail(&cfg, &target, K::from_key("").is_some());
         node
     })
 }
@@ -3297,7 +3299,10 @@ fn gated_detail_merged<K: Route>(cfg: GatedDetail<K>) -> impl Piece {
 /// destination's page onto `target`, `false` (and the native back, which writes it) pops.
 /// Registered in the current scope, so a section switch or a presentation morph tears the
 /// layer down with the shape that built it.
-fn wire_gated_detail<K: Route>(cfg: &GatedDetail<K>, target: &NavHostCx) {
+///
+/// `root_above` says the enclosing host has a root beyond this layer's list (the sidebar rows
+/// of a stacked host): a route to the root closes the detail and goes on to it.
+fn wire_gated_detail<K: Route>(cfg: &GatedDetail<K>, target: &NavHostCx, root_above: bool) {
     use day_spec::props::{NavPageProps, NavPatch, Pane};
     /// The pushed layer: its page, and the scope its content lives in.
     struct Layer {
@@ -3438,13 +3443,18 @@ fn wire_gated_detail<K: Route>(cfg: &GatedDetail<K>, target: &NavHostCx) {
     // `nav_back()` and a dayscript back reach the layer first: a pop-only route surface that
     // claims the back while the detail is up and falls through outward otherwise. It adds no
     // segments, so `current_route()` reads the same across every presentation.
+    //
+    // A route to the root (`""`) closes the detail too. Inside a tab that is the whole answer,
+    // the list being the root of the tab's own stack. Merged onto a stacked host the detail is
+    // one of that host's pages, so the route goes on to the host's root, the rows: the same
+    // place it lands where the toolkit interposes the list itself (docs/navigation.md).
     {
         let (o_push, o_pop) = (open, open);
         register_route_surface(
             move |k| {
                 if k.is_empty() && o_push.peek() {
                     o_push.set(false);
-                    true
+                    !root_above
                 } else {
                     false
                 }
@@ -4396,6 +4406,23 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                     list_in_stack_s.set(false);
                     with_tree(|t| t.patch(host, Box::new(NavPatch::ListInStack(false)), false));
                     owners.borrow_mut().pop();
+                }
+                // A detail pushed over its list left with the section, so the gate reads
+                // closed again (docs/navigation.md): the section opens on its list the next
+                // time, and what the app derives from the signal (a toolbar, a selected row)
+                // stops describing a page that is gone. Beside its list the detail is a pane
+                // that stays, and the signal is the app's to clear.
+                let now = pres.get();
+                let pushed_over = if native_list {
+                    merged_list && now == NavPresentation::Stack
+                } else {
+                    now == NavPresentation::Stack || (now.is_split() && !fit.fits.get_untracked())
+                };
+                if pushed_over
+                    && let Some(dv) = detail_visible
+                    && dv.peek()
+                {
+                    dv.set(false);
                 }
                 sync_menu(None);
                 return;
@@ -6718,6 +6745,48 @@ pub(crate) mod conformance {
                     d.navigate("c").await?;
                 }
                 d.assert_text("page_feed", "Page c").await
+            })
+    }
+
+    /// A route to the root from a detail pushed over its content list shows the sidebar rows
+    /// in one step and closes the detail, so the section opens on its list the next time.
+    #[day_macros::test(day_core)]
+    fn nav_root_route_closes_a_pushed_detail() -> Case {
+        Case::new()
+            .proves(kinds::NAV)
+            .page(|| {
+                let open = Signal::new(false);
+                nav(Signal::new(String::new()))
+                    .style(NavStyle::Sidebar)
+                    .content_list(
+                        ContentList::new(move || {
+                            button("Open")
+                                .action(move || open.set(true))
+                                .id(day_core::id!(open_row))
+                        })
+                        .detail_visible(open),
+                    )
+                    .item("inbox", "Inbox", || {
+                        label("Message").id(day_core::id!(message))
+                    })
+            })
+            .drive(|d: Drive| async move {
+                // The rule is a collapsed sidebar's. In a wider window the detail is a pane
+                // beside its list, which stays, and the signal is the app's to clear.
+                let collapsed = day_core::size_class()
+                    .is_some_and(|class| class.width == day_spec::WidthClass::Compact);
+                if !collapsed {
+                    return Ok(());
+                }
+                d.navigate("inbox").await?;
+                d.tap("open_row").await?;
+                d.assert_text("message", "Message").await?;
+                d.navigate("").await?;
+                d.assert_route("").await?;
+                d.assert_missing("message").await?;
+                d.navigate("inbox").await?;
+                d.wait_idle().await?;
+                d.assert_missing("message").await
             })
     }
 

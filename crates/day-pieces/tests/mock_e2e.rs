@@ -2236,6 +2236,22 @@ fn composed_content_list_uses_the_allocated_destination_width() {
     resize(base, 519.0);
     assert_eq!(pages().len(), 3, "narrowing keeps the open editor");
     assert!(open.get_untracked());
+
+    // Pushed over its list, the editor leaves with the section; beside it, the pane stays
+    // the app's to clear.
+    batch(|| selected.set(String::new()));
+    flush_sync();
+    assert!(!open.get_untracked(), "the pushed editor closed");
+    batch(|| selected.set("items".into()));
+    flush_sync();
+    let base = NodeId(pages()[1].1.node);
+    resize(base, 520.0);
+    batch(|| open.set(true));
+    flush_sync();
+    assert_eq!(pages().len(), 2, "side by side");
+    batch(|| selected.set(String::new()));
+    flush_sync();
+    assert!(open.get_untracked(), "a pane beside its list is left alone");
 }
 
 /// Side by side (docs/navigation.md): a detail open beside its composed list is the innermost
@@ -2606,59 +2622,66 @@ fn content_list_emulated_gates_detail_on_visibility() {
     );
 }
 
-/// Leaving the section with the detail open closes the detail: a route to the root, or any other
-/// write that clears the selection, takes the list and the detail off the stack together, so
-/// `detail_visible` reads `false` afterwards and the section opens on its list the next time.
-#[test]
-fn content_list_deselect_closes_an_open_detail() {
+/// Leaving the section with the detail pushed over its list closes the detail, on either
+/// shape of the phone flow: a route to the root reaches the sidebar rows in one step, and any
+/// write that clears the selection writes `detail_visible` `false`, so the section opens on
+/// its list the next time.
+fn deselect_closes_a_pushed_detail(support: day_spec::Support) {
     let sel = Signal::new(String::new());
     let dv = Signal::new(false);
-    let probe = boot_content_list(day_spec::Support::Emulated, Size::new(400.0, 600.0), {
+    let probe = boot_content_list(support, Size::new(400.0, 600.0), {
         move || content_list_selector(sel, Some(dv))
     });
+    let detail_shown = || {
+        probe
+            .find_by_kind("day.label")
+            .iter()
+            .any(|(_, w)| w.text == "about-content")
+    };
+    assert!(navigate("about"));
+    flush_sync();
     batch(|| dv.set(true));
     flush_sync();
-    assert_eq!(probe.find_by_kind("day.nav_page").len(), 3, "the detail");
+    assert!(detail_shown());
 
-    let mark = probe.log_len();
-    assert!(day_pieces::navigate(""));
+    assert!(navigate(""));
     flush_sync();
-    assert_eq!(sel.get_untracked(), "");
-    assert_eq!(
-        probe.find_by_kind("day.nav_page").len(),
-        2,
-        "the detail's page is gone"
-    );
-    assert!(
-        probe
-            .log_since(mark)
-            .iter()
-            .any(|l| l.contains("nav list in-stack=false")),
-        "the list left the stack"
-    );
+    assert_eq!(sel.get_untracked(), "", "the rows, in one step");
     assert!(!dv.get_untracked(), "the detail left with its section");
+    assert!(!detail_shown());
 
     // The same section again: its list, with no detail pushed over it.
     batch(|| sel.set("about".into()));
     flush_sync();
-    assert_eq!(probe.find_by_kind("day.nav_page").len(), 2, "the list");
-    assert!(
-        !probe
-            .find_by_kind("day.label")
-            .iter()
-            .any(|(_, w)| w.text == "about-content")
-    );
+    assert!(!detail_shown());
 
-    // A section and its detail opened in one edit still land on the detail.
+    // The selection cleared from code, with no route involved.
+    batch(|| dv.set(true));
+    flush_sync();
+    assert!(detail_shown());
     batch(|| sel.set(String::new()));
     flush_sync();
+    assert!(!dv.get_untracked());
+    assert!(!detail_shown());
+
+    // A section and its detail opened in one edit still land on the detail.
     batch(|| {
         sel.set("about".into());
         dv.set(true);
     });
     flush_sync();
-    assert_eq!(probe.find_by_kind("day.nav_page").len(), 3);
     assert!(dv.get_untracked());
+    assert!(detail_shown());
+}
+
+#[test]
+fn content_list_deselect_closes_a_pushed_detail_where_the_list_is_interposed() {
+    deselect_closes_a_pushed_detail(day_spec::Support::Emulated);
+}
+
+#[test]
+fn content_list_deselect_closes_a_pushed_detail_where_the_list_is_composed() {
+    deselect_closes_a_pushed_detail(day_spec::Support::Unsupported);
 }
 
 /// A compact content list's commands ride its section only: another tab showing takes them off
@@ -2956,6 +2979,14 @@ fn composed_gated_detail_is_a_nested_stack_inside_a_tab() {
     batch(|| dv.set(true));
     flush_sync();
     assert!(nav_back());
+    flush_sync();
+    assert!(!dv.get_untracked());
+    assert_eq!(sel.get_untracked(), "about");
+
+    // A route to the root stops at the list: it is the root of the tab's own stack.
+    batch(|| dv.set(true));
+    flush_sync();
+    assert!(navigate(""));
     flush_sync();
     assert!(!dv.get_untracked());
     assert_eq!(sel.get_untracked(), "about");

@@ -623,6 +623,11 @@ state instead.
   the list in a collapsed stack or shown beside it in a split: the call closes it
   (`detail_visible` := false), the same place the native back lands, and only a second call
   leaves the section.
+- [`navigate("")`](https://docs.rs/day-pieces/latest/day_pieces/fn.navigate.html): the root of the innermost surface that has somewhere to go back to. A
+  [`nav_stack`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav_stack.html) pops to its first page. A collapsed sidebar shows its rows, and a detail pushed
+  over the section's content list closes on the way (`detail_visible` := false), so one call
+  reaches the rows from an open detail on every toolkit. Inside a tab the content list is the
+  root of the tab's own stack, and the call stops there.
 - [`current_route()`](https://docs.rs/day-pieces/latest/day_pieces/fn.current_route.html): the **full** path, every mounted surface's contribution from outermost to
   innermost (`"mail/inbox/msg-42"`). It round-trips through [`navigate`](https://docs.rs/day-pieces/latest/day_pieces/fn.navigate.html), so persisting the *whole*
   route by hand is two lines: save [`current_route()`](https://docs.rs/day-pieces/latest/day_pieces/fn.current_route.html) on the way out ([day-part-preferences](/docs/reference/prefs) works),
@@ -895,7 +900,10 @@ nav(section).style(NavStyle::Sidebar)
   side and closes it through Day instead. Stacked, the content list is the top of the stack
   until the app writes `true` (a row was opened); the detail pushes then, and the platform's
   back writes `false` on the way
-  out. In a chrome presentation (a tab bar, a rail) the same flow runs inside the tab: the
+  out. Leaving the section while the detail is pushed writes `false` as well, whether a route
+  to the root or your own code cleared the selection: the detail went with its section, and
+  the section opens on its list the next time. A detail beside its list is a pane that stays,
+  so there the signal is yours to clear. In a chrome presentation (a tab bar, a rail) the same flow runs inside the tab: the
   destination's page is a nested navigation host (a [`UINavigationController`](https://developer.apple.com/documentation/uikit/uinavigationcontroller) in the tab, a
   Material toolbar over the fragment back stack), so the tab gets a navigation bar, a title,
   and a native back, and the nav host's bar actions ride that bar (a tabs chrome otherwise

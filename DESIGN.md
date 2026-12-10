@@ -3683,6 +3683,12 @@ to update and are ignored; the selected destination's navigation host owns its t
 >   system back closes it too, where it used to pop the page holding list and detail. A host
 >   counts the requests to arm it, so a guarded `nav_stack()` merged into it and an open detail
 >   never disarm each other. [docs/navigation.md](docs/navigation.md) is normative.
+> - **A pushed detail closes with its section** *(2026-12)* — clearing a collapsed sidebar's
+>   selection while a detail is pushed over the content list writes `detail_visible` `false`,
+>   and `navigate("")` reaches the sidebar rows in one step on both phone shapes. Before, the
+>   interposed-list shape (UIKit) left the signal `true` with the detail gone, and the composed
+>   shape (Android, HarmonyOS) stopped at the list. Inside a tab the route still stops at the
+>   list, the root of the tab's own stack.
 > - **Superseded (2026-09) by toolbar contributions.** `bar_action`/`list_action`, `NavBarAction`
 >   and `NavBarScope` are gone: a command on the chrome is a toolbar item declared on the piece it
 >   acts on, and which bar it rides — and when it leaves — follows from that
