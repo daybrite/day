@@ -282,7 +282,9 @@ into an app whose package the part cannot know:
 
 Both `gradle-dependencies` and `gradle-repositories` accept plain strings or
 `{ name = "...", feature = "servo" }` entries, checked against the declaring package's resolved
-Cargo features. Use these gates for engine-only Java libraries and repositories.
+Cargo features. Use these gates for engine-only Java libraries and repositories. A table without
+`feature` always applies; write one to add `updates = false` (see
+[Keeping Swift packages and Maven artifacts current](#keeping-swift-packages-and-maven-artifacts-current)).
 
 An engine that encodes native pointers into JavaScript values may require
 `disable-native-heap-pointer-tagging = { feature = "servo" }` (a boolean is also accepted).
@@ -435,6 +437,69 @@ the selected macOS host project's `project.xcproj` references it (Xcode 27+); xc
 and links the package with the Runner, the same shape as iOS (the Swift runtime resolves against
 the OS dylibs). [`day-piece-swiftui`](/docs/reference/swiftui) declares the same shim dir under both tables, one
 `DaySwiftUI.swift` with `#if os(...)` arms.
+
+### Keeping Swift packages and Maven artifacts current
+
+Dependabot cannot update `swift-packages` or `gradle-dependencies`: it reads `Package.swift`
+and `build.gradle`, and Day generates those under `build/` instead of committing them. The
+`daydeps` workflow in [daybrite/actions](https://github.com/daybrite/actions#native-dependency-updates)
+checks these declarations every night and opens a pull request for each newer release, so the
+repository's CI builds it. Add it to a piece, part or app as `.github/workflows/native-deps.yml`:
+
+```yaml
+name: native-deps
+on:
+  schedule:
+    - cron: "15 5 * * *"
+      timezone: America/New_York
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-deps:
+    uses: daybrite/actions/.github/workflows/daydeps.yml@v1
+    secrets: inherit
+```
+
+It reads every `[package.metadata.day.*]` table in the repository's `Cargo.toml` files and
+every `swift-packages` list in its `Day.toml` files:
+
+- A `swift-packages` entry with `exact` moves to the newest stable Git tag of its `url`.
+- An entry with `from` moves only when a release has a higher major version. SwiftPM already
+  resolves `from = "4.5.0"` to the newest 4.x release on every build, so a 4.6 release needs
+  no change.
+- A `gradle-dependencies` coordinate moves to the newest stable version in the
+  `maven-metadata.xml` of Google Maven, Maven Central, or the same table's
+  `gradle-repositories`. A pre-release pin also moves to newer pre-releases, and a variant
+  such as Guava's `-android` stays on that variant.
+
+Local `path` packages, `branch` and `revision` requirements, and dynamic Maven versions such
+as `2.+` are left alone. To keep a declaration where it is, write it as a table with
+`updates = false`. The build ignores the key. Use it for a version that has to match something
+else, such as a Maven artifact published with a Rust crate:
+
+```toml
+[package.metadata.day.android]
+gradle-dependencies = [
+    { name = "org.rustls:rustls-platform-verifier:0.2.0", feature = "servo", updates = false },
+]
+
+[package.metadata.day.ios]
+swift-packages = [
+    { url = "https://github.com/example/kit", exact = "1.2.0", products = ["Kit"], updates = false },
+]
+```
+
+Each Swift package gets one pull request, which changes every table and manifest that names
+it. Maven artifacts with the same groupId and current version, such as CameraX's
+`camera-core` and `camera-view`, move together in one pull request; every other artifact gets
+its own. A Swift package and a Maven artifact never share a pull request, so a release of both
+lottie-ios and lottie-android opens two. CI builds a bump only on the targets the repository
+builds: a Gradle dependency needs an `android-material` app, and a Swift package needs an
+`ios-uikit` or `macos-appkit` app. For a piece or part that is its `demo/`. A pull request
+says so when the repository has no such target.
 
 ### HarmonyOS ArkTS components (`[package.metadata.day.ohos]`)
 

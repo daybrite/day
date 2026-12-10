@@ -1,0 +1,21 @@
+name: NavDragProbe
+options:
+  bundleIdPrefix: dev.daybrite.probes
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+    SWIFT_VERSION: '5.0'
+    GENERATE_INFOPLIST_FILE: YES
+    CODE_SIGNING_ALLOWED: NO
+targets:
+  NavDragProbe:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [NavDragTests.swift]
+schemes:
+  NavDragProbe:
+    build:
+      targets:
+        NavDragProbe: [test]
+    test:
+      targets: [NavDragProbe]

@@ -77,6 +77,7 @@ use objc2_foundation::{
 use objc2_quartz_core::CATransaction;
 
 use day_spec::ffi_guard;
+use day_spec::nav_drag::{GapDrop, GapMove, regroup_gap, reorder_gap};
 use day_spec::present;
 use day_spec::props::*;
 use day_spec::sidetable::SideTable;
@@ -5039,6 +5040,35 @@ define_class!(
                 }
             })
         }
+
+        /// Whether a press and drag on these rows may become a drag: only when each of them
+        /// moves (`NavMenuProps::movable`). AppKit asks this before anything else. The
+        /// pasteboard writer's refusal comes too late: with the Gap feedback style AppKit has
+        /// hidden the pressed row by then, to open the gap it will slide, and with no drag
+        /// session to end nothing shows the row again until the outline reloads.
+        #[unsafe(method(canDragRowsWithIndexes:atPoint:))]
+        fn can_drag_rows(&self, rows: &objc2_foundation::NSIndexSet, _at: NSPoint) -> bool {
+            ffi_guard::contain(false, || {
+                let data = NAV_OUTLINE_MENUS.with(|t| t.get(std::ptr::from_ref(self) as usize));
+                data.is_some_and(|d| {
+                    let mut row = rows.firstIndex();
+                    let mut any = false;
+                    // NSNotFound ends the set.
+                    while row != objc2_foundation::NSNotFound as usize {
+                        let movable = isize::try_from(row)
+                            .ok()
+                            .and_then(|r| d.item_of_row(r))
+                            .is_some_and(|item| d.is_movable(item));
+                        if !movable {
+                            return false;
+                        }
+                        any = true;
+                        row = rows.indexGreaterThanIndex(row);
+                    }
+                    any
+                })
+            })
+        }
     }
 );
 
@@ -5172,10 +5202,10 @@ define_class!(
                 // Deferred through the event queue: the app's callback never runs inside
                 // AppKit's drop, and its data change reloads the rows in the new order.
                 match drop.moves {
-                    Some(NavMove::Reorder { from, to }) => {
+                    Some(GapMove::Reorder { from, to }) => {
                         emit(self.ivars().node, Event::ListReorder { from, to });
                     }
-                    Some(NavMove::Regroup {
+                    Some(GapMove::Regroup {
                         from,
                         section,
                         before,
@@ -5659,7 +5689,7 @@ impl DayNavMenuData {
         info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>,
         item: Option<&objc2::runtime::AnyObject>,
         child_index: isize,
-    ) -> Option<NavDrop> {
+    ) -> Option<GapDrop> {
         let src = info.draggingSource()?;
         if Retained::as_ptr(&src).cast::<std::ffi::c_void>()
             != std::ptr::from_ref(ov).cast::<std::ffi::c_void>()
@@ -5698,259 +5728,6 @@ impl DayNavMenuData {
                 item.is_some(),
             )
         }
-    }
-}
-
-/// A drop in a sidebar outline (`DayNavMenuData::nav_drop`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct NavDrop {
-    /// The gap the row drops into, among the outline's rows.
-    gap: usize,
-    /// The proposal named some other place, and the gap moves here.
-    retarget: bool,
-    /// What the drop reports, or `None` for a drop back in place.
-    moves: Option<NavMove>,
-}
-
-/// What a sidebar drop reports, in item indices (the rows before the move).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NavMove {
-    /// `Event::ListReorder`: `from` takes `to`'s place.
-    Reorder { from: usize, to: usize },
-    /// `Event::NavRegroup`: `from` joins the section whose first row is `section`, before
-    /// `before` or at the section's end.
-    Regroup {
-        from: usize,
-        section: usize,
-        before: Option<usize>,
-    },
-}
-
-/// A reorder drop at `proposed`, a gap among the outline's `rows` (`None` a header, `Some(i)`
-/// item `i`), for the row at `from_row`; `onto` when the proposal named a row itself, which
-/// reads as the gap above it. The gap clamps to the run of movable rows around the dragged
-/// one, which section headers and fixed rows end. `None` when that row cannot move.
-fn reorder_gap(
-    rows: &[Option<usize>],
-    movable: &[bool],
-    from_row: usize,
-    proposed: usize,
-    onto: bool,
-) -> Option<NavDrop> {
-    let is_movable = |i: usize| movable.get(i).copied().unwrap_or(false);
-    let from = (*rows.get(from_row)?).filter(|i| is_movable(*i))?;
-    let in_run = |r: usize| rows[r].is_some_and(is_movable);
-    let first = (0..from_row)
-        .rev()
-        .take_while(|r| in_run(*r))
-        .last()
-        .unwrap_or(from_row);
-    let last = (from_row + 1..rows.len())
-        .take_while(|r| in_run(*r))
-        .last()
-        .unwrap_or(from_row);
-    let gap = proposed.clamp(first, last + 1);
-    // The row's place once it has left its own: the row whose position it takes.
-    let target_row = if gap > from_row { gap - 1 } else { gap };
-    let moves = (target_row != from_row)
-        .then(|| rows[target_row].map(|to| NavMove::Reorder { from, to }))
-        .flatten();
-    Some(NavDrop {
-        gap,
-        retarget: gap != proposed || onto,
-        moves,
-    })
-}
-
-/// A regroup drop at `proposed`, a gap among the outline's `rows` (as [`reorder_gap`]'s), for
-/// the row at `from_row` (docs/navigation.md "Moving rows between sections"). The gap's section
-/// is the nearest header above it, or the rows above the first header; `before` is the item
-/// right below the gap when that row is in the same section. A drop ONTO a header reads as
-/// that section's first gap, onto an item as the gap above it. `None` when the row cannot
-/// move, the gap is above the first header with no rows there, the section holds a fixed row,
-/// or the gap is in the row's own section and the row is sorted. Gaps are never clamped.
-fn regroup_gap(
-    rows: &[Option<usize>],
-    movable: &[bool],
-    sorted: &[bool],
-    from_row: usize,
-    proposed: usize,
-    onto: bool,
-) -> Option<NavDrop> {
-    let flag = |v: &[bool], i: usize| v.get(i).copied().unwrap_or(false);
-    let from = (*rows.get(from_row)?).filter(|i| flag(movable, *i))?;
-    let gap = match rows.get(proposed) {
-        Some(None) if onto => proposed + 1,
-        _ => proposed.min(rows.len()),
-    };
-    // The first outline row of the section a gap (or a row, as the gap above it) sits in.
-    let section_start = |gap: usize| match (0..gap).rev().find(|r| rows[*r].is_none()) {
-        Some(header) => Some(header + 1),
-        None => rows.first().copied().flatten().map(|_| 0),
-    };
-    let first = section_start(gap)?;
-    let end = (first..rows.len())
-        .find(|r| rows[*r].is_none())
-        .unwrap_or(rows.len());
-    let section = rows.get(first).copied().flatten()?;
-    if !rows[first..end]
-        .iter()
-        .all(|r| r.is_some_and(|i| flag(movable, i)))
-    {
-        return None;
-    }
-    let own = section_start(from_row) == Some(first);
-    if own && flag(sorted, from) {
-        return None;
-    }
-    let moves = (!own || (gap != from_row && gap != from_row + 1)).then(|| NavMove::Regroup {
-        from,
-        section,
-        before: rows.get(gap).copied().flatten(),
-    });
-    Some(NavDrop {
-        gap,
-        retarget: gap != proposed || onto,
-        moves,
-    })
-}
-
-#[cfg(test)]
-mod nav_gap_tests {
-    use super::{NavDrop, NavMove, regroup_gap, reorder_gap};
-
-    /// 0 today, 1 [news], 2 a, 3 b, 4 e, 5 [tech], 6 c, 7 d, 8 [smart], 9 starred: items 0..=6.
-    const ROWS: [Option<usize>; 10] = [
-        Some(0),
-        None,
-        Some(1),
-        Some(2),
-        Some(3),
-        None,
-        Some(4),
-        Some(5),
-        None,
-        Some(6),
-    ];
-    /// The feeds move; today and starred are fixed.
-    const MOVABLE: [bool; 7] = [false, true, true, true, true, true, false];
-    const SORTED: [bool; 7] = [false, true, true, true, true, true, false];
-    const UNSORTED: [bool; 7] = [false; 7];
-
-    fn regroup(from: usize, section: usize, before: Option<usize>) -> NavMove {
-        NavMove::Regroup {
-            from,
-            section,
-            before,
-        }
-    }
-
-    #[test]
-    fn regroup_gaps_name_the_section_above_and_the_row_below() {
-        let at = |from_row, gap| regroup_gap(&ROWS, &MOVABLE, &SORTED, from_row, gap, false);
-        // a, into tech's first gap: before c.
-        assert_eq!(
-            at(2, 6),
-            Some(NavDrop {
-                gap: 6,
-                retarget: false,
-                moves: Some(regroup(1, 4, Some(4))),
-            })
-        );
-        // c, into the gap above tech's header: the end of news.
-        assert_eq!(at(6, 5).and_then(|d| d.moves), Some(regroup(4, 1, None)));
-        // a, between c and d, and at tech's end above smart's header.
-        assert_eq!(at(2, 7).and_then(|d| d.moves), Some(regroup(1, 4, Some(5))));
-        assert_eq!(at(2, 8).and_then(|d| d.moves), Some(regroup(1, 4, None)));
-    }
-
-    #[test]
-    fn regroup_gaps_skip_fixed_sections_fixed_rows_and_a_sorted_rows_own_section() {
-        let at = |from_row, gap| regroup_gap(&ROWS, &MOVABLE, &SORTED, from_row, gap, false);
-        // Smart holds starred, and the rows above the first header hold today.
-        for gap in [0, 1, 9, 10] {
-            assert_eq!(at(2, gap), None, "gap {gap}");
-        }
-        // A sorted row's own section offers no gap, its own place included.
-        for gap in [2, 3, 4, 5] {
-            assert_eq!(at(2, gap), None, "gap {gap}");
-        }
-        // Fixed rows and headers never drag.
-        assert_eq!(at(0, 6), None);
-        assert_eq!(at(1, 6), None);
-        assert_eq!(at(9, 6), None);
-    }
-
-    #[test]
-    fn regroup_gaps_reorder_an_unsorted_row_in_its_own_section() {
-        let at = |from_row, gap| regroup_gap(&ROWS, &MOVABLE, &UNSORTED, from_row, gap, false);
-        // a, between b and e.
-        assert_eq!(at(2, 4).and_then(|d| d.moves), Some(regroup(1, 1, Some(3))));
-        // a, at news's end above tech's header.
-        assert_eq!(at(2, 5).and_then(|d| d.moves), Some(regroup(1, 1, None)));
-        // Back in place, either side of itself: a drop that reports nothing.
-        for gap in [2, 3] {
-            let drop = at(2, gap).expect("offered");
-            assert_eq!(drop.moves, None, "gap {gap}");
-        }
-    }
-
-    #[test]
-    fn regroup_drops_onto_a_row_move_to_a_gap() {
-        // Onto tech's header: its first gap. Onto d: the gap above d.
-        assert_eq!(
-            regroup_gap(&ROWS, &MOVABLE, &SORTED, 2, 5, true),
-            Some(NavDrop {
-                gap: 6,
-                retarget: true,
-                moves: Some(regroup(1, 4, Some(4))),
-            })
-        );
-        assert_eq!(
-            regroup_gap(&ROWS, &MOVABLE, &SORTED, 2, 7, true),
-            Some(NavDrop {
-                gap: 7,
-                retarget: true,
-                moves: Some(regroup(1, 4, Some(5))),
-            })
-        );
-    }
-
-    #[test]
-    fn regroup_offers_nothing_above_a_leading_header() {
-        // 0 [news], 1 a, 2 [tech], 3 b.
-        let rows = [None, Some(0), None, Some(1)];
-        let movable = [true, true];
-        let at = |gap| regroup_gap(&rows, &movable, &[false, false], 1, gap, false);
-        assert_eq!(at(0), None);
-        assert_eq!(at(1).map(|d| d.moves), Some(None));
-        assert_eq!(at(2).map(|d| d.moves), Some(None));
-        assert_eq!(at(3).and_then(|d| d.moves), Some(regroup(0, 1, Some(1))));
-        assert_eq!(at(4).and_then(|d| d.moves), Some(regroup(0, 1, None)));
-    }
-
-    #[test]
-    fn reorder_gaps_clamp_to_the_run() {
-        // a past the run's end lands at its end: e's place.
-        assert_eq!(
-            reorder_gap(&ROWS, &MOVABLE, 2, 9, false),
-            Some(NavDrop {
-                gap: 5,
-                retarget: true,
-                moves: Some(NavMove::Reorder { from: 1, to: 3 }),
-            })
-        );
-        // Back in place.
-        assert_eq!(
-            reorder_gap(&ROWS, &MOVABLE, 2, 3, false).map(|d| d.moves),
-            Some(None)
-        );
-        // b above the run's start lands at a's place; a fixed row offers nothing.
-        assert_eq!(
-            reorder_gap(&ROWS, &MOVABLE, 3, 0, false).and_then(|d| d.moves),
-            Some(NavMove::Reorder { from: 2, to: 1 })
-        );
-        assert_eq!(reorder_gap(&ROWS, &MOVABLE, 0, 3, false), None);
     }
 }
 
@@ -11732,6 +11509,9 @@ impl Toolkit for AppKit {
                     outline.setIndentationPerLevel(0.0);
                     // Drag-to-reorder within this sidebar only (docs/navigation.md): rows that
                     // cannot move offer no drag, so registering costs a plain sidebar nothing.
+                    // The outline refuses the drag before it begins (`can_drag_rows`), since
+                    // the Gap feedback hides a row at the first move, ahead of asking for its
+                    // pasteboard writer.
                     outline.registerForDraggedTypes(
                         &objc2_foundation::NSArray::from_retained_slice(&[NSString::from_str(
                             DAY_NAV_PASTEBOARD_TYPE,
@@ -13843,10 +13623,13 @@ impl Toolkit for AppKit {
     fn focus(&mut self, h: &Handle, _node: NodeId, focused: bool) {
         let Some(window) = h.window() else { return };
         // A list's public handle is its scroll view; keyboard focus belongs to the table.
+        // A text area's is its scroll view too, and the keyboard goes to the text view in it.
         let list = list_entry(ptr_of(h));
-        let responder: &NSResponder = match &list {
-            Some((table, _)) => table,
-            None => h,
+        let editor = textarea::text_view(h);
+        let responder: &NSResponder = match (&list, &editor) {
+            (Some((table, _)), _) => table,
+            (None, Some(text)) => text,
+            (None, None) => h,
         };
         let responder_ptr = std::ptr::from_ref::<NSResponder>(responder) as usize;
         if focused {

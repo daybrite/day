@@ -586,6 +586,10 @@ pub struct SwiftPackageDecl {
     pub revision: Option<String>,
     #[serde(default)]
     pub products: Vec<String>,
+    /// `false` keeps daybrite/actions' native-deps check from proposing newer versions. The
+    /// build does not read it.
+    #[serde(default)]
+    pub updates: Option<bool>,
 }
 
 impl SwiftPackageDecl {

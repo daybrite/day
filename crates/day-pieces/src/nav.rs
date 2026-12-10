@@ -2752,9 +2752,9 @@ impl<K: Route, S: Binding<K>> Nav<S, K> {
     /// Enable dragging within contiguous runs of eligible sidebar items. Fixed items and
     /// section headers cannot be crossed. The callback receives the moved key and the key
     /// whose position it takes (indices refer to the order before removal).
-    /// Uses the shared list reorder driver where `Cap::NavReorder` supports it; otherwise
-    /// retains the native navigation widget. UIKit navigation remains fixed even though
-    /// content lists support dragging. Tab/rail chrome remains fixed. Persist the order in the callback's backing data.
+    /// Where `Cap::NavReorder` is Native the toolkit's own sidebar drags its rows; where it is
+    /// Emulated the shared list reorder driver stands in for the sidebar. Tab/rail chrome
+    /// remains fixed. Persist the order in the callback's backing data.
     pub fn reorder_items(
         mut self,
         eligible: impl Fn(&K) -> bool + 'static,
@@ -3940,6 +3940,14 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                     Boundary::No,
                 );
                 mh.set(Some(node));
+                // A sidebar that drags its own rows carries the stand-in list's name, and it is
+                // still the nav menu: it answers to that name too, so a script that selects a
+                // row of `nav_menu` reads the same whether or not the rows drag.
+                if reorders_natively {
+                    with_tree(|t| {
+                        t.set_id_alias(node, day_core::id!(nav_menu).as_str().to_owned());
+                    });
+                }
                 // The dayscript `reorder` step drives this sidebar in the rows the stand-in list
                 // has, section headers counted, so one script reorders both.
                 match native_reorder.clone() {
@@ -6626,6 +6634,91 @@ pub(crate) mod conformance {
                 Boundary::No,
             )
         })
+    }
+
+    // The reorder case's feeds, in the order its app keeps them.
+    thread_local! {
+        static REORDERED: std::cell::RefCell<Vec<String>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// A sidebar row moves among the rows that drag and no further: a section header and a
+    /// fixed row end the run. The script's `reorder` counts the rows with their headers, on a
+    /// sidebar that drags its own rows and on the list that stands in for one, and the
+    /// sidebar still selects a row afterwards.
+    #[day_macros::test(day_core)]
+    fn nav_sidebar_reorders() -> Case {
+        Case::new()
+            .proves(kinds::NAV_MENU)
+            .proves_cap(Cap::NavReorder)
+            .requires(Cap::NavReorder)
+            .page(|| {
+                let feeds = Signal::new(vec!["a".to_string(), "b".to_string(), "c".to_string()]);
+                REORDERED.with(|rows| rows.replace(feeds.get_untracked()));
+                nav(Signal::new("today".to_string()))
+                    .style(NavStyle::Sidebar)
+                    .item("today".to_string(), "Today", || {
+                        label("Page today").id(day_core::id!(page_today))
+                    })
+                    .section(
+                        "Feeds",
+                        nav_items(
+                            move || feeds.get(),
+                            |key: &String| item(key.clone(), format!("Feed {key}")),
+                        ),
+                    )
+                    .section(
+                        "Kept",
+                        item("starred".to_string(), "Starred").page(|| label("Page starred")),
+                    )
+                    .destination(|key: &String| {
+                        label(format!("Page {key}")).id(day_core::id!(page_feed))
+                    })
+                    .reorder_items(
+                        |key: &String| key.len() == 1,
+                        move |moved, target| {
+                            feeds.update(|rows| {
+                                let from = rows.iter().position(|key| *key == moved);
+                                let to = rows.iter().position(|key| *key == target);
+                                if let (Some(from), Some(to)) = (from, to) {
+                                    let row = rows.remove(from);
+                                    rows.insert(to, row);
+                                }
+                            });
+                            REORDERED.with(|rows| rows.replace(feeds.get_untracked()));
+                        },
+                    )
+            })
+            .drive(|d: Drive| async move {
+                let order = || REORDERED.with(|rows| rows.borrow().join(" "));
+                // The rows with their headers: 0 today, 1 [Feeds], 2 a, 3 b, 4 c, 5 [Kept],
+                // 6 starred.
+                d.reorder("nav_reorder_list", 2, 4).await?;
+                d.wait_idle().await?;
+                d.check(
+                    order() == "b c a",
+                    &format!("a at its run's end: {}", order()),
+                )?;
+                d.reorder("nav_reorder_list", 4, 3).await?;
+                d.wait_idle().await?;
+                d.check(
+                    order() == "b a c",
+                    &format!("a between b and c: {}", order()),
+                )?;
+                let refused = d.reorder("nav_reorder_list", 2, 6).await.is_err();
+                d.check(refused, "a header ends the run")?;
+                let refused = d.reorder("nav_reorder_list", 0, 3).await.is_err();
+                d.check(refused, "a fixed row stays put")?;
+                d.check(order() == "b a c", &format!("refused moves: {}", order()))?;
+                // A sidebar that drags its own rows is the navigation list by its fixed name
+                // too, where a select counts destinations: 0 today, 1 b, 2 a, 3 c.
+                if day_core::capability(Cap::NavReorder) == day_spec::Support::Native {
+                    d.select("nav_menu", 3).await?;
+                } else {
+                    d.navigate("c").await?;
+                }
+                d.assert_text("page_feed", "Page c").await
+            })
     }
 
     // The heights the half-sheet cases compare: the page's, and the cover content's.

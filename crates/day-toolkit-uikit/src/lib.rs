@@ -925,8 +925,10 @@ mod imp {
         UINavigationBarDelegate, UINavigationController, UINavigationItem,
     };
     use objc2_ui_kit::{
-        UICollectionViewDataSource, UICollectionViewDelegate, UIScrollViewDelegate,
-        UITableViewDataSource, UITableViewDelegate, UITableViewDragDelegate,
+        UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDragDelegate,
+        UICollectionViewDropCoordinator, UICollectionViewDropDelegate, UICollectionViewDropItem,
+        UIDropSession, UIScrollViewDelegate, UITableViewDataSource, UITableViewDelegate,
+        UITableViewDragDelegate,
     };
     use objc2_ui_kit::{
         UIGestureRecognizer, UIGestureRecognizerState, UIPanGestureRecognizer,
@@ -946,6 +948,7 @@ mod imp {
     use objc2_ui_kit::UIDocumentPickerMode;
     use objc2_ui_kit::{UIDocumentPickerDelegate, UIDocumentPickerViewController};
 
+    use day_spec::nav_drag::{GapDrop, GapMove, regroup_gap, reorder_gap};
     use day_spec::props::*;
     use day_spec::{
         A11yProps, AnimSpec, Builtin, Cap, Cursor, Curve, DrawOp, Edges, Event, EventSink, Font,
@@ -9493,6 +9496,24 @@ mod imp {
         /// Whether the LAYOUT currently draws headings — it is baked in at construction, so a
         /// data-driven set that changes the answer has to install a new one.
         headers: std::cell::Cell<bool>,
+        /// Which rows drag to reorder (`NavMenuProps::movable`); empty when none do.
+        movable: RefCell<Vec<bool>>,
+        /// Movable rows may cross section headings (`NavMenuProps::regroup`); set at creation.
+        regroup: std::cell::Cell<bool>,
+        /// Which movable rows keep their section's sorted order (`NavMenuProps::sorted`).
+        sorted: RefCell<Vec<bool>>,
+        /// The row this list's drag lifted last, which a drop of that session moves.
+        lifted: std::cell::Cell<Option<usize>>,
+        /// The place the last drop proposal chose where UIKit named none (`drop_place`). The
+        /// drop lands there: UIKit's coordinator reports some other place for it.
+        unnamed: std::cell::Cell<Option<(usize, usize)>>,
+        /// A drop this list showed before the app answered it, as (from, to) rows: the move
+        /// to take back if the drag ends and the app has sent no rows.
+        settling: std::cell::Cell<Option<(usize, usize)>>,
+        /// Rows arrived while a drag was under way: the list reloads when the drag ends.
+        held_reload: std::cell::Cell<bool>,
+        /// The selection to put back after that reload.
+        held_selected: std::cell::Cell<Option<usize>>,
     }
 
     define_class!(
@@ -9725,7 +9746,199 @@ mod imp {
                 }
             }
         }
+
+        // --- drag-to-reorder (docs/navigation.md "Reordering sidebar destinations"): the
+        // list's own drag and drop. A long press lifts a movable row, the list opens the gap
+        // under the finger, and the drop reports the move; the app's data change brings the
+        // new order back as `NavMenuPatch::Items`. A row's context menu still opens on the
+        // same long press, and UIKit turns it into the drag when the finger moves.
+
+        unsafe impl UICollectionViewDragDelegate for DayNavTableData {
+            #[unsafe(method_id(collectionView:itemsForBeginningDragSession:atIndexPath:))]
+            fn items_for_drag(
+                &self,
+                _cv: &objc2_ui_kit::UICollectionView,
+                _session: &ProtocolObject<dyn objc2_ui_kit::UIDragSession>,
+                index_path: &objc2_foundation::NSIndexPath,
+            ) -> Retained<objc2_foundation::NSArray<objc2_ui_kit::UIDragItem>> {
+                // (Closure body: define_class converts only the tail expression.)
+                let items = || {
+                    let row = self
+                        .row_of(index_path.section() as usize, index_path.item() as usize)
+                        .filter(|row| self.is_movable(*row));
+                    let Some(row) = row else {
+                        // No items, no drag: a fixed row stays put.
+                        return objc2_foundation::NSArray::new();
+                    };
+                    self.ivars().lifted.set(Some(row));
+                    // An empty provider: nothing leaves the list.
+                    let provider = objc2_foundation::NSItemProvider::new();
+                    let item = objc2_ui_kit::UIDragItem::initWithItemProvider(
+                        objc2_ui_kit::UIDragItem::alloc(self.mtm()),
+                        &provider,
+                    );
+                    objc2_foundation::NSArray::from_retained_slice(&[item])
+                };
+                day_spec::ffi_guard::contain(objc2_foundation::NSArray::new(), items)
+            }
+
+            /// The drag is over, on the dragging side (`finish_drag_later`).
+            #[unsafe(method(collectionView:dragSessionDidEnd:))]
+            fn drag_ended(
+                &self,
+                cv: &objc2_ui_kit::UICollectionView,
+                _session: &ProtocolObject<dyn objc2_ui_kit::UIDragSession>,
+            ) {
+                day_spec::ffi_guard::contain((), || {
+                    self.ivars().lifted.set(None);
+                    self.ivars().unnamed.set(None);
+                    self.finish_drag_later(cv);
+                });
+            }
+
+            /// The row moves within this list only.
+            #[unsafe(method(collectionView:dragSessionIsRestrictedToDraggingApplication:))]
+            fn drag_stays_in_app(
+                &self,
+                _cv: &objc2_ui_kit::UICollectionView,
+                _session: &ProtocolObject<dyn objc2_ui_kit::UIDragSession>,
+            ) -> bool {
+                true
+            }
+        }
+
+        unsafe impl UICollectionViewDropDelegate for DayNavTableData {
+            /// Only a drag this list began: nothing from another view or app drops here.
+            #[unsafe(method(collectionView:canHandleDropSession:))]
+            fn can_handle_drop(
+                &self,
+                _cv: &objc2_ui_kit::UICollectionView,
+                session: &ProtocolObject<dyn objc2_ui_kit::UIDropSession>,
+            ) -> bool {
+                session.localDragSession().is_some() && self.ivars().lifted.get().is_some()
+            }
+
+            #[unsafe(method_id(collectionView:dropSessionDidUpdate:withDestinationIndexPath:))]
+            fn drop_proposal(
+                &self,
+                cv: &objc2_ui_kit::UICollectionView,
+                session: &ProtocolObject<dyn objc2_ui_kit::UIDropSession>,
+                dest: Option<&objc2_foundation::NSIndexPath>,
+            ) -> Retained<objc2_ui_kit::UICollectionViewDropProposal> {
+                let lands = day_spec::ffi_guard::contain(false, || {
+                    let place = self.drop_place(cv, session, dest);
+                    self.ivars().unnamed.set(place.filter(|_| dest.is_none()));
+                    place.and_then(|place| self.nav_drop(place)).is_some()
+                });
+                let proposal = objc2_ui_kit::UICollectionViewDropProposal::alloc(self.mtm());
+                if lands && dest.is_some() {
+                    objc2_ui_kit::UICollectionViewDropProposal::initWithDropOperation_intent(
+                        proposal,
+                        objc2_ui_kit::UIDropOperation::Move,
+                        objc2_ui_kit::UICollectionViewDropIntent::InsertAtDestinationIndexPath,
+                    )
+                } else if lands {
+                    // A place UIKit did not name has no gap of UIKit's to open.
+                    objc2_ui_kit::UICollectionViewDropProposal::initWithDropOperation(
+                        proposal,
+                        objc2_ui_kit::UIDropOperation::Move,
+                    )
+                } else {
+                    objc2_ui_kit::UICollectionViewDropProposal::initWithDropOperation(
+                        proposal,
+                        objc2_ui_kit::UIDropOperation::Cancel,
+                    )
+                }
+            }
+
+            /// The drag is over, on the dropping side, which UIKit ends last after a drop
+            /// (`finish_drag_later`).
+            #[unsafe(method(collectionView:dropSessionDidEnd:))]
+            fn drop_ended(
+                &self,
+                cv: &objc2_ui_kit::UICollectionView,
+                _session: &ProtocolObject<dyn UIDropSession>,
+            ) {
+                day_spec::ffi_guard::contain((), || self.finish_drag_later(cv));
+            }
+
+            #[unsafe(method(collectionView:performDropWithCoordinator:))]
+            fn perform_drop(
+                &self,
+                cv: &objc2_ui_kit::UICollectionView,
+                coordinator: &ProtocolObject<dyn objc2_ui_kit::UICollectionViewDropCoordinator>,
+            ) {
+                day_spec::ffi_guard::contain((), || {
+                    let named = coordinator.destinationIndexPath();
+                    let chosen = self.ivars().unnamed.take();
+                    let Some(dest) = chosen
+                        .or_else(|| self.drop_place(cv, &coordinator.session(), named.as_deref()))
+                    else {
+                        return;
+                    };
+                    let Some(moves) = self.nav_drop(dest).and_then(|drop| drop.moves) else {
+                        return;
+                    };
+                    // A move within the row's own section settles in place: the rows move here
+                    // as the app is about to move them, and the lifted row lands in its new
+                    // cell. A move to another section waits for the app's rows, since which
+                    // headings remain is the app's to say.
+                    let lifted = self.ivars().lifted.get();
+                    let own = lifted.and_then(|row| Some((row, self.path_of(row)?)));
+                    if let Some((from, (section, item))) = own
+                        && section == dest.0
+                        && let Some((_, first, len)) = self.groups().get(section).cloned()
+                        && len > 0
+                    {
+                        let landed = dest.1.min(len - 1);
+                        let path = |item: usize| {
+                            objc2_foundation::NSIndexPath::indexPathForItem_inSection(
+                                item as isize,
+                                section as isize,
+                            )
+                        };
+                        let (source, target) = (path(item), path(landed));
+                        self.move_row(from, first + landed);
+                        self.ivars().settling.set(Some((from, first + landed)));
+                        let updates = block2::StackBlock::new(|| {
+                            cv.moveItemAtIndexPath_toIndexPath(&source, &target);
+                        });
+                        cv.performBatchUpdates_completion(Some(&updates), None);
+                        if let Some(dropped) = coordinator.items().firstObject() {
+                            let _ = coordinator
+                                .dropItem_toItemAtIndexPath(&dropped.dragItem(), &target);
+                        }
+                    }
+                    let event = match moves {
+                        GapMove::Reorder { from, to } => Event::ListReorder { from, to },
+                        GapMove::Regroup {
+                            from,
+                            section,
+                            before,
+                        } => Event::NavRegroup {
+                            from,
+                            section,
+                            before,
+                        },
+                    };
+                    // After UIKit's drop returns: the app's callback changes the rows, and the
+                    // list must not reload inside its own drop.
+                    let node = self.ivars().node;
+                    dispatch2::DispatchQueue::main().exec_async(move || emit(node, event));
+                });
+            }
+        }
     );
+
+    /// Let a sidebar list drag its movable rows (docs/navigation.md "Reordering sidebar
+    /// destinations"). A list with none is left as it was.
+    fn enable_nav_drag(cv: &objc2_ui_kit::UICollectionView, data: &DayNavTableData) {
+        // The view holds both delegates weakly; `NAV_MENUS` keeps `data` while it lives.
+        cv.setDragDelegate(Some(ProtocolObject::from_ref(data)));
+        cv.setDropDelegate(Some(ProtocolObject::from_ref(data)));
+        // A phone's lists do not lift rows until asked to; an iPad's do.
+        cv.setDragInteractionEnabled(true);
+    }
 
     /// Load a bundled image by NAME for a nav/tab icon (docs/navigation.md): by-name from the
     /// `DayPieces` asset catalog first — the reliable iOS path, same as the `image()` piece — then a
@@ -9989,6 +10202,14 @@ mod imp {
                 menus: RefCell::new(menus.to_vec()),
                 sections: RefCell::new(sections.to_vec()),
                 headers: std::cell::Cell::new(sections.iter().any(std::option::Option::is_some)),
+                movable: RefCell::new(Vec::new()),
+                regroup: std::cell::Cell::new(false),
+                sorted: RefCell::new(Vec::new()),
+                lifted: std::cell::Cell::new(None),
+                unnamed: std::cell::Cell::new(None),
+                settling: std::cell::Cell::new(None),
+                held_reload: std::cell::Cell::new(false),
+                held_selected: std::cell::Cell::new(None),
             });
             // SAFETY: `this` is a fresh DayNavTableData with ivars set; NSObject's `init` takes no
             // arguments and returns the initialized object.
@@ -10064,6 +10285,176 @@ mod imp {
                 .find_map(|(s, (_, first, len))| {
                     (row >= *first && row < first + len).then_some((s, row - first))
                 })
+        }
+
+        /// Move row `from` to row `to` of its own section, in every per-row array. The
+        /// headings stay where they are: a heading belongs to its section's first place,
+        /// whichever row stands there.
+        fn move_row(&self, from: usize, to: usize) {
+            fn shift<T>(rows: &RefCell<Vec<T>>, from: usize, to: usize) {
+                let mut rows = rows.borrow_mut();
+                if from < rows.len() && to < rows.len() {
+                    let row = rows.remove(from);
+                    rows.insert(to, row);
+                }
+            }
+            let iv = self.ivars();
+            shift(&iv.items, from, to);
+            shift(&iv.icons, from, to);
+            shift(&iv.tints, from, to);
+            shift(&iv.menus, from, to);
+            shift(&iv.badges, from, to);
+            shift(&iv.badge_icons, from, to);
+            shift(&iv.badge_tints, from, to);
+            shift(&iv.movable, from, to);
+            shift(&iv.sorted, from, to);
+            // Where a row stands after the move, for the lists that name rows by index.
+            let moved = |row: usize| {
+                if row == from {
+                    to
+                } else if from < row && row <= to {
+                    row - 1
+                } else if to <= row && row < from {
+                    row + 1
+                } else {
+                    row
+                }
+            };
+            for (row, _) in iv.icon_progress.borrow_mut().iter_mut() {
+                *row = moved(*row);
+            }
+            for row in iv.badge_spinner.borrow_mut().iter_mut() {
+                *row = moved(*row);
+            }
+        }
+
+        /// Settle the list once UIKit has let go of a drag. A drag ends twice, as a drag and
+        /// as a drop, and inside each of those calls UIKit still counts it as under way and
+        /// discards a reload. So each end asks again on the main loop's next turn, and the
+        /// list settles on the first turn that finds neither.
+        fn finish_drag_later(&self, cv: &objc2_ui_kit::UICollectionView) {
+            let later = dispatch2::MainThreadBound::new((self.retain(), cv.retain()), self.mtm());
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                let mtm = MainThreadMarker::new().expect("dispatched to main");
+                let (data, cv) = later.into_inner(mtm);
+                day_spec::ffi_guard::contain((), || data.finish_drag(&cv));
+            });
+        }
+
+        /// After a drag: take back a move the app did not answer, and show the rows that
+        /// arrived while UIKit was settling the drop.
+        fn finish_drag(&self, cv: &objc2_ui_kit::UICollectionView) {
+            if cv.hasActiveDrag() || cv.hasActiveDrop() {
+                return;
+            }
+            let unanswered = self.ivars().settling.take();
+            if let Some((from, to)) = unanswered {
+                self.move_row(to, from);
+            }
+            let held = self.ivars().held_reload.take();
+            if unanswered.is_none() && !held {
+                return;
+            }
+            let selected = if held {
+                self.ivars().held_selected.take()
+            } else {
+                cv.indexPathsForSelectedItems()
+                    .and_then(|paths| paths.firstObject())
+                    .and_then(|p| self.row_of(p.section() as usize, p.item() as usize))
+            };
+            cv.reloadData();
+            select_nav_path(cv, selected.and_then(|row| self.path_of(row)));
+        }
+
+        fn is_movable(&self, row: usize) -> bool {
+            self.ivars()
+                .movable
+                .borrow()
+                .get(row)
+                .copied()
+                .unwrap_or(false)
+        }
+
+        /// Where a drop lands, as (section, item). UIKit names the item under the finger, and
+        /// no place at all in the space between sections or under the last row. There the row
+        /// lands at the end of the section above, the choice Apple's own samples make for a
+        /// drop on no item.
+        fn drop_place(
+            &self,
+            cv: &objc2_ui_kit::UICollectionView,
+            session: &ProtocolObject<dyn UIDropSession>,
+            named: Option<&objc2_foundation::NSIndexPath>,
+        ) -> Option<(usize, usize)> {
+            if let Some(path) = named {
+                return Some((path.section() as usize, path.item() as usize));
+            }
+            let finger = objc2_ui_kit::UIDragDropSession::locationInView(session, cv).y;
+            // The last section whose last row ends above the finger.
+            self.groups()
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(section, (_, _, len))| {
+                    let last = len.checked_sub(1)?;
+                    let path = objc2_foundation::NSIndexPath::indexPathForItem_inSection(
+                        last as isize,
+                        section as isize,
+                    );
+                    let frame = cv.layoutAttributesForItemAtIndexPath(&path)?.frame();
+                    (frame.origin.y + frame.size.height <= finger).then_some((section, *len))
+                })
+        }
+
+        /// What a drop of the lifted row at `dest` (section, item) reports, by the nav's rules
+        /// (`day_spec::nav_drag`), or `None` where the row may not land.
+        ///
+        /// The rules read a gap among the list's rows with its headings counted. UIKit names
+        /// the place the row takes once it has left its own, so in the row's own section an
+        /// item past the row's is the gap below that item, and anywhere else it is the gap
+        /// above the item (or past the section's last row).
+        fn nav_drop(&self, dest: (usize, usize)) -> Option<GapDrop> {
+            let from = self.ivars().lifted.get()?;
+            let groups = self.groups();
+            let mut rows: Vec<Option<usize>> = Vec::new();
+            for (title, first, len) in &groups {
+                if title.is_some() {
+                    rows.push(None);
+                }
+                rows.extend((*first..first + len).map(Some));
+            }
+            let shown = |row: usize| rows.iter().position(|r| *r == Some(row));
+            let from_row = shown(from)?;
+            let (own, lifted_item) = self.path_of(from)?;
+            let (section, item) = dest;
+            let (_, first, len) = *groups.get(section)?;
+            let gap = if section == own {
+                let item = item.min(len.checked_sub(1)?);
+                match item.cmp(&lifted_item) {
+                    std::cmp::Ordering::Equal => from_row,
+                    std::cmp::Ordering::Greater => shown(first + item)? + 1,
+                    std::cmp::Ordering::Less => shown(first + item)?,
+                }
+            } else if item >= len {
+                shown(first + len.checked_sub(1)?)? + 1
+            } else {
+                shown(first + item)?
+            };
+            let movable = self.ivars().movable.borrow();
+            let drop = if self.ivars().regroup.get() {
+                regroup_gap(
+                    &rows,
+                    &movable,
+                    &self.ivars().sorted.borrow(),
+                    from_row,
+                    gap,
+                    false,
+                )
+            } else {
+                reorder_gap(&rows, &movable, from_row, gap, false)
+            }?;
+            // UIKit opens the gap under the finger and has no way to move it, so a place the
+            // rules would move the drop away from is no place to drop.
+            (!drop.retarget).then_some(drop)
         }
 
         /// Data-driven rows changed (`NavMenuPatch::Items`): swap labels/icons in place.
@@ -16259,6 +16650,9 @@ mod imp {
                 // UITableView's own drag pipeline: long-press lift + gap, in and out of
                 // editing mode.
                 | Cap::ListReorder
+                // The sidebar list's own drag and drop: a long press lifts a movable row and
+                // the list opens the gap it lands in (docs/navigation.md).
+                | Cap::NavReorder
                 // UITableView reuses queued cells and discards surplus ones; a discarded
                 // `DayListCell` releases the row Day built in it from `dealloc`, so the rows
                 // alive stay bounded by the table's own pool (docs/list.md).
@@ -16737,6 +17131,12 @@ mod imp {
                         // show through is what puts the rows on it rather than on a white sheet.
                         table.setBackgroundColor(Some(&objc2_ui_kit::UIColor::clearColor()));
                         table.reloadData();
+                    }
+                    data.ivars().movable.borrow_mut().clone_from(&p.movable);
+                    data.ivars().regroup.set(p.regroup);
+                    data.ivars().sorted.borrow_mut().clone_from(&p.sorted);
+                    if p.movable.contains(&true) {
+                        enable_nav_drag(&table, &data);
                     }
                     // The selection the model already carries (docs/navigation.md). A rebuilt
                     // sidebar — a language change, a data-driven item set — has to come back
@@ -17461,6 +17861,8 @@ mod imp {
                         selected,
                         sections,
                         rows_changed,
+                        movable,
+                        sorted,
                         ..
                     }) = patch.downcast_ref::<NavMenuPatch>()
                     {
@@ -17477,6 +17879,16 @@ mod imp {
                                     sections,
                                 );
                                 *n = items.len();
+                                data.ivars().movable.borrow_mut().clone_from(movable);
+                                data.ivars().sorted.borrow_mut().clone_from(sorted);
+                                // The app's rows are in: a drop shown ahead of them is settled.
+                                data.ivars().settling.set(None);
+                                if let Some(cv) = h.downcast_ref::<objc2_ui_kit::UICollectionView>()
+                                    && movable.contains(&true)
+                                    && cv.dragDelegate().is_none()
+                                {
+                                    enable_nav_drag(cv, data);
+                                }
                                 if let Some(cv) = h.downcast_ref::<objc2_ui_kit::UICollectionView>()
                                 {
                                     // Header mode is baked into the LAYOUT, so a data-driven set
@@ -17514,6 +17926,13 @@ mod imp {
                                                 );
                                             };
                                         }
+                                    } else if cv.hasActiveDrag() || cv.hasActiveDrop() {
+                                        // UIKit is still settling a drop of this list, and a
+                                        // reload under it is lost: the list goes back to the
+                                        // rows it held when the drag began. Reload once the
+                                        // drag has ended (`finish_drag`).
+                                        data.ivars().held_reload.set(true);
+                                        data.ivars().held_selected.set(*selected);
                                     } else {
                                         cv.reloadData();
                                         // Resolved from this data source, which the borrow

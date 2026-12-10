@@ -1,0 +1,26 @@
+# Copyright © The Daybrite Project
+# SPDX-License-Identifier: MPL-2.0
+
+name: native-deps
+
+# Pull requests for newer releases of the Maven artifacts and Swift packages this repository's
+# manifests declare (gradle-dependencies, swift-packages), which Dependabot cannot see. The shared
+# workflow (daybrite/actions' daydeps.yml) opens one per Swift package and one per Maven artifact
+# family, as the daybrite GitHub App so that CI runs on them. See
+# https://github.com/daybrite/actions#native-dependency-updates
+on:
+  schedule:
+    - cron: "15 5 * * *" # 05:15 Eastern; Linux runners only.
+      timezone: America/New_York
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-deps:
+    uses: daybrite/actions/.github/workflows/daydeps.yml@v1
+    secrets: inherit
+    with:
+      # No Day.toml here names these targets; ci.yml builds Day-Showcase on them.
+      ci-targets: android-material ios-uikit macos-appkit

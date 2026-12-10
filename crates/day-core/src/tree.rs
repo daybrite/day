@@ -123,6 +123,8 @@ pub struct NodeData<H> {
     /// which fires no reactive `id_of` and re-runs no static `.id()`), so the parked id is what
     /// `restore_subtree_ids` hands back on rebind.
     pub parked_id: Option<String>,
+    /// A second name lookups answer to (`TreeOps::set_id_alias`).
+    pub id_alias: Option<String>,
     /// Accumulated accessibility annotations (§13): merged from the piece default, `.a11y()`,
     /// and `.id()`. Stored so each `set_a11y` re-applies the full picture and `a11y_audit`
     /// (§14.2) can diff the native tree against Day's own expectation.
@@ -296,6 +298,7 @@ impl<B: Toolkit> Tree<B> {
             scope: Scope::root(),
             id: None,
             parked_id: None,
+            id_alias: None,
             a11y: A11yProps::default(),
             cache: Vec::new(),
             baseline_cache: None,
@@ -557,6 +560,7 @@ impl<B: Toolkit> Tree<B> {
             scope,
             id: None,
             parked_id: None,
+            id_alias: None,
             a11y: A11yProps::default(),
             cache: Vec::new(),
             baseline_cache: None,
@@ -1216,6 +1220,11 @@ pub trait TreeOps {
     fn set_element_target(&mut self, outer: RNode, target: RNode);
     fn element_target(&self, node: RNode) -> RNode;
     fn set_id(&mut self, node: RNode, id: String);
+    /// Give `node` a second name that `find_by_id` answers to, beside its `.id()`. For a node
+    /// that stands for two things a script may ask for: a sidebar that drags its own rows is
+    /// the nav menu and the reorderable list at once (docs/navigation.md). The node's own id
+    /// stays what `node_id` and the accessibility identifier report.
+    fn set_id_alias(&mut self, node: RNode, alias: String);
     /// Families attached at least once, including subsequently disposed/recycled nodes.
     fn mounted_id_families(&self) -> Vec<String>;
     /// Merge non-default grid cell facts onto a node's [`Flex`]: what the `.grid_span`/
@@ -1858,6 +1867,7 @@ impl<B: Toolkit> TreeOps for Tree<B> {
             scope,
             id: None,
             parked_id: None,
+            id_alias: None,
             a11y: A11yProps::default(),
             cache: Vec::new(),
             baseline_cache: None,
@@ -2091,6 +2101,13 @@ impl<B: Toolkit> TreeOps for Tree<B> {
 
     fn mounted_id_families(&self) -> Vec<String> {
         self.mounted_id_families.iter().cloned().collect()
+    }
+    fn set_id_alias(&mut self, node: RNode, alias: String) {
+        if let Some(n) = self.nodes.get_mut(node) {
+            self.mounted_id_families
+                .insert(crate::element_id::family_of(&alias).to_owned());
+            n.id_alias = Some(alias);
+        }
     }
     fn set_id(&mut self, node: RNode, id: String) {
         if self.nodes.contains_key(node) {
@@ -2976,7 +2993,7 @@ impl<B: Toolkit> TreeOps for Tree<B> {
         );
         let mut fallback = None;
         for (key, node) in &self.nodes {
-            if node.id.as_deref() != Some(id) {
+            if node.id.as_deref() != Some(id) && node.id_alias.as_deref() != Some(id) {
                 continue;
             }
             fallback.get_or_insert(key);
@@ -3143,6 +3160,7 @@ impl<B: Toolkit> TreeOps for Tree<B> {
             scope: Scope::root(),
             id: None,
             parked_id: None,
+            id_alias: None,
             a11y: A11yProps::default(),
             cache: Vec::new(),
             baseline_cache: None,

@@ -2606,6 +2606,61 @@ fn content_list_emulated_gates_detail_on_visibility() {
     );
 }
 
+/// Leaving the section with the detail open closes the detail: a route to the root, or any other
+/// write that clears the selection, takes the list and the detail off the stack together, so
+/// `detail_visible` reads `false` afterwards and the section opens on its list the next time.
+#[test]
+fn content_list_deselect_closes_an_open_detail() {
+    let sel = Signal::new(String::new());
+    let dv = Signal::new(false);
+    let probe = boot_content_list(day_spec::Support::Emulated, Size::new(400.0, 600.0), {
+        move || content_list_selector(sel, Some(dv))
+    });
+    batch(|| dv.set(true));
+    flush_sync();
+    assert_eq!(probe.find_by_kind("day.nav_page").len(), 3, "the detail");
+
+    let mark = probe.log_len();
+    assert!(day_pieces::navigate(""));
+    flush_sync();
+    assert_eq!(sel.get_untracked(), "");
+    assert_eq!(
+        probe.find_by_kind("day.nav_page").len(),
+        2,
+        "the detail's page is gone"
+    );
+    assert!(
+        probe
+            .log_since(mark)
+            .iter()
+            .any(|l| l.contains("nav list in-stack=false")),
+        "the list left the stack"
+    );
+    assert!(!dv.get_untracked(), "the detail left with its section");
+
+    // The same section again: its list, with no detail pushed over it.
+    batch(|| sel.set("about".into()));
+    flush_sync();
+    assert_eq!(probe.find_by_kind("day.nav_page").len(), 2, "the list");
+    assert!(
+        !probe
+            .find_by_kind("day.label")
+            .iter()
+            .any(|(_, w)| w.text == "about-content")
+    );
+
+    // A section and its detail opened in one edit still land on the detail.
+    batch(|| sel.set(String::new()));
+    flush_sync();
+    batch(|| {
+        sel.set("about".into());
+        dv.set(true);
+    });
+    flush_sync();
+    assert_eq!(probe.find_by_kind("day.nav_page").len(), 3);
+    assert!(dv.get_untracked());
+}
+
 /// A compact content list's commands ride its section only: another tab showing takes them off
 /// the bar, as a pushed detail does.
 #[test]

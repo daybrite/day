@@ -365,6 +365,11 @@ public final class DayBridge extends DayRuntime {
     public static native boolean nativeListCanDelete(long hostId, int index);
     /** Commit a swipe-to-delete to day; false if the guard refused. */
     public static native boolean nativeListDelete(long hostId, int index);
+    /** A sidebar row dragged to a gap among its rows (docs/navigation.md "Reordering"): the
+     *  key of the gap the row takes, its own key for a drop that changes nothing, or -1 where
+     *  it cannot drop. `commit` reports the drop to Day. The keys are `nav_drop`'s (lib.rs),
+     *  which {@link NavDrag} computes for the rows on screen. */
+    public static native int nativeNavDrop(long id, int from, int key, boolean commit);
 
     /** Cross-thread → main-thread door for day's scheduler/Setter (§3.3). */
     public static void postMain(final long token) {
@@ -5278,6 +5283,8 @@ public final class DayBridge extends DayRuntime {
     private static final class DayRefreshNavigationView extends NavigationView {
         androidx.swiperefreshlayout.widget.SwipeRefreshLayout refresh;
         ViewGroup menuList;
+        /** The rows' drag, once any row can move (setNavMenuMovable). */
+        NavDrag drag;
         DayRefreshNavigationView(android.content.Context context) { super(context); }
     }
 
@@ -5373,6 +5380,10 @@ public final class DayBridge extends DayRuntime {
     private static void fillNavMenu(NavigationView nav, String joinedItems, String joinedIcons,
             String joinedSections) {
         Menu menu = nav.getMenu();
+        // New rows answer a drop, and end a drag whose rows they replace.
+        if (nav instanceof DayRefreshNavigationView && ((DayRefreshNavigationView) nav).drag != null) {
+            ((DayRefreshNavigationView) nav).drag.reset();
+        }
         // What is checked now, so a rebuild comes back marking the same row. A data-driven
         // `.items(…)` block re-derives on its own schedule (the showcase's does it once as the
         // sidebar first paints), and `menu.clear()` takes the indicator with it. day re-applies
@@ -5437,6 +5448,397 @@ public final class DayBridge extends DayRuntime {
             if (it != null) nav.setCheckedItem(it);
         } catch (Throwable t) {
             android.util.Log.e("Day", "nav menu selection skipped", t);
+        }
+    }
+
+    /** Which rows drag (day's `NavMenuProps::movable`), one '1' or '0' per row. Best-effort,
+     *  like the other follow-ups of makeNavMenu and updateNavMenu. */
+    public static void setNavMenuMovable(View navMenu, String flags) {
+        try {
+            if (!(navMenu instanceof DayRefreshNavigationView)) return;
+            DayRefreshNavigationView nav = (DayRefreshNavigationView) navMenu;
+            boolean[] movable = new boolean[flags.length()];
+            boolean any = false;
+            for (int i = 0; i < movable.length; i++) any |= movable[i] = flags.charAt(i) == '1';
+            if (nav.drag == null) {
+                ViewGroup rows = navRecycler(nav);
+                if (!any || !(rows instanceof RecyclerView)) return;
+                nav.drag = new NavDrag(nav, (RecyclerView) rows);
+            }
+            nav.drag.movable = movable;
+        } catch (Throwable t) {
+            android.util.Log.w("day", "setNavMenuMovable (best-effort)", t);
+        }
+    }
+
+    /** The day row a sidebar cell shows, or -1 for a heading or a divider. */
+    private static int navRowOf(View child) {
+        if (!(child instanceof com.google.android.material.internal.NavigationMenuItemView)) {
+            return -1;
+        }
+        MenuItem item = ((com.google.android.material.internal.NavigationMenuItemView) child)
+                .getItemData();
+        if (item == null) return -1;
+        int row = item.getItemId() - ROW_ID_BASE;
+        return row >= 0 && row < SECTION_ID_BASE - ROW_ID_BASE ? row : -1;
+    }
+
+    /** A sidebar row dragged to a new place among its rows (docs/navigation.md "Reordering").
+     *
+     *  The list is NavigationView's own. Its adapter is private and names each row by its
+     *  position, so a row cannot move in it before day's rows do. The drag is drawn over the
+     *  list instead: the pressed row's picture follows the finger, the rows between part to
+     *  show where it will land, and on release day hears of the drop once (nativeNavDrop)
+     *  and sends the rows back in their new order, which fillNavMenu shows.
+     *
+     *  A long press lifts a row. On a row with a menu the long press opens the menu as before,
+     *  and the row lifts when the finger moves on without leaving the screen, which closes
+     *  the menu, the way an icon on the home screen behaves. */
+    private static final class NavDrag implements RecyclerView.OnItemTouchListener {
+        private static final int IDLE = 0, PRESSED = 1, ARMED = 2, DRAGGING = 3, SETTLING = 4,
+                HELD = 5;
+        final NavigationView nav;
+        final RecyclerView rows;
+        final int slop;
+        boolean[] movable = new boolean[0];
+        int state = IDLE;
+        /** The row under the finger, by day's index. Its key is `2 * from + 1`. */
+        int from = -1;
+        int pointer;
+        float downX, downY, fingerY;
+        /** The pressed row opens a menu on a long press, so it lifts later. */
+        boolean menuRow;
+        /** How far below the lifted row's top the finger holds it, and the row's height. */
+        float grab;
+        int height;
+        /** The last place asked about and day's answer: the gap the rows show. */
+        int asked, gap;
+        /** The lifted row's picture, in the list's overlay, and the row it stands for. */
+        View lifted;
+        View hidden;
+        /** Where each parted row is heading, so a row moves once per change. */
+        final java.util.WeakHashMap<View, Float> shifted = new java.util.WeakHashMap<>();
+        final Runnable arm = this::arm;
+        final Runnable scroller = this::scrollUnderFinger;
+
+        NavDrag(NavigationView nav, RecyclerView rows) {
+            this.nav = nav;
+            this.rows = rows;
+            this.slop = android.view.ViewConfiguration.get(rows.getContext()).getScaledTouchSlop();
+            rows.addOnItemTouchListener(this);
+            rows.addOnChildAttachStateChangeListener(
+                    new RecyclerView.OnChildAttachStateChangeListener() {
+                @Override public void onChildViewAttachedToWindow(View child) {
+                    // A row scrolled into view during a drag takes its place among the parted.
+                    if (state >= DRAGGING) part();
+                }
+                @Override public void onChildViewDetachedFromWindow(View child) {
+                    // A recycled cell goes back plain: it may be bound to any row next.
+                    if (shifted.remove(child) != null) {
+                        child.animate().cancel();
+                        child.setTranslationY(0f);
+                    }
+                    if (hidden == child) {
+                        child.setAlpha(1f);
+                        hidden = null;
+                    }
+                }
+            });
+        }
+
+        @Override public boolean onInterceptTouchEvent(RecyclerView rv, MotionEvent e) {
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                // A drop day has not answered goes back before the rows are touched again.
+                if (state != IDLE) reset();
+                View child = rows.findChildViewUnder(e.getX(), e.getY());
+                int row = child == null ? -1 : navRowOf(child);
+                if (row < 0 || row >= movable.length || !movable[row]) return false;
+                state = PRESSED;
+                from = row;
+                pointer = e.getPointerId(0);
+                downX = e.getX();
+                downY = fingerY = e.getY();
+                menuRow = contextMenus.containsKey(child);
+                rows.postDelayed(arm, android.view.ViewConfiguration.getLongPressTimeout());
+                return false;
+            }
+            if (state == IDLE) return false;
+            int index = e.findPointerIndex(pointer);
+            boolean own = index >= 0 && (action == MotionEvent.ACTION_MOVE
+                    || action == MotionEvent.ACTION_UP
+                    || (action == MotionEvent.ACTION_POINTER_UP && e.getActionIndex() == index));
+            if (!own) {
+                // The touch was taken away, or a second finger makes it some other gesture.
+                if (action != MotionEvent.ACTION_MOVE) reset();
+                return false;
+            }
+            if (action != MotionEvent.ACTION_MOVE) {
+                if (state == DRAGGING) {
+                    drop();
+                    return true;
+                }
+                reset();
+                return false;
+            }
+            float far = (float) Math.hypot(e.getX(index) - downX, e.getY(index) - downY);
+            if (state == PRESSED) {
+                // The finger moved before the press was long: a scroll.
+                if (far > slop) reset();
+                return false;
+            }
+            if (state == ARMED) {
+                // Twice the slop, so a finger resting on an open menu does not drag by accident.
+                if (far <= 2 * slop) return false;
+                View row = rowView();
+                if (row == null) {
+                    reset();
+                    return false;
+                }
+                ContextMenuBinding menu = contextMenus.get(row);
+                if (menu != null && menu.popup != null) menu.popup.dismiss();
+                lift(row);
+            }
+            if (state != DRAGGING) return false;
+            track(e.getY(index));
+            return true;
+        }
+
+        @Override public void onTouchEvent(RecyclerView rv, MotionEvent e) {
+            if (state != DRAGGING) return;
+            int action = e.getActionMasked();
+            int index = e.findPointerIndex(pointer);
+            if (action == MotionEvent.ACTION_MOVE && index >= 0) {
+                track(e.getY(index));
+            } else if (action == MotionEvent.ACTION_UP
+                    || (action == MotionEvent.ACTION_POINTER_UP && e.getActionIndex() == index)) {
+                drop();
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                reset();
+            }
+        }
+
+        @Override public void onRequestDisallowInterceptTouchEvent(boolean disallow) {}
+
+        /** The press became a long one. */
+        void arm() {
+            if (state != PRESSED) return;
+            View row = rowView();
+            if (row == null) {
+                reset();
+                return;
+            }
+            // The list's parents (a pull to refresh, a pane that slides) leave this touch alone.
+            if (rows.getParent() != null) rows.getParent().requestDisallowInterceptTouchEvent(true);
+            if (menuRow) {
+                state = ARMED;
+                return;
+            }
+            lift(row);
+            rows.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        }
+
+        /** The cell showing the pressed row, if it is on screen. */
+        View rowView() {
+            for (int c = 0; c < rows.getChildCount(); c++) {
+                if (navRowOf(rows.getChildAt(c)) == from) return rows.getChildAt(c);
+            }
+            return null;
+        }
+
+        /** Put the row's picture over the list, raised, and hide the row under it. */
+        void lift(View row) {
+            row.setPressed(false);
+            row.jumpDrawablesToCurrentState();
+            height = row.getHeight();
+            grab = downY - row.getTop();
+            android.graphics.Bitmap picture = android.graphics.Bitmap.createBitmap(
+                    Math.max(1, row.getWidth()), Math.max(1, height),
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            row.draw(new android.graphics.Canvas(picture));
+            android.widget.ImageView view = new android.widget.ImageView(rows.getContext());
+            view.setImageBitmap(picture);
+            // Material's dragged state: the row on a raised surface of its own, in the shape
+            // and inset of the sidebar's active indicator.
+            float d = rows.getResources().getDisplayMetrics().density;
+            GradientDrawable card = new GradientDrawable();
+            card.setColor(systemColor(11));
+            card.setCornerRadius(height / 2f);
+            int inset = (int) (12 * d);
+            view.setBackground(new android.graphics.drawable.InsetDrawable(card, inset, 0, inset, 0));
+            // An inset background pads its view, which would shrink the picture.
+            view.setPadding(0, 0, 0, 0);
+            view.setElevation(8 * d);
+            view.measure(
+                    View.MeasureSpec.makeMeasureSpec(row.getWidth(), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+            view.layout(row.getLeft(), 0, row.getRight(), height);
+            view.setTranslationY(row.getTop());
+            rows.getOverlay().add(view);
+            lifted = view;
+            row.setAlpha(0f);
+            hidden = row;
+            asked = gap = 2 * from + 1;
+            state = DRAGGING;
+        }
+
+        /** Each cell's place as nativeNavDrop counts them: `2 * i + 1` for row i, `2 * i` for
+         *  a heading or a divider that stands before row i. */
+        int[] keys() {
+            int n = rows.getChildCount();
+            int[] keys = new int[n];
+            int next = -1;
+            for (int c = n - 1; c >= 0; c--) {
+                int row = navRowOf(rows.getChildAt(c));
+                if (row >= 0) next = row;
+                keys[c] = row >= 0 ? 2 * row + 1 : next >= 0 ? 2 * next : -1;
+            }
+            // Past the last row on screen, a heading or a divider stands before the next row.
+            int last = -1;
+            for (int c = 0; c < n; c++) {
+                if (keys[c] < 0) keys[c] = 2 * (last + 1);
+                else if ((keys[c] & 1) == 1) last = keys[c] / 2;
+            }
+            return keys;
+        }
+
+        /** Follow the finger, and ask day where the row would land from here. */
+        void track(float y) {
+            fingerY = y;
+            float top = Math.max(0f, Math.min(y - grab, rows.getHeight() - height));
+            lifted.setTranslationY(top);
+            propose();
+            rows.removeCallbacks(scroller);
+            if (edgeStep() != 0) rows.postOnAnimation(scroller);
+        }
+
+        void propose() {
+            float center = lifted.getTranslationY() + height / 2f;
+            int own = 2 * from + 1;
+            int[] keys = keys();
+            int key = -1, last = -1;
+            for (int c = 0; c < keys.length && key < 0; c++) {
+                if (keys[c] == own) continue;
+                View child = rows.getChildAt(c);
+                // Where the cell stands once the lifted row has left its place.
+                float middle = child.getTop() + child.getHeight() / 2f
+                        - (keys[c] > own ? height : 0);
+                last = keys[c];
+                if (middle > center) key = keys[c];
+            }
+            if (key < 0) key = last + 1;
+            if (key == asked) return;
+            asked = key;
+            int answer = nativeNavDrop(((Number) nav.getTag()).longValue(), from, key, false);
+            gap = answer < 0 ? own : answer;
+            part();
+        }
+
+        /** How far a cell stands from its own place while the rows show the gap. */
+        float shiftOf(int key) {
+            int own = 2 * from + 1;
+            if (key > own && key < gap) return -height;
+            if (key < own && key >= gap) return height;
+            return 0f;
+        }
+
+        /** Part the rows around the gap. A cell that has just come on screen takes its place
+         *  at once, and the others slide to theirs. */
+        void part() {
+            int own = 2 * from + 1;
+            int[] keys = keys();
+            for (int c = 0; c < keys.length; c++) {
+                View child = rows.getChildAt(c);
+                if (keys[c] == own) {
+                    child.setAlpha(0f);
+                    hidden = child;
+                    continue;
+                }
+                float to = shiftOf(keys[c]);
+                Float was = shifted.put(child, to);
+                if (was == null) {
+                    child.setTranslationY(to);
+                } else if (was != to) {
+                    child.animate().translationY(to).setDuration(150).start();
+                }
+            }
+        }
+
+        /** The top of the gap the parted rows leave open, in the list. */
+        float gapTop() {
+            int own = 2 * from + 1;
+            int[] keys = keys();
+            float above = Float.NaN;
+            for (int c = 0; c < keys.length; c++) {
+                if (keys[c] == own) continue;
+                View child = rows.getChildAt(c);
+                float top = child.getTop() + shiftOf(keys[c]);
+                if (keys[c] >= gap) return Float.isNaN(above) ? top - height : above;
+                above = top + child.getHeight();
+            }
+            return Float.isNaN(above) ? lifted.getTranslationY() : above;
+        }
+
+        /** How far the list scrolls this frame with the finger near one of its ends. */
+        int edgeStep() {
+            float most = 12 * rows.getResources().getDisplayMetrics().density;
+            float past = Math.max(height - fingerY, fingerY - (rows.getHeight() - height));
+            if (past <= 0 || height <= 0) return 0;
+            int step = (int) Math.ceil(Math.min(1f, past / height) * most);
+            int way = fingerY < height ? -1 : 1;
+            return rows.canScrollVertically(way) ? way * step : 0;
+        }
+
+        void scrollUnderFinger() {
+            if (state != DRAGGING) return;
+            int step = edgeStep();
+            if (step == 0) return;
+            rows.scrollBy(0, step);
+            propose();
+            rows.postOnAnimation(scroller);
+        }
+
+        /** The finger left: the picture settles into the gap, then day hears of the drop. */
+        void drop() {
+            rows.removeCallbacks(scroller);
+            state = SETTLING;
+            lifted.animate().translationY(gapTop()).setDuration(180).withEndAction(this::commit)
+                    .start();
+        }
+
+        void commit() {
+            if (state != SETTLING) return;
+            if (gap == 2 * from + 1) {
+                reset();
+                return;
+            }
+            // day's rows come back through fillNavMenu, which ends this drag. Until they do,
+            // the rows stay as dropped, so an app that answers a moment later shows no jump
+            // back. The next touch puts them back if no answer came.
+            state = HELD;
+            nativeNavDrop(((Number) nav.getTag()).longValue(), from, asked, true);
+        }
+
+        /** Back to the rows as day has them. */
+        void reset() {
+            rows.removeCallbacks(arm);
+            rows.removeCallbacks(scroller);
+            if (lifted != null) {
+                lifted.animate().cancel();
+                rows.getOverlay().remove(lifted);
+                lifted = null;
+            }
+            for (View child : shifted.keySet()) {
+                child.animate().cancel();
+                child.setTranslationY(0f);
+            }
+            shifted.clear();
+            if (hidden != null) {
+                hidden.setAlpha(1f);
+                hidden = null;
+            }
+            state = IDLE;
+            from = -1;
         }
     }
 

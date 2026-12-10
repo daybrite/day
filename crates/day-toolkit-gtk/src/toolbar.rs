@@ -89,6 +89,7 @@ fn icon_candidates(s: Symbol) -> &'static [&'static str] {
         Symbol::Tabs => &["view-paged-symbolic", "tab-new"],
         Symbol::Book => &["user-bookmarks-symbolic", "bookmarks"],
         Symbol::History => &["document-open-recent-symbolic", "document-open-recent"],
+        Symbol::OpenExternal => &["external-link-symbolic", "adw-external-link-symbolic"],
         // The vocabulary is `#[non_exhaustive]`: an unmapped symbol falls back to the item's
         // label rather than to GTK's broken-image icon.
         _ => &[],

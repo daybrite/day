@@ -107,6 +107,7 @@ fn icon_for(s: Symbol) -> (&'static str, i32) {
         Symbol::Tabs => ("tab-new", sp::NONE),
         Symbol::Book => ("bookmarks", sp::NONE),
         Symbol::History => ("document-open-recent", sp::NONE),
+        Symbol::OpenExternal => ("external-link", sp::NONE),
         // The vocabulary is `#[non_exhaustive]`: an unmapped symbol shows the label.
         _ => ("", sp::DIALOG_HELP),
     }

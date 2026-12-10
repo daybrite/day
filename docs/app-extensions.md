@@ -117,7 +117,7 @@ build-settings = { SWIFT_STRICT_CONCURRENCY = "complete" }
 | `entitlements` | An entitlements plist merged into the generated one. Without this key, `<sources>/<name>.entitlements` is merged when it exists. |
 | `app-groups` | App Group identifiers shared with the app. |
 | `frameworks` | System frameworks to link beyond those the Swift sources import (imports link themselves). |
-| `swift-packages` | Swift packages the extension links: `url` with `from`, `exact`, `branch` or `revision`, or `path` relative to the project; `products` defaults to the package name. |
+| `swift-packages` | Swift packages the extension links: `url` with `from`, `exact`, `branch` or `revision`, or `path` relative to the project; `products` defaults to the package name. `updates = false` keeps the [native dependency check](extending.md#keeping-swift-packages-and-maven-artifacts-current) from proposing newer versions. |
 | `live-activities` | `widget` only: the bundle has Live Activities, so Day adds `NSSupportsLiveActivities` to the app's `Info.plist`. |
 | `build-settings` | Target build settings for anything this table does not cover. |
 

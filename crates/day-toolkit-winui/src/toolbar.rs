@@ -101,6 +101,8 @@ pub(super) fn glyph(s: Symbol) -> &'static str {
         Symbol::Tabs => "E7C4",
         Symbol::Book => "E8F1",
         Symbol::History => "E81C",
+        // OpenInNewWindow.
+        Symbol::OpenExternal => "E8A7",
         // The vocabulary is `#[non_exhaustive]`: an unmapped symbol gets no glyph rather than an
         // arbitrary wrong one — the item still shows its label.
         _ => "",

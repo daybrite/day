@@ -1554,17 +1554,27 @@ impl SwiftPackage {
 }
 
 /// A string contribution, optionally requiring a feature of its declaring Cargo package.
+///
+/// The table form also carries keys the build does not read, such as `updates = false`, which
+/// keeps daybrite/actions' native-deps check from proposing new versions of a Gradle dependency.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum PackageString {
     Name(String),
-    Conditional { name: String, feature: String },
+    Table {
+        name: String,
+        #[serde(default)]
+        feature: Option<String>,
+    },
 }
 impl PackageString {
     fn enabled_name(&self, features: &[String]) -> Option<&str> {
         match self {
             Self::Name(name) => Some(name),
-            Self::Conditional { name, feature } => features.contains(feature).then_some(name),
+            Self::Table { name, feature } => feature
+                .as_ref()
+                .is_none_or(|feature| features.contains(feature))
+                .then_some(name),
         }
     }
 }
@@ -3198,6 +3208,24 @@ mod tests {
             meta.gradle_repositories[0].enabled_name(&["engine".into()]),
             Some("https://fixture.invalid/maven")
         );
+    }
+
+    #[test]
+    fn android_maven_tables_without_a_feature_always_apply() {
+        // `updates = false` is read by daybrite/actions' native-deps check, not by the build.
+        let meta: AndroidMeta = serde_json::from_value(serde_json::json!({
+            "gradle-dependencies": [
+                {"name": "fixture:pinned:0.2.0", "updates": false},
+                {"name": "fixture:gated:1", "feature": "engine", "updates": false}
+            ]
+        }))
+        .unwrap();
+        let names = meta
+            .gradle_dependencies
+            .iter()
+            .filter_map(|entry| entry.enabled_name(&[]))
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["fixture:pinned:0.2.0"]);
     }
 
     #[test]

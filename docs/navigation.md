@@ -1085,21 +1085,33 @@ boundaries that no drop can cross. `target` names the row whose position the mov
 in the pre-removal order. Keep the eligibility callback pure and persist changes in the commit
 callback. `Cap::NavReorder` says how a toolkit does it:
 
-- **Native** (AppKit): the sidebar stays the toolkit's own. The source-list outline drags the
-  rows in its own drag pipeline, with the gap Finder's sidebar shows, and a drop past the end of
-  the run lands at that end. The sidebar keeps every native trait, the system Sidebar icon size
-  among them.
+- **Native** (AppKit, UIKit, Android): the sidebar stays the toolkit's own and drags its own
+  rows. A row that cannot move does not lift.
+  - AppKit: the source-list outline drags the rows in its own drag pipeline, with the gap
+    Finder's sidebar shows, and a drop past the end of the run lands at that end. The sidebar
+    keeps every native trait, the system Sidebar icon size among them.
+  - UIKit: the sidebar list takes UIKit's drag and drop. A long press lifts a row, the list
+    opens a gap under the finger, and the row settles into it. A row with a context menu still
+    opens the menu when the press is held. UIKit owns the gap, so a place outside the row's run
+    takes no drop.
+  - Android: Material's NavigationView keeps its rows. A long press lifts a row onto a raised
+    surface, the rows between part to show where it will land, and the row settles there. A
+    long press on a row with a menu opens the menu as before, and the row drags when the finger
+    moves on without leaving the screen, the way a home-screen icon does. A drop past the end
+    of the run lands at that end.
 - **Emulated** (GTK, Qt, WinUI, web, ArkUI): Day stands a reorderable list in for the sidebar,
   with long-press dragging on touch platforms.
-- **Unsupported** (UIKit, Android): the native navigation widget stays and ignores the option,
-  independently of draggable content-list support. Android uses Material NavigationView so
-  long-press feed menus do not compete with dragging.
 
 A reorderable sidebar is addressable as `nav-reorder-list` for dayscript `reorder` steps either
-way, and its indices include fixed section-header rows. The stand-in list's rows are also
-addressable as `sidebar:item:<key>` and `sidebar:header:<id>`; a native sidebar's rows are not
-Day elements, so a script reaches them through the sidebar itself (`select`, `reorder`). Tabs
-and rails remain fixed. Without the option, the existing native sidebar widget is unchanged.
+way, and its indices include fixed section-header rows. A native one also answers to
+`nav-menu`, so a `select` step written for a fixed sidebar keeps working when the app declares
+reordering. The stand-in list's rows are also addressable as `sidebar:item:<key>` and
+`sidebar:header:<id>`; a native sidebar's rows are not Day elements, so a script reaches them
+through the sidebar itself (`select`, `reorder`). Tabs and rails remain fixed. Without the
+option, the existing native sidebar widget is unchanged.
+
+The three native sidebars place a drop by one set of rules, `day_spec::nav_drag`, so a run's
+edges and a section's limits are the same on each.
 
 ### Moving rows between sections
 
@@ -1146,9 +1158,15 @@ declared last. `Cap::NavReorder` decides the path here too:
   header lands in that section's first gap. The outline reports the drop as
   `Event::NavRegroup { from, section, before }` in item indices, and the nav checks it against
   the rules above before it calls `dropped`.
+- **Native** (UIKit): the list offers the same sections. UIKit names the row under the finger,
+  so a row carried onto another takes that row's place. In the space under a section's last
+  row, where UIKit names no row, the drop lands at that section's end. The list reports the
+  same event.
+- **Native** (Android): the rows part at the same gaps. The gap above a header ends the section
+  before it, and the gap under a header starts that header's section. The sidebar reports the
+  same event.
 - **Emulated** (GTK, Qt, WinUI, web, ArkUI): the stand-in list lets a row cross header rows, and
   its guard applies the same rules.
-- **Unsupported** (UIKit, Android): unchanged, the sidebar doesn't drag.
 
 A dayscript `reorder` step drives both paths with the same display rows, headers counted. The row
 at `from` ends up at index `to`, as in any list reorder, and its section is the nearest header

@@ -30,3 +30,4 @@ copyright header: they are vendored third-party art.
 | Text / Location | text_fields / my_location |
 | Oval / Line / Group / Ungroup | drawn here |
 | Tabs / Book / History | filter_none / menu_book / history (rounded style) |
+| OpenExternal | open_in_new |

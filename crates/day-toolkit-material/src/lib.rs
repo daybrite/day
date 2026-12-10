@@ -1647,6 +1647,10 @@ mod imp {
         static NAV_MENU_ROWS: std::cell::RefCell<
             std::collections::HashMap<usize, (i64, String, String, String, String)>,
         > = std::cell::RefCell::new(std::collections::HashMap::new());
+        /// What a sidebar's own drag places a drop by (docs/navigation.md "Reordering"), by
+        /// the menu's node id. Entries drop in `release`.
+        static NAV_DRAG_ROWS: std::cell::RefCell<std::collections::HashMap<i64, NavDragRows>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
         /// Each window's toolbar model (docs/toolbars.md), by its root view ptr: what the app-bar
         /// menu is repainted from.
         static WINDOW_BARS: std::cell::RefCell<
@@ -2226,6 +2230,140 @@ mod imp {
         })
     }
 
+    /// What a sidebar's drag places a drop by: the rows as Day last sent them.
+    struct NavDragRows {
+        /// Whether each row opens a section, with a heading above it.
+        headed: Vec<bool>,
+        /// The rows that drag (`NavMenuProps::movable`).
+        movable: Vec<bool>,
+        /// The rows whose section keeps its own order (`NavMenuProps::sorted`).
+        sorted: Vec<bool>,
+        /// Rows move between sections (`NavMenuProps::regroup`), not only within their run.
+        regroup: bool,
+    }
+
+    /// Record a sidebar's rows for its drag and tell the view which of them lift.
+    fn set_nav_drag_rows(
+        env: &mut Env,
+        handle: &AHandle,
+        id: i64,
+        sections: &[Option<String>],
+        movable: &[bool],
+        sorted: &[bool],
+        regroup: Option<bool>,
+    ) {
+        NAV_DRAG_ROWS.with(|m| {
+            let mut m = m.borrow_mut();
+            let regroup = regroup.unwrap_or_else(|| m.get(&id).is_some_and(|rows| rows.regroup));
+            m.insert(
+                id,
+                NavDragRows {
+                    headed: sections
+                        .iter()
+                        .map(|heading| heading.as_deref().is_some_and(|h| !h.is_empty()))
+                        .collect(),
+                    movable: movable.to_vec(),
+                    sorted: sorted.to_vec(),
+                    regroup,
+                },
+            );
+        });
+        let flags = movable
+            .iter()
+            .map(|lifts| if *lifts { '1' } else { '0' })
+            .collect::<String>();
+        let flags = jstr(env, &flags);
+        let _ = java_in(env, |env| {
+            DayBridge::setNavMenuMovable(env, handle.0.as_obj(), &flags)
+        });
+        if env.exception_check() {
+            env.exception_clear();
+        }
+    }
+
+    /// Where a dragged sidebar row lands (the up-call of `DayBridge`'s `NavDrag`).
+    ///
+    /// Java names a place among the rows it shows by a key. `2 * i + 1` is the gap right
+    /// above item `i`, under the heading it opens if it opens one. `2 * i` is the gap above
+    /// that heading, which is the end of the section before it, and the same gap as
+    /// `2 * i + 1` for an item that opens no section. A key past the last item is the end of
+    /// the list. The answer is the key of the gap the row takes, which the sidebar's rules
+    /// may have moved (`day_spec::nav_drag`), the row's own key (`2 * from + 1`) for a drop
+    /// that changes nothing, or -1 where the row cannot drop. With `commit` the drop is
+    /// reported too.
+    #[must_use]
+    pub fn nav_drop(id: i64, from: i32, key: i32, commit: bool) -> i32 {
+        use day_spec::nav_drag::{GapMove, regroup_gap, reorder_gap};
+        // JNI up-call entry: contain the app's handler, which a commit runs.
+        day_spec::ffi_guard::contain(-1, || {
+            let (Ok(from), Ok(key)) = (usize::try_from(from), usize::try_from(key)) else {
+                return -1;
+            };
+            let drop = NAV_DRAG_ROWS.with(|m| {
+                let m = m.borrow();
+                let state = m.get(&id)?;
+                // The rows as the rules count them: a heading, then the items under it.
+                let mut rows = Vec::with_capacity(state.headed.len());
+                let mut row_of = Vec::with_capacity(state.headed.len());
+                for (item, headed) in state.headed.iter().enumerate() {
+                    if *headed {
+                        rows.push(None);
+                    }
+                    row_of.push(rows.len());
+                    rows.push(Some(item));
+                }
+                let from_row = *row_of.get(from)?;
+                let item = key / 2;
+                let proposed = match row_of.get(item) {
+                    Some(row) if key % 2 == 1 => *row,
+                    Some(row) => row - usize::from(state.headed[item]),
+                    None => rows.len(),
+                };
+                let drop = if state.regroup {
+                    regroup_gap(
+                        &rows,
+                        &state.movable,
+                        &state.sorted,
+                        from_row,
+                        proposed,
+                        false,
+                    )
+                } else {
+                    reorder_gap(&rows, &state.movable, from_row, proposed, false)
+                }?;
+                let shown = match rows.get(drop.gap) {
+                    Some(Some(item)) => 2 * item + 1,
+                    // A heading is followed by the item that opens its section.
+                    Some(None) => 2 * rows.get(drop.gap + 1).copied().flatten()?,
+                    None => 2 * state.headed.len(),
+                };
+                Some((drop.moves, shown))
+            });
+            let Some((moves, shown)) = drop else {
+                return -1;
+            };
+            let Some(moves) = moves else {
+                return i32::try_from(2 * from + 1).unwrap_or(-1);
+            };
+            if commit {
+                let event = match moves {
+                    GapMove::Reorder { from, to } => Event::ListReorder { from, to },
+                    GapMove::Regroup {
+                        from,
+                        section,
+                        before,
+                    } => Event::NavRegroup {
+                        from,
+                        section,
+                        before,
+                    },
+                };
+                emit(NodeId(id as u64), event);
+            }
+            i32::try_from(shown).unwrap_or(-1)
+        })
+    }
+
     /// May this row be swiped away? Consulted from `getMovementFlags`, so a protected row
     /// reports no swipe direction and never moves under the finger (docs/list.md).
     #[must_use]
@@ -2417,6 +2555,7 @@ mod imp {
         static fn setLauncherShortcuts(packed: JString),
         static fn setListCellHeight(cell: android.view.View, px: jint),
         static fn setNavMenuBadges(nav_menu: android.view.View, joined_icons: JString, joined_tints: JString, joined_texts: JString),
+        static fn setNavMenuMovable(nav_menu: android.view.View, movable: JString),
         static fn setNavMenuSelected(nav_menu: android.view.View, index: jint),
         static fn setNavMenuTints(nav_menu: android.view.View, joined_tints: JString),
         static fn setNavRefreshing(view: android.view.View, busy: jboolean),
@@ -2488,6 +2627,7 @@ mod imp {
             static fn nativeListMove(host_id: jlong, from: jint, to: jint) -> jboolean,
             static fn nativeListCanDelete(host_id: jlong, index: jint) -> jboolean,
             static fn nativeListDelete(host_id: jlong, index: jint) -> jboolean,
+            static fn nativeNavDrop(id: jlong, from: jint, key: jint, commit: jboolean) -> jint,
         },
     }
 
@@ -2799,6 +2939,17 @@ mod imp {
             index: i32,
         ) -> Result<bool, Self::Error> {
             Ok(list_delete(host_id, index))
+        }
+
+        fn nativeNavDrop<'l>(
+            _env: &mut Env<'l>,
+            _class: JClass<'l>,
+            id: i64,
+            from: i32,
+            key: i32,
+            commit: bool,
+        ) -> Result<i32, Self::Error> {
+            Ok(nav_drop(id, from, key, commit))
         }
     }
 
@@ -3292,6 +3443,7 @@ mod imp {
             LIST_SELECTED.with(|m| m.borrow_mut().clear());
             LIST_AUTOMATIC.with(|m| m.borrow_mut().clear());
             NAV_MENU_ROWS.with(|m| m.borrow_mut().clear());
+            NAV_DRAG_ROWS.with(|m| m.borrow_mut().clear());
             NAV_SUITES.with(|m| m.borrow_mut().clear());
             WINDOW_BARS.with(|m| m.borrow_mut().clear());
             LABEL_NODE.with(|m| m.borrow_mut().clear());
@@ -4734,10 +4886,12 @@ mod imp {
                 // And Android should grow one as it narrows: a bottom bar is the idiomatic
                 // compact answer here, the way it is on iOS and unlike any desktop.
                 | Cap::NavTabsAdaptive => Support::Native,
-                // Keep navigation on Material NavigationView. A reorderable RecyclerView
-                // substitutes generic rows and its long-press drag steals feed menus.
-                // Generic lists still support reordering; navigation needs an edit-mode API.
-                Cap::NavReorder => Support::Unsupported,
+                // The sidebar stays Material's NavigationView and its rows drag in it
+                // (DayBridge's `NavDrag`): a long press lifts a row, and one that opens a
+                // menu drags once the finger moves on. A generic reorderable list in its
+                // place would lose NavigationView's rows and take the long press from
+                // their menus.
+                Cap::NavReorder => Support::Native,
                 // `Emulated`: SlidingPaneLayout decides at measure time whether both panes fit, so
                 // the platform owns the presentation and Day observes it through
                 // `Event::NavPresentationChanged` rather than pushing one in
@@ -5207,6 +5361,16 @@ mod imp {
                         if env.exception_check() {
                             env.exception_clear();
                         }
+                        // The rows that drag (docs/navigation.md "Reordering").
+                        set_nav_drag_rows(
+                            env,
+                            &handle,
+                            idj,
+                            &p.sections,
+                            &p.movable,
+                            &p.sorted,
+                            Some(p.regroup),
+                        );
                         handle
                     })
                 }
@@ -5574,7 +5738,8 @@ mod imp {
                             selected,
                             document_keys,
                             rows_changed,
-                            // `movable` is for toolkits whose own sidebar drags (Cap::NavReorder).
+                            movable,
+                            sorted,
                             ..
                         }) => {
                             let joined = items.join("\u{1f}");
@@ -5670,6 +5835,14 @@ mod imp {
                                 });
                                 if env.exception_check() {
                                     env.exception_clear();
+                                }
+                                let id = NAV_MENU_ROWS.with(|m| {
+                                    m.borrow()
+                                        .get(&(h.0.as_obj().as_raw() as usize))
+                                        .map(|rows| rows.0)
+                                });
+                                if let Some(id) = id {
+                                    set_nav_drag_rows(env, h, id, sections, movable, sorted, None);
                                 }
                             });
                         }
@@ -6044,7 +6217,9 @@ mod imp {
             // (day_spec::sidetable; the maps below predate it and stay manual).
             day_spec::sidetable::sweep(key);
             LABEL_NODE.with(|m| m.borrow_mut().remove(&key));
-            NAV_MENU_ROWS.with(|m| m.borrow_mut().remove(&key));
+            if let Some((id, ..)) = NAV_MENU_ROWS.with(|m| m.borrow_mut().remove(&key)) {
+                NAV_DRAG_ROWS.with(|m| m.borrow_mut().remove(&id));
+            }
             LIST_ITEM_PROPS.with(|m| m.borrow_mut().remove(&key));
             if let Some(nid) = LIST_NODE.with(|m| m.borrow_mut().remove(&key)) {
                 release_pinned_header(&h, nid);

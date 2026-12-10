@@ -153,6 +153,43 @@ event test would not prove the recognizer works. The fixture does not introduce 
 Do not run this alongside another driver for the same app. It leaves the fixture visible for
 inspection; a normal `day launch` or `day test` restores the regular conformance app.
 
+### Native sidebar drag tests
+
+A sidebar that drags its own rows (`Cap::NavReorder` Native on UIKit and Android) is checked
+with real touches against an opt-in root of the conformance app, `src/native_nav_drag.rs`.
+`DAY_NATIVE_NAV_DRAG_TEST=1` shows four feeds that reorder within one section, and
+`DAY_NATIVE_NAV_DRAG_TEST=regroup` shows the same feeds in two sections that rows cross. Two
+of the feeds carry a context menu. The rows move only when the toolkit's sidebar reports a
+drop: no scripted reorder is involved.
+
+On iOS, `tests/ios-nav-drag` is an XCUITest project (generate it with `xcodegen`). Build and
+install the conformance app on a booted simulator, then run the tests against it:
+
+```sh
+target/debug/day --project apps/conformance build -t ios-uikit
+xcrun simctl install UDID apps/conformance/build/day/ios-uikit/Debug-iphonesimulator/Conformance.app
+(cd tests/ios-nav-drag && xcodegen generate)
+xcodebuild test -project tests/ios-nav-drag/NavDragProbe.xcodeproj -scheme NavDragProbe \
+    -destination 'platform=iOS Simulator,id=UDID'
+```
+
+On Android, `apps/conformance/scripts/android-nav-drag.py` drives `adb shell input` and reads
+the rows from `uiautomator dump`. It never chooses a device itself:
+
+```sh
+target/debug/day --project apps/conformance build -t android-material
+python3 apps/conformance/scripts/android-nav-drag.py --serial emulator-5554
+```
+
+Both cover a drag down and up within a run, a fixed row that stays, a long press that still
+opens a row's menu, a row with a menu that drags, a drop into another section, a drop at the
+end of the section above, a section with a fixed row that takes no drop, and a moved row that
+still opens its page. These are separate native-input suites, not registered `day test` cases.
+The scripted path is the registered case `nav-sidebar-reorders`, which runs on every toolkit.
+
+On macOS the same drag is covered in process by
+`crates/day-toolkit-appkit/tests/native_nav_drag.rs`.
+
 ### Native ArkUI dialog tests
 
 After building the conformance app for `harmony-arkui`, run:

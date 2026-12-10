@@ -8,7 +8,10 @@
 // (update only writes when the value actually differs). NSTextView has no native placeholder, so an
 // empty-state prompt is approximated with a faint NSTextField label added as a subview of the text
 // view, toggled hidden whenever the text is non-empty. `measure` grows the editor's height with its
-// content between `min_lines` and `max_lines` (then the scroll view scrolls).
+// content between `min_lines` and `max_lines` (then the scroll view scrolls). The text view is a
+// subclass that reports gaining and losing the keyboard, so a focus binding follows it
+// (docs/focus.md); a focus request goes to the text view, since the piece's handle is the scroll
+// view around it.
 // ---------------------------------------------------------------------------
 
 use day_spec::Event;
@@ -93,6 +96,67 @@ define_class!(
     }
 );
 
+define_class!(
+    // The editor's text view. It differs from NSTextView in one way: it tells the app when it
+    // takes the keyboard and when it gives it up.
+    #[unsafe(super(NSTextView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "DayTextAreaView"]
+    #[ivars = NodeId]
+    struct TAView;
+
+    impl TAView {
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            // SAFETY: forwards NSResponder's `becomeFirstResponder` (no arguments, BOOL) to
+            // NSTextView.
+            let accepted: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+            if accepted {
+                self.report_focus(true);
+            }
+            accepted
+        }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn resign_first_responder(&self) -> bool {
+            // SAFETY: forwards NSResponder's `resignFirstResponder` (no arguments, BOOL) to
+            // NSTextView.
+            let accepted: bool = unsafe { msg_send![super(self), resignFirstResponder] };
+            if accepted {
+                self.report_focus(false);
+            }
+            accepted
+        }
+    }
+);
+
+impl TAView {
+    fn new(mtm: MainThreadMarker, node: NodeId) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(node);
+        // SAFETY: NSTextView's designated `initWithFrame:` (one NSRect) on a fresh TAView
+        // allocation with its ivars set; returns it +1. The frame is set at layout.
+        unsafe {
+            msg_send![
+                super(this),
+                initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))
+            ]
+        }
+    }
+
+    // Guard only the dispatch: the responder change already happened, so a contained panic
+    // must not flip the answer AppKit acts on.
+    fn report_focus(&self, focused: bool) {
+        let node = *self.ivars();
+        ffi_guard::contain((), || crate::emit(node, Event::FocusChanged(focused)));
+    }
+}
+
+/// The text view inside a text area's handle, which is what takes the keyboard. `None` for a
+/// handle that is not a text area.
+pub(crate) fn text_view(h: &crate::Handle) -> Option<Retained<NSTextView>> {
+    STATE.with(|t| t.with(key(h), |st| st.tv.clone()))
+}
+
 impl TATarget {
     fn new(
         mtm: MainThreadMarker,
@@ -163,7 +227,7 @@ fn make(backend: &mut AppKit, p: &TextProps, id: NodeId) -> Retained<NSView> {
     scroll.setScrollerStyle(objc2_app_kit::NSScrollerStyle::Overlay);
     scroll.setHasHorizontalScroller(false);
 
-    let tv = NSTextView::new(mtm);
+    let tv: Retained<NSTextView> = Retained::into_super(TAView::new(mtm, id));
     tv.setFont(Some(&font));
     tv.setRichText(false);
     apply_attrs(&tv, p.editable, p.selectable, p.spellcheck);

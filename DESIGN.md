@@ -4919,6 +4919,10 @@ ArkUI; emulator acceptance remains in CI.
 > `day patch --git <fork>[@<ref>]` writes a committable table that takes a repository's crates
 > from a fork for the whole graph, external pieces included. In this tree the `swift-packages`
 > key is exercised by a fixture piece in `scripts/ci/scaffold-check.sh` (ios-uikit).
+> The SwiftPM and Maven versions these tables declare are kept current by the `daydeps`
+> workflow in `daybrite/actions` ([§20](#20-continuous-integration)); an entry written as a
+> table with `updates = false` is skipped, and the build ignores that key
+> ([docs/extending](docs/extending.md#keeping-swift-packages-and-maven-artifacts-current)).
 
 The shipped layout — everything rides `Cargo.toml`, no side manifest:
 
@@ -6997,6 +7001,17 @@ apps on the half-hour. The [shared actions schedule](https://github.com/daybrite
 records the allocation. This reduces contention for the limited macOS runner pool during
 active development; GitHub delays and long jobs can still overlap. Push, PR, and manual
 triggers retain their existing behavior.
+
+Dependabot updates Cargo dependencies but not the SwiftPM packages and Maven artifacts that
+`[package.metadata.day.*]` `swift-packages` and `gradle-dependencies` declare, because the
+`Package.swift` and Gradle files that name them are generated and never committed. Repositories
+that declare them add a nightly `native-deps.yml` calling `daybrite/actions`'
+`daydeps.yml`, which reads the manifests, compares them with Git tags and `maven-metadata.xml`,
+and opens one pull request per Swift package and per Maven artifact family (artifacts of one
+groupId at one version), with SwiftPM and Maven in separate jobs and separate pull requests.
+It pushes as a GitHub App, because a pull request opened with `GITHUB_TOKEN` starts no CI.
+The `day new` scaffolds do not include it
+([docs/extending](docs/extending.md#keeping-swift-packages-and-maven-artifacts-current)).
 
 > [!IMPORTANT]
 > **Status: shipped, consolidated.** Instead of the designed four workflows, one `ci.yml`
@@ -9385,20 +9400,24 @@ viewport regression in crates/day-pieces/tests/mock_e2e.rs.
 
 ### Reorderable navigation sidebars
 
-`Nav::reorder_items(eligible, moved)` opts sidebar/root lists into the existing native `List`
+`Nav::reorder_items(eligible, moved)` makes a sidebar's rows drag. Where `Cap::NavReorder` is
+Emulated it opts sidebar/root lists into the existing native `List`
 driver rather than the fixed NAV_MENU widget. Section headers become fixed list rows;
 contiguous eligible runs are the only valid drag range. The callback receives the moved key
 and the destination key in the source order before removal; the application persists its
 order. This uses the existing guard → synchronous snapshot move → deferred application commit
-contract on AppKit, Android, GTK, Qt, XAML/WinUI, ArkUI, DOM, and mock (see
+contract on GTK, Qt, XAML/WinUI, ArkUI, DOM, and mock (see
 [docs/list.md](docs/list.md)). Selection follows route keys across moves and filtered sources;
 images, badges, contextual menus and refresh indicators bind to recycled slots. Row roots
 center their content vertically within the fixed 36-point selection rectangle on every toolkit;
 inner icon/text alignment does not position the entire row. Tab/rail chrome
 continues to use its fixed navigation rows. `Cap::NavReorder` distinguishes reorderable
-navigation from `Cap::ListReorder` content lists. UIKit reports navigation reordering unsupported
-and retains its native UICollectionView sidebar with system labels, disclosure indicators and
-selection appearance; declaring reordering never replaces that navigation surface. The opt-in rows and their reactive subscriptions live under the
+navigation from `Cap::ListReorder` content lists. AppKit, UIKit and Android answer it Native
+and keep their own sidebar (2026-12): the source-list outline, the UICollectionView sidebar
+with UIKit's drag and drop, and Material's NavigationView with a drag drawn over it (`NavDrag`
+in DayBridge.java, whose adapter cannot move a row before Day's rows do). Declaring reordering
+never replaces those navigation surfaces. The three place a drop by the shared rules in
+`day_spec::nav_drag` and report `Event::ListReorder` or `Event::NavRegroup`. The opt-in rows and their reactive subscriptions live under the
 navigation page scope and are disposed with it. Regression: `nav_sidebar_reorder` in
 `crates/day-pieces/tests/mock_e2e.rs`.
 
@@ -9412,9 +9431,10 @@ the stand-in list's guard and commit and the dayscript `reorder` step convert a 
 (the row lands at `to`; its section is the nearest header above) into item indices, and the
 native path receives them directly. No new `Cap`: `Cap::NavReorder` Native means the toolkit's
 sidebar regroups too. `NavMenuProps` carries `regroup` and a per-row `sorted` beside `movable`
-(`NavMenuPatch::Items` carries `sorted`), and AppKit's outline offers the gaps of every section
-that takes a drop (the pure `regroup_gap`, unit-tested in day-toolkit-appkit) and reports
-`Event::NavRegroup { from, section, before }`. Regressions: `nav_regroup_*` and
+(`NavMenuPatch::Items` carries `sorted`), and a native sidebar offers the gaps of every section
+that takes a drop (the pure `regroup_gap` in `day_spec::nav_drag`, unit-tested there) and reports
+`Event::NavRegroup { from, section, before }`. Real-touch suites for UIKit and Android are in
+[docs/backend-contracts/test-infrastructure.md](docs/backend-contracts/test-infrastructure.md). Regressions: `nav_regroup_*` and
 `native_nav_regroup_*` in `crates/day-pieces/tests/mock_e2e.rs`.
 
 `Prompt::ok_label` and `cancel_label` let an application supply localized command labels for
@@ -9448,8 +9468,8 @@ supplementary column. Returning to the root and selecting another list-backed de
 must reopen the list even when `ListVisible` remains true; it does not require a detail push.
 
 The native fixed navigation row list is addressable as `nav-menu` for dayscript selection
-regressions, and a reorderable sidebar as `nav-reorder-list`, whether the toolkit's own (AppKit,
-`Cap::NavReorder` Native) or Day's stand-in list (Emulated).
+regressions, and a reorderable sidebar as `nav-reorder-list`, whether the toolkit's own
+(`Cap::NavReorder` Native, which also answers to `nav-menu`) or Day's stand-in list (Emulated).
 
 UIKit native sidebar selection is delivered on the next main-queue turn. UIKit can invoke
 `didSelectItemAtIndexPath` during a hardware-keyboard focus update; application navigation
@@ -9557,7 +9577,8 @@ recognizer can consume the touch before the list cell reports a selection
 (`nav_sidebar_reorder_keeps_fixed_sections_and_selected_route`). Tap-only gestures use `View`
 click handling with an observing touch listener, so long-press menus, ripples and RecyclerView
 scroll interception keep working, and an emptied context menu clears only the click listener
-it installed. Android answers `NavReorder` Unsupported to keep Material's NavigationView, while
+it installed. Android answers `NavReorder` Native and keeps Material's NavigationView: its rows
+drag in it, and a row with a menu drags once the finger moves on from the long press.
 `ListReorder` stays native. An adaptive host keeps its selected section out of fragment
 history (compact Back clears the selection and closes the locked pane); nested pages keep
 FragmentManager history and predictive Back, and a native pop's acknowledgement belongs to the

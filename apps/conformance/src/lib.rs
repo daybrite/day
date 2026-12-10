@@ -23,6 +23,8 @@ mod native_dialogs;
 mod native_links;
 #[cfg(target_env = "ohos")]
 mod native_long_press;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+mod native_nav_drag;
 #[cfg(target_env = "ohos")]
 mod native_textarea;
 
@@ -64,6 +66,12 @@ pub fn root() -> impl Piece {
     #[cfg(target_env = "ohos")]
     if std::env::var_os("DAY_NATIVE_LONG_PRESS_TEST").is_some() {
         return native_long_press::page().any();
+    }
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    match std::env::var("DAY_NATIVE_NAV_DRAG_TEST").as_deref() {
+        Ok("regroup") => return native_nav_drag::regroup_page().any(),
+        Ok(_) => return native_nav_drag::page().any(),
+        Err(_) => {}
     }
     day::test_host(day::builtin_tests::test_pages).any()
 }
