@@ -21241,13 +21241,14 @@ mod imp {
         });
     }
 
-    /// Wire a document picker's delegate, retain both, and queue its presentation.
+    /// Wire a document picker's delegate, retain both, and queue its presentation. Whether it
+    /// takes several documents is the caller's to set (`open_files`); a picker takes one unless
+    /// told otherwise.
     fn present_doc_picker(
         req: u64,
         m: MainThreadMarker,
         picker: Retained<UIDocumentPickerViewController>,
     ) {
-        picker.setAllowsMultipleSelection(false);
         let delegate = DayDocPicker::new(m, req);
         picker.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         PRESENT_PICKERS.with(|p| p.borrow_mut().insert(req, (picker.clone(), delegate)));

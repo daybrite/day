@@ -50,7 +50,9 @@ a choice; opening the next chooser retires the previous one's actions.
 names the control the chooser points at where it opens as a popover: an iPad's share sheet and
 [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")'s sharing picker point at the button that was pressed. Without an anchor the chooser points
 at the window's top trailing corner. Phones and the other platforms present it the same way
-either way.
+either way. On macOS an anchored chooser opens in its control's window, also while another app
+is in front; without an anchor it needs the app's key window, and `present` returns false when
+there is none.
 
 ## Platforms
 

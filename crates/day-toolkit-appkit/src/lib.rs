@@ -15244,9 +15244,30 @@ impl Toolkit for AppKit {
         let Some(url) = NSURL::URLWithString(&NSString::from_str(&spec.url)) else {
             return false;
         };
-        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
-        let Some(window_view) = app.keyWindow().and_then(|w| w.contentView()) else {
-            return false;
+        // Pointing at the control that asked, under it; without one, at the key window's top
+        // trailing corner. An anchored chooser needs no key window: its control names the
+        // window, so it also opens while another app is in front.
+        let (view, rect, edge) = if let Some(view) = anchor {
+            if view.window().is_none() {
+                return false;
+            }
+            (view.clone(), view.bounds(), 1usize)
+        } else {
+            let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+            let Some(window_view) = app.keyWindow().and_then(|w| w.contentView()) else {
+                return false;
+            };
+            let bounds = window_view.bounds();
+            let y = if window_view.isFlipped() {
+                30.0
+            } else {
+                bounds.size.height - 30.0
+            };
+            let rect = NSRect::new(
+                NSPoint::new(bounds.size.width - 30.0, y),
+                NSSize::new(1.0, 1.0),
+            );
+            (window_view, rect, 3usize)
         };
         // SAFETY: alloc/`initWithItems:` on NSSharingServicePicker, which holds its delegate
         // weakly; `self.sharing*` keep both alive. Argument types match each selector; main thread.
@@ -15260,23 +15281,6 @@ impl Toolkit for AppKit {
             });
             let delegate: Retained<DaySharePickerDelegate> = msg_send![super(delegate), init];
             let _: () = msg_send![&*picker, setDelegate: &*delegate];
-            // Pointing at the control that asked, under it; without one, at the window's top
-            // trailing corner.
-            let (view, rect, edge) = if let Some(view) = anchor {
-                (view.clone(), view.bounds(), 1usize)
-            } else {
-                let bounds = window_view.bounds();
-                let y = if window_view.isFlipped() {
-                    30.0
-                } else {
-                    bounds.size.height - 30.0
-                };
-                let rect = NSRect::new(
-                    NSPoint::new(bounds.size.width - 30.0, y),
-                    NSSize::new(1.0, 1.0),
-                );
-                (window_view, rect, 3usize)
-            };
             let _: () =
                 msg_send![&*picker, showRelativeToRect: rect, ofView: &*view, preferredEdge: edge];
             // The picker holds its delegate weakly: keep both until the next share.
