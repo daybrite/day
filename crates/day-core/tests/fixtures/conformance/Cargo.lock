@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "day-async"
-version = "0.7.21"
+version = "0.7.22"
 
 [[package]]
 name = "day-conformance-registry-fixture"
@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "day-core"
-version = "0.7.21"
+version = "0.7.22"
 dependencies = [
  "day-async",
  "day-geometry",
@@ -54,15 +54,15 @@ dependencies = [
 
 [[package]]
 name = "day-fonts"
-version = "0.7.21"
+version = "0.7.22"
 
 [[package]]
 name = "day-geometry"
-version = "0.7.21"
+version = "0.7.22"
 
 [[package]]
 name = "day-localization"
-version = "0.7.21"
+version = "0.7.22"
 dependencies = [
  "day-reactive",
  "fluent-bundle",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "day-localization-ui"
-version = "0.7.21"
+version = "0.7.22"
 dependencies = [
  "day-core",
  "day-localization",
@@ -89,11 +89,11 @@ dependencies = [
 
 [[package]]
 name = "day-macros"
-version = "0.7.21"
+version = "0.7.22"
 
 [[package]]
 name = "day-process"
-version = "0.7.21"
+version = "0.7.22"
 dependencies = [
  "linkme",
  "log",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "day-reactive"
-version = "0.7.21"
+version = "0.7.22"
 dependencies = [
  "log",
  "slotmap",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "day-script"
-version = "0.7.21"
+version = "0.7.22"
 dependencies = [
  "day-core",
  "day-localization-ui",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "day-script-protocol"
-version = "0.7.21"
+version = "0.7.22"
 dependencies = [
  "serde",
  "serde_json",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "day-spec"
-version = "0.7.21"
+version = "0.7.22"
 dependencies = [
  "day-fonts",
  "day-geometry",

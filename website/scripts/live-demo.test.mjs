@@ -83,13 +83,13 @@ for (const [width, initialTheme] of [[1440, 'light'], [390, 'dark']]) {
       await slider.focus();
       await slider.press('ArrowRight');
       await check(41);
-      await demo.getByRole('button', { name: '+', exact: true }).click();
+      await demo.getByRole('button', { name: 'Increase', exact: true }).click();
       await check(42);
       await field.fill('73%');
       await field.press('Enter');
       await check(73);
       await checkHue(73);
-      await demo.getByRole('button', { name: '−', exact: true }).click();
+      await demo.getByRole('button', { name: 'Decrease', exact: true }).click();
       await check(72);
 
       const frameURL = demo.url();
