@@ -238,7 +238,7 @@ device without one, the outer screen of a foldable, a window beside the hinge in
 read is tracked like [`size_class()`](https://docs.rs/day-app/latest/day/fn.size_class.html), so a piece that reads it lays out again as the device opens,
 folds, or changes posture.
 
-| [`Fold`](https://docs.rs/day-app/latest/day/struct.Fold.html) field | Meaning |
+| [`Fold`](https://docs.rs/day-spec/latest/day_spec/struct.Fold.html) field | Meaning |
 | --- | --- |
 | `bounds` | Where the fold lies, in points in the window's content coordinates, never mirrored. A seamless fold is a line with no width; a hinge between two screens is as wide as the gap. |
 | `window` | The size of the window content `bounds` is measured in. |

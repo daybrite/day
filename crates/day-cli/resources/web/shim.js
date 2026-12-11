@@ -1652,12 +1652,16 @@ const env = {
     let i = 0;
     if (bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) i = 3;
     while (i < bytes.length && (bytes[i] === 0x20 || bytes[i] === 0x0A || bytes[i] === 0x0D || bytes[i] === 0x09)) i++;
-    const type = bytes[i] === 0x3C ? { type: 'image/svg+xml' } : {};
-    const url = URL.createObjectURL(new Blob([bytes], type));
+    // Markup (a symbol's outline, a vector glyph) goes inline as a data: URL, as a button's
+    // symbol does: a mask gives no load event, so a blob URL revoked when its element goes could
+    // still be loading, and WebKit reports that load as failed.
+    const url = bytes[i] === 0x3C
+      ? 'data:image/svg+xml;base64,' + dragBase64(bytes)
+      : URL.createObjectURL(new Blob([bytes]));
     // Revoke the blob this element made last time: a signal-driven swap would otherwise leak one
     // URL per change, and nothing else is holding them.
     if (node.__dayBlob) URL.revokeObjectURL(node.__dayBlob);
-    node.__dayBlob = url;
+    node.__dayBlob = url.startsWith('blob:') ? url : null;
     showImageUrl(node, url);
   },
   // A tint over a source whose URL lives here (docs/images.md "Tinting"): on, the element's
