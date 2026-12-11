@@ -26,8 +26,8 @@ its availability after the Day runtime starts.
 
 | Platforms / toolkits | Availability |
 | --- | --- |
-| [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit"), [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk"), [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | Native numeric stepper. |
-| [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit"), [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material"), [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui"), [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui"), Web | Composed control. Forcing [`.native()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.native) on these targets shows a placeholder. |
+| [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit"), [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit"), [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk"), [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | Native numeric stepper. |
+| [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material"), [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui"), [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui"), Web | Composed control. Forcing [`.native()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.native) on these targets shows a placeholder. |
 
 [`stepper(value)`](https://docs.rs/day-pieces/latest/day_pieces/stepper/fn.stepper.html) is a numeric **stepper field**: a text field with increment/decrement arrows,
 bound two-way to any `Binding<f64>` (a `Signal<f64>`, a [day-model](/docs/explanation/model) `Field`, or an app's own
@@ -55,7 +55,7 @@ labeled(
 ```
 
 - **[`.native()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.native) / [`.composed()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.composed) / [`.idiom(…)`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.idiom)** pin one idiom; the default is `Automatic`:
-  native where an arm exists ([`support()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/fn.support.html) answers `Native` on appkit, gtk, qt), composed
+  native where an arm exists ([`support()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/fn.support.html) answers `Native` on appkit, uikit, gtk, qt), composed
   everywhere else. `Native` is literal: pinned on a toolkit with no renderer it draws Day's
   visible placeholder. A custom [`.format()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.format) uses the composed control regardless of this setting.
 - **[`.id(…)`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.id)** names the interactive field for dayscript on both idioms, wherever it sits in the
@@ -94,6 +94,13 @@ use the stored units (`0.01` is one percentage point here).
 Formatted steppers use Day's composed −/field/+ control on every toolkit, overriding
 [`.native()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.native), [`.idiom()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.idiom), and [`.decimals()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.decimals). The field and buttons remain native controls.
 
+The composed control's buttons are compact icon buttons showing the platform's minus and plus
+symbols (`Symbol::Remove`, `Symbol::Add`). Each keeps a localized label, "Decrease" and
+"Increase" from Day's own catalog, for screen readers and tooltips. In a
+[`labeled`](https://docs.rs/day-pieces/latest/day_pieces/fn.labeled.html) row the label stays
+beside the whole control, so on Android the number field between the buttons draws no floating
+label of its own ([Rows by platform](forms.md#rows-by-platform)).
+
 For application-specific notation, [`.format_with(display, parse)`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.format_with)
 accepts a display function returning a string or generated Fluent message and a parser returning
 `Option<f64>`. Earlier code passed these callbacks to the format method; rename those calls to format_with.
@@ -105,7 +112,11 @@ for the accepted notation and explicit-locale methods.
 
 ## Platform guidance
 
-The [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") renderer combines [`NSTextField`](https://developer.apple.com/documentation/appkit/nstextfield) and [`NSStepper`](https://developer.apple.com/documentation/appkit/nsstepper); [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") uses [`GtkSpinButton`](https://docs.gtk.org/gtk4/class.SpinButton.html), and
+The [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") renderer combines [`NSTextField`](https://developer.apple.com/documentation/appkit/nstextfield) and [`NSStepper`](https://developer.apple.com/documentation/appkit/nsstepper). [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") shows a
+[`UIStepper`](https://developer.apple.com/documentation/uikit/uistepper) with the value in a
+label at its leading side, as a Settings row does; the label keeps the width of the widest value
+in the range, so the stepper stays put while the number changes. Holding a segment repeats and
+speeds up. [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") uses [`GtkSpinButton`](https://docs.gtk.org/gtk4/class.SpinButton.html), and
 [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") uses [`QDoubleSpinBox`](https://doc.qt.io/qt-6/qdoublespinbox.html). Other targets compose the control from ordinary Day pieces.
 
 - [Apple: steppers](https://developer.apple.com/design/human-interface-guidelines/steppers)

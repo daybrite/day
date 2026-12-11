@@ -27,9 +27,9 @@ its availability after the Day runtime starts.
 | Platforms / toolkits | Availability |
 | --- | --- |
 | [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit"), [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk"), [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt"), [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material"), [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | Native editable choice control. |
+| [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | Text field with a pull-down menu of the suggestions. |
 | [Web](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom") | Browser input with a datalist. |
 | [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") | Composed text input and suggestions menu. |
-| [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | No renderer; use a [picker](/docs/reference/picker) or [text field](/docs/reference/textfield). |
 
 The UI snippets use generated `res::str` accessors from an app's Fluent catalog; see the
 [example messages](/docs/reference/localization#reference-example-messages) and [catalog setup](/docs/how-to/localization).
@@ -65,12 +65,18 @@ Platform guidance: [Apple: pickers](https://developer.apple.com/design/human-int
 | [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | Editable [`QComboBox`](https://doc.qt.io/qt-6/qcombobox.html) |
 | [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | [`AutoCompleteTextView`](https://developer.android.com/reference/android/widget/AutoCompleteTextView) |
 | [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | Editable [`ComboBox`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.combobox) |
-| [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | No renderer; placeholder only. |
+| [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | [`UITextField`](https://developer.apple.com/documentation/uikit/uitextfield) whose trailing view is a chevron [`UIButton`](https://developer.apple.com/documentation/uikit/uibutton) that opens a [`UIMenu`](https://developer.apple.com/documentation/uikit/uimenu) of the suggestions |
 | [Web](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom") | Browser input with a datalist. |
 | [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") | ArkTS `TextInput` + suggestions menu. |
 
-On [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit"), use a [picker](/docs/reference/picker) or
-[text field](/docs/reference/textfield). [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") composes a text input and suggestions menu.
+iOS has no combo box control. Its idiom for "type a value or pick a suggestion" is a field with a
+pull-down: [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")
+puts the system `chevron.down` symbol at the field's trailing edge, and a tap opens the
+suggestions as a menu. Picking one writes it into the field and reports it as typing it would.
+The chevron is disabled while the list is empty. In a grouped
+[`section`](https://docs.rs/day-pieces/latest/day_pieces/fn.section.html) the field loses its
+rounded box like every other field, and the chevron stays as the row's trailing accessory.
+[ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") composes a text input and suggestions menu.
 [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") completes text inline; [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") prefix-filters suggestions while typing.
 
 [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") commits free-form text on Enter or focus loss; choosing a suggestion updates the binding

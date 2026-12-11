@@ -1766,6 +1766,282 @@ fn a_pinned_presentation_does_not_morph() {
     assert!(probe.widget(host).flag, "still pinned");
 }
 
+/// Boot a mock that answers `Cap::NavDrawer` `Native`: a menu host, the shape android-material
+/// gives a sidebar (docs/navigation.md "The navigation menu").
+fn boot_menu_host(size: Size, root: impl FnOnce() -> AnyPiece + 'static) -> MockProbe {
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    day_core::uninstall_tree();
+    let (mock, probe) = MockToolkit::new();
+    // Read during the build, so it has to be set before launching.
+    probe.set_nav_drawer(true);
+    let options = WindowOptions {
+        title: "test".into(),
+        size,
+        ..Default::default()
+    };
+    day_core::launch_with(mock, options, root);
+    probe
+}
+
+fn homed_selector(sel: Signal<String>) -> AnyPiece {
+    nav(sel)
+        .style(NavStyle::Sidebar)
+        .title("Home")
+        .home("extra")
+        .item("about", "About", || label("about-content"))
+        .item("extra", "Extra", || label("extra-content"))
+        .any()
+}
+
+/// A menu host shows a destination at every width, so a phone-sized window opens on one too:
+/// the home destination where the app named it, the first row where it did not.
+#[test]
+fn a_menu_host_opens_on_its_home_destination() {
+    let sel = Signal::new(String::new());
+    let probe = boot_menu_host(Size::new(390.0, 844.0), move || homed_selector(sel));
+    let host = probe.find_by_kind("day.nav")[0].1.clone();
+    assert!(host.flag, "a menu host is a split at every width");
+    assert_eq!(sel.get_untracked(), "extra", "the named home destination");
+    assert_eq!(day_core::current_route().as_deref(), Some("extra"));
+    assert_eq!(
+        probe.find_by_kind("day.nav_page").len(),
+        2,
+        "the rows and the home destination"
+    );
+    assert!(
+        probe
+            .log()
+            .iter()
+            .any(|line| line.contains("nav section-back=false")),
+        "home is where the platform's back leaves from"
+    );
+
+    let first = Signal::new(String::new());
+    boot_menu_host(Size::new(390.0, 844.0), move || sidebar_selector(first));
+    assert_eq!(
+        first.get_untracked(),
+        "about",
+        "no home named: the first row"
+    );
+}
+
+/// Back at a destination's root returns to the home destination, and on the home destination
+/// the back is the platform's: the toolkit is told which of the two it is on.
+#[test]
+fn back_on_a_menu_host_returns_home_then_leaves() {
+    let sel = Signal::new(String::new());
+    let probe = boot_menu_host(Size::new(390.0, 844.0), move || homed_selector(sel));
+    let host = node_id(&probe, "day.nav", 0);
+    let menu = node_id(&probe, "day.nav_menu", 0);
+
+    let mark = probe.log_len();
+    probe.emit(menu, Event::SelectionChanged(0));
+    flush_sync();
+    assert_eq!(sel.get_untracked(), "about");
+    let log = probe.log_since(mark);
+    assert!(
+        log.iter()
+            .any(|line| line.contains("nav section-back=true")),
+        "away from home, a back has somewhere to go: {log:?}"
+    );
+    assert!(
+        log.iter().any(|line| line.contains("nav row-activated")),
+        "a picked row closes a menu shown over the page: {log:?}"
+    );
+
+    // The toolkit routes the back to Day, which selects home.
+    let mark = probe.log_len();
+    probe.emit(
+        host,
+        Event::NavBack {
+            already_popped: false,
+        },
+    );
+    flush_sync();
+    assert_eq!(sel.get_untracked(), "extra");
+    assert_eq!(day_core::current_route().as_deref(), Some("extra"));
+    assert_eq!(
+        probe.find_by_kind("day.nav_page").len(),
+        2,
+        "the rows and one destination, as before"
+    );
+    assert!(
+        probe
+            .log_since(mark)
+            .iter()
+            .any(|line| line.contains("nav section-back=false"))
+    );
+    // On home there is nothing left for Day to go back to.
+    assert!(!nav_back());
+    assert_eq!(sel.get_untracked(), "extra");
+
+    // The selected row, picked again, still tells the toolkit: the menu closes.
+    let mark = probe.log_len();
+    probe.emit(menu, Event::SelectionChanged(1));
+    flush_sync();
+    assert!(
+        probe
+            .log_since(mark)
+            .iter()
+            .any(|line| line.contains("nav row-activated"))
+    );
+
+    // The empty route is the home destination.
+    probe.emit(menu, Event::SelectionChanged(0));
+    flush_sync();
+    assert!(navigate(""));
+    flush_sync();
+    assert_eq!(sel.get_untracked(), "extra");
+}
+
+/// A `nav_stack` inside a destination merges into the menu host at every width: one app bar,
+/// one native stack, and a back that unwinds the pushed page, then the destination.
+#[test]
+fn a_menu_host_merges_a_nested_stack_at_every_width() {
+    for size in [Size::new(390.0, 844.0), Size::new(1280.0, 800.0)] {
+        let section = Signal::new(String::new());
+        let path = Signal::new(Vec::<String>::new());
+        let probe = boot_menu_host(size, move || merge_fixture(section, path));
+        assert_eq!(section.get_untracked(), "plain");
+
+        assert!(navigate("drill/deep"));
+        flush_sync();
+        assert_eq!(
+            probe.find_by_kind("day.nav").len(),
+            1,
+            "the stack merges into the menu host at {size:?}"
+        );
+        assert_eq!(
+            probe.find_by_kind("day.nav_page").len(),
+            3,
+            "rows, destination, pushed page"
+        );
+        let host = node_id(&probe, "day.nav", 0);
+
+        probe.emit(
+            host,
+            Event::NavBack {
+                already_popped: true,
+            },
+        );
+        flush_sync();
+        assert_eq!(day_core::current_route().as_deref(), Some("drill"));
+
+        probe.emit(
+            host,
+            Event::NavBack {
+                already_popped: false,
+            },
+        );
+        flush_sync();
+        assert_eq!(
+            day_core::current_route().as_deref(),
+            Some("plain"),
+            "back at the destination's root goes home"
+        );
+    }
+}
+
+fn many_destinations(sel: Signal<String>, count: usize, style: NavStyle) -> AnyPiece {
+    let mut host = nav(sel).style(style).title("Home");
+    for i in 0..count {
+        host = host.item(format!("d{i}"), format!("D{i}"), move || {
+            label(format!("content-{i}"))
+        });
+    }
+    host.any()
+}
+
+/// A navigation bar holds five destinations. With more, a toolkit that has a menu form uses
+/// it, whichever chrome style the app asked for; with five or fewer the bar stays.
+#[test]
+fn more_destinations_than_a_bar_holds_take_the_menu_form() {
+    for style in [NavStyle::Automatic, NavStyle::Tabs] {
+        let sel = Signal::new(String::new());
+        let probe = boot_menu_host(Size::new(390.0, 844.0), move || {
+            many_destinations(sel, 6, style)
+        });
+        assert_eq!(
+            probe.find_by_kind("day.nav")[0].1.presentation,
+            Some(day_spec::props::NavPresentation::Split),
+            "{style:?}: six destinations take the menu form"
+        );
+        assert_eq!(
+            probe.find_by_kind("day.nav_page").len(),
+            2,
+            "{style:?}: the rows and one destination, not six resident pages"
+        );
+        assert_eq!(sel.get_untracked(), "d0");
+
+        let few = Signal::new(String::new());
+        let probe = boot_menu_host(Size::new(390.0, 844.0), move || {
+            many_destinations(few, 5, style)
+        });
+        assert_eq!(
+            probe.find_by_kind("day.nav")[0].1.presentation,
+            Some(day_spec::props::NavPresentation::Tabs),
+            "{style:?}: five destinations fit the bar"
+        );
+        assert_eq!(
+            probe.find_by_kind("day.nav_page").len(),
+            6,
+            "{style:?}: the rows and five resident pages"
+        );
+    }
+
+    // A toolkit with no menu form keeps the bar it was asked for.
+    let sel = Signal::new(String::new());
+    let probe = boot(move || many_destinations(sel, 6, NavStyle::Tabs));
+    assert_eq!(
+        probe.find_by_kind("day.nav")[0].1.presentation,
+        Some(day_spec::props::NavPresentation::Tabs)
+    );
+    assert_eq!(probe.find_by_kind("day.nav_page").len(), 7);
+}
+
+/// A destination that brings a list pane of its own asks the rows to yield, so a wide window
+/// shows list and page and keeps the menu behind its button.
+#[test]
+fn a_content_list_destination_asks_the_menu_to_yield() {
+    let guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    day_core::uninstall_tree();
+    let (mock, probe) = MockToolkit::new();
+    probe.set_nav_drawer(true);
+    let sel = Signal::new(String::new());
+    day_core::launch_with(
+        mock,
+        WindowOptions {
+            title: "test".into(),
+            size: Size::new(1280.0, 800.0),
+            ..Default::default()
+        },
+        move || content_list_selector(sel, None),
+    );
+    drop(guard);
+    assert_eq!(sel.get_untracked(), "about");
+    assert!(
+        probe
+            .log()
+            .iter()
+            .any(|line| line.contains("nav sidebar-yields=true")),
+        "About carries the list"
+    );
+    let mark = probe.log_len();
+    assert!(navigate("extra"));
+    flush_sync();
+    assert!(
+        probe
+            .log_since(mark)
+            .iter()
+            .any(|line| line.contains("nav sidebar-yields=false")),
+        "Extra is excluded from the list, so the rows dock again"
+    );
+}
+
 #[test]
 fn nav_sidebar_deep_link_at_startup() {
     let sel = Signal::new(String::new());
@@ -2166,6 +2442,61 @@ fn content_list_composes_where_unsupported() {
         !t.iter().any(|s| s == "the-list"),
         "excluded destination composes no list"
     );
+}
+
+/// A book-held foldable (a separating fold down the window) moves the composed list's split
+/// onto the hinge, and the list goes back to its own width when the device lies flat.
+#[test]
+fn composed_content_list_splits_on_a_separating_fold() {
+    let selected = Signal::new(String::new());
+    let probe = boot_content_list(
+        day_spec::Support::Unsupported,
+        Size::new(1000.0, 700.0),
+        move || {
+            nav(selected)
+                .style(NavStyle::Sidebar)
+                .content_list(ContentList::new(|| label("list").grow(Dimension::Both)).width(320.0))
+                .item("items", "Items", || label("editor").grow(Dimension::Both))
+                .any()
+        },
+    );
+    let width_of = |text: &str| {
+        probe
+            .find_by_kind("day.label")
+            .into_iter()
+            .find(|(_, w)| w.text == text)
+            .map(|(_, w)| w.frame.size.width)
+            .expect("label shown")
+    };
+    let base = NodeId(probe.find_by_kind("day.nav_page")[1].1.node);
+    probe.emit(base, Event::FrameChanged(Size::new(760.0, 650.0)));
+    flush_sync();
+    assert_eq!(width_of("list"), 320.0);
+    let pair = width_of("list") + width_of("editor");
+
+    let fold = |posture, separating| day_spec::Fold {
+        bounds: day_spec::Rect::new(600.0, 0.0, 0.0, 700.0),
+        window: Size::new(1000.0, 700.0),
+        vertical: true,
+        posture,
+        separating,
+    };
+    day_core::set_window_fold(
+        day_spec::WINDOW_NODE,
+        Some(fold(day_spec::FoldPosture::HalfOpened, true)),
+    );
+    flush_sync();
+    // The pair ends at the window's trailing edge, so its leading edge is 1000 - pair in.
+    let list = 600.0 - (1000.0 - pair);
+    assert_eq!(width_of("list"), list, "the list ends on the fold");
+    assert_eq!(width_of("editor"), pair - list, "the editor starts on it");
+
+    day_core::set_window_fold(
+        day_spec::WINDOW_NODE,
+        Some(fold(day_spec::FoldPosture::Flat, false)),
+    );
+    flush_sync();
+    assert_eq!(width_of("list"), 320.0, "flat, the list keeps its width");
 }
 
 /// A Fold-sized split can keep the sidebar and one more column. Measure the space in
@@ -3149,6 +3480,50 @@ fn nav_stack_on_back_guard_intercepts_and_defers() {
     assert!(nav_back());
     flush_sync();
     assert_eq!(day_core::current_route().as_deref(), Some(""));
+}
+
+#[test]
+fn page_title_names_the_bar_while_the_row_keeps_its_label() {
+    // `NavItem::page_title`: the row reads "About Day Showcase", the opened page's bar "About".
+    // Both item shapes carry it, a static item and a data-driven block's row.
+    let current = Signal::new(Option::<String>::None);
+    let probe = boot(move || {
+        nav(current)
+            .style(NavStyle::Sidebar)
+            .items(
+                item(Some("about".to_string()), "About Day Showcase")
+                    .page_title("About")
+                    .page(|| label("about-page")),
+            )
+            .items(nav_items(
+                || vec!["help".to_string()],
+                |k: &String| item(Some(k.clone()), "Help and feedback").page_title("Help"),
+            ))
+            .destination(|_: &Option<String>| label("help-page"))
+            .any()
+    });
+    let menu = probe.find_by_kind("day.nav_menu")[0].0;
+    assert_eq!(
+        probe.widget(menu).text,
+        "About Day Showcase|Help and feedback"
+    );
+    let nav = probe.find_by_kind("day.nav")[0].0;
+
+    assert!(navigate("about"));
+    flush_sync();
+    assert_eq!(
+        probe.widget(nav).text,
+        "About",
+        "a static item's page title"
+    );
+
+    assert!(navigate("help"));
+    flush_sync();
+    assert_eq!(
+        probe.widget(nav).text,
+        "Help",
+        "a data-driven row's page title"
+    );
 }
 
 #[test]

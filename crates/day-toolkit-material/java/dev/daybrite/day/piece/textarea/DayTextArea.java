@@ -31,6 +31,7 @@ public final class DayTextArea {
         EditText e = new EditText(DayBridge.ctx);
         e.setGravity(Gravity.TOP | Gravity.START);
         e.setHorizontallyScrolling(false);
+        DayBridge.outlineField(e);
         e.setVerticalScrollBarEnabled(true);
         e.setMinLines(Math.max(1, minLines));
         e.setMaxLines(maxLines > 0 ? maxLines : Integer.MAX_VALUE);

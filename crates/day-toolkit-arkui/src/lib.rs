@@ -195,8 +195,10 @@ mod imp {
         /// The palette of the current color mode, built from [`SYSTEM_COLORS`] and Day's
         /// fallbacks: what every ink this backend applies resolves against.
         static PALETTE: Cell<Option<day_spec::Palette>> = const { Cell::new(None) };
-        // Text-area (min_lines, max_lines) by handle, for the measure band (docs/textarea.md).
-        static TEXTAREA_LINES: RefCell<HashMap<usize, (u32, u32)>> = RefCell::new(HashMap::new());
+        // Text-area (min_lines, max_lines, line height in vp) by handle, for the measure band
+        // (docs/textarea.md).
+        static TEXTAREA_LINES: RefCell<HashMap<usize, (u32, u32, f64)>> =
+            RefCell::new(HashMap::new());
         /// A NAV_MENU row's synthetic click id → (menu node, row index). A tap on a menu row is a
         /// plain NODE_ON_CLICK, so we register it against a fresh synthetic id and translate the
         /// click back into `SelectionChanged(index)` against the menu host (day-toolkit-material does the
@@ -3409,9 +3411,15 @@ mod imp {
                             },
                         )
                     });
+                    // The app's style, in fp like a label's; a line is half again its size,
+                    // the editor's own spacing.
+                    let font = FontSpec::new(p.font);
+                    node::set_font_size(n.0, label_fp(font));
+                    apply_font_attrs(n.0, font);
+                    let line = label_fp(font) * 1.5;
                     TEXTAREA_LINES.with(|m| {
                         m.borrow_mut()
-                            .insert(n.0 as usize, (p.min_lines, p.max_lines))
+                            .insert(n.0 as usize, (p.min_lines, p.max_lines, line))
                     });
                     node::set_textarea_text(n.0, &p.text);
                     node::set_textarea_placeholder(n.0, &p.placeholder);
@@ -3822,7 +3830,13 @@ mod imp {
                             // Never arrives: this backend answers `Cap::NavContentList`
                             // Unsupported, so the pieces layer composes the pane itself
                             // (docs/navigation.md).
-                            NavPatch::ListVisible(_) | NavPatch::ListInStack(_) => {}
+                            // `Cap::NavDrawer` is unsupported here, so the pieces layer never sends the
+                            // last three.
+                            NavPatch::ListVisible(_)
+                            | NavPatch::ListInStack(_)
+                            | NavPatch::SectionBack(_)
+                            | NavPatch::SidebarYields(_)
+                            | NavPatch::RowActivated => {}
                         }
                         // A page search field rides whichever page now shows (docs/search.md).
                         if matches!(p, NavPatch::Pushed { .. } | NavPatch::Popped) {
@@ -4556,11 +4570,11 @@ mod imp {
                 }
                 kinds::TEXT_FIELD | kinds::SLIDER => Size::new(p.width.unwrap_or(200.0), 40.0),
                 kinds::TEXT_AREA => {
-                    // Grow with content between the min/max line band (line ≈ 24 vp + padding).
-                    let (min_lines, max_lines) = TEXTAREA_LINES
+                    // Grow with content between the min/max line band (lines of the editor's
+                    // font, plus padding).
+                    let (min_lines, max_lines, line) = TEXTAREA_LINES
                         .with(|m| m.borrow().get(&(h.0 as usize)).copied())
-                        .unwrap_or((1, 0));
-                    let line = 24.0;
+                        .unwrap_or((1, 0, 24.0));
                     let min_h = f64::from(min_lines) * line + 16.0;
                     let nat = node::measure(h.0, p.width.unwrap_or(0.0), 0.0).1;
                     let capped = if max_lines == 0 {

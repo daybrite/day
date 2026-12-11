@@ -2280,6 +2280,9 @@ pub struct NavLayout {
     /// collapsed pane stops narrowing the detail's fallback immediately, rather than one
     /// `FrameChanged` report later.
     pub list_visible: std::rc::Rc<std::cell::Cell<bool>>,
+    /// A menu host (`Cap::NavDrawer`): narrower than this, the toolkit shows the sidebar over
+    /// the detail, so the detail's fallback is the whole host. `None` on every other host.
+    pub menu_below: Option<f64>,
 }
 
 pub use day_spec::{NAV_LIST_WIDTH, NAV_SIDEBAR_WIDTH};
@@ -2299,6 +2302,7 @@ impl NavLayout {
             list: std::rc::Rc::new(std::cell::Cell::new(None)),
             list_width: NAV_LIST_WIDTH,
             list_visible: std::rc::Rc::new(std::cell::Cell::new(true)),
+            menu_below: None,
         }
     }
 }
@@ -2315,6 +2319,13 @@ impl Layout for NavLayout {
         let split = pres.is_split();
         let sidebar = self.sidebar.get();
         let list = self.list.get();
+        // What the sidebar and its divider take from the detail: nothing while a menu host
+        // shows the sidebar over it.
+        let sidebar_w = if self.menu_below.is_some_and(|w| bounds.size.width < w) {
+            0.0
+        } else {
+            NAV_SIDEBAR_WIDTH + 1.0
+        };
         // The list pane narrows the detail's fallback only while it has its own pane and it
         // is showing; a collapsed pane gives the detail its width back at once.
         let list_w = if split && list.is_some() && self.list_visible.get() {
@@ -2354,7 +2365,7 @@ impl Layout for NavLayout {
                     Size::new(self.list_width, bounds.size.height)
                 } else {
                     Size::new(
-                        (bounds.size.width - NAV_SIDEBAR_WIDTH - list_w - 1.0).max(0.0),
+                        (bounds.size.width - sidebar_w - list_w).max(0.0),
                         bounds.size.height,
                     )
                 }

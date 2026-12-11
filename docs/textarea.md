@@ -49,6 +49,32 @@ The height auto-grows with content between [`.min_lines(_)`](https://docs.rs/day
 `0` = unbounded, never scrolls); a non-zero max is floored to min. `TextArea` implements `Piece`, so
 [`.id()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.id)/[`.a11y()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.a11y)/[`.frame()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.frame) chain via `Decorate`.
 
+### Font
+
+[`.font(_)`](https://docs.rs/day-pieces/latest/day_pieces/trait.TextAreaBuilder.html#tymethod.font) sets the style the text is drawn in, a semantic [`Font`](https://docs.rs/day-spec/latest/day_spec/enum.Font.html) from the platform's own
+type scale (default `Body`). A composer for long prose reads better a step up:
+
+```rust
+text_area(post).font(Font::Title3).min_lines(10)
+```
+
+Each toolkit resolves the style the way it resolves a label's, so it follows the reader's text
+size setting where the platform has one. The placeholder draws in it too, and `min_lines` and
+`max_lines` count lines of it. The font is set at build.
+
+### Undo and Writing Tools
+
+Typing undoes and redoes the platform's way. On
+**[AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")** each text area has an undo manager of its own,
+so Edit ▸ Undo and Command-Z undo the typing in the focused editor (a deleted paragraph comes
+back) and never reach an app's [model undo stack](model.md). A text the app sets through the
+binding clears that history, since its ranges belong to a text that is gone.
+
+The AppKit editor stays on TextKit 2 and asks for the full
+[Writing Tools](https://developer.apple.com/documentation/appkit/nstextview/writingtoolsbehavior)
+experience with plain-text results, so on macOS 15 and later, where Apple Intelligence is on,
+Writing Tools rewrite and proofread in place from the context menu and the Edit menu.
+
 ### Attributes
 
 Three attributes control the native editor, each a reactive `bool` (a constant or a signal/closure)
@@ -133,7 +159,11 @@ Platform guidance: [Apple: text fields](https://developer.apple.com/design/human
 |---|---|---|---|---|---|---|
 | [`NSTextView`](https://developer.apple.com/documentation/appkit/nstextview) in [`NSScrollView`](https://developer.apple.com/documentation/appkit/nsscrollview) | [`UITextView`](https://developer.apple.com/documentation/uikit/uitextview) | [`GtkTextView`](https://docs.gtk.org/gtk4/class.TextView.html) in [`GtkScrolledWindow`](https://docs.gtk.org/gtk4/class.ScrolledWindow.html) | [`QPlainTextEdit`](https://doc.qt.io/qt-6/qplaintextedit.html) | multi-line [`EditText`](https://developer.android.com/reference/android/widget/EditText) | wrapping [`TextBox`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.textbox) | [`ARKUI_NODE_TEXT_AREA`](https://github.com/openharmony/docs/blob/master/en/application-dev/reference/apis-arkui/capi-native-node-h.md) |
 
-Each toolkit keeps the `(min_lines, max_lines)` band and grows its `measure` height in a line band.
+Each toolkit keeps the `(min_lines, max_lines)` band and grows its `measure` height in a line band
+of the editor's font: AppKit sizes the text with the string-drawing measure (asking the text view
+for its TextKit 1 layout manager would switch it off TextKit 2), GTK styles the view and its
+placeholder through a CSS class per resolved size and weight, and WinUI and ArkUI count lines as a
+multiple of the font size.
 Text changes report through `Event::TextChanged(String)`; programmatic sync (`TextAreaPatch::SetText`)
 is echo-guarded per toolkit, and the attribute patches (`SetEditable`/`SetSelectable`/`SetSpellCheck`)
 apply the native property. The [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") and [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") renderers carry C++ shims in the matching `-sys` crate
@@ -142,6 +172,14 @@ apply the native property. The [Qt](https://daybrite.dev/docs/reference/platform
 patch so an editor that starts read-only comes up that way); [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")'s
 `DayTextArea.java` rides the framework shim (its `applyAttrs` maps editable→InputType/keyListener,
 selectable→`setTextIsSelectable`, spell-check→`TYPE_TEXT_FLAG_NO_SUGGESTIONS`).
+
+[UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")'s
+[`UITextView`](https://developer.apple.com/documentation/uikit/uitextview) has no placeholder of
+its own, so Day lays a label over the first line in the system's `placeholderTextColor` and hides
+it while the view holds text. The view reports its first baseline at the top, under its text
+container inset, however many lines tall it is, so a
+[`labeled`](https://docs.rs/day-pieces/latest/day_pieces/fn.labeled.html) row's label lines up
+with the first line of text rather than the middle of the box ([docs/baseline](baseline.md)).
 
 ## Limits
 

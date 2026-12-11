@@ -21,6 +21,22 @@ use day_spec::{Event, Proposal, Rect, Size, kinds};
 // Structure: when / each (§5.3–§5.4)
 // ---------------------------------------------------------------------------
 
+/// The tree's disclosure glyphs, drawn rather than typed: a text triangle takes whatever the
+/// platform font has for it (an emoji-like block on one system, nothing at all on another).
+/// Material Symbols' `chevron_right` and `expand_more` outlines, 24-unit grid, Apache-2.0.
+const TREE_CHEVRON_CLOSED: &str = "M9.4 18 8 16.6 12.6 12 8 7.4 9.4 6l6 6z";
+const TREE_CHEVRON_OPEN: &str = "M12 15.4 6 9.4 7.4 8l4.6 4.6L16.6 8 18 9.4z";
+
+fn tree_chevron(path: &str) -> impl Piece + use<> {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}"/></svg>"#
+    );
+    crate::image(svg.into_bytes())
+        .template()
+        .decorative()
+        .frame(20.0, 20.0)
+}
+
 /// Reactive conditional subtree. The anchor is a layout-transparent group; the active arm
 /// lives in its own child scope, disposed on switch (§4.3).
 ///
@@ -3135,7 +3151,7 @@ impl<S: NodeSource + 'static> TreePiece<S> {
         }
         /// Disclosure column width, and the default per-depth indent where the platform
         /// offers no native step to inherit.
-        const CHEVRON_W: f64 = 18.0;
+        const CHEVRON_W: f64 = 24.0;
         const DEFAULT_INDENT: f64 = 14.0;
 
         let conn = Rc::new(self.source.take().expect("TreePiece built once").connect());
@@ -3229,19 +3245,16 @@ impl<S: NodeSource + 'static> TreePiece<S> {
                     let (is_open, expandable_of) = (is_open.clone(), expandable_of.clone());
                     let (set_open, is_open_tap) = (set_open.clone(), is_open.clone());
                     let expandable_tap = expandable_of.clone();
-                    crate::label(move || {
+                    // 0: a leaf, no glyph; 1: closed; 2: open.
+                    let state = Rc::new(move || {
                         let t = slot.get().0;
-                        // The full-size triangles (U+25BC/25B6), not the small ▾/▸ forms:
-                        // HarmonyOS Sans ships no glyph for the small ones; they rendered
-                        // as nothing at all on harmony-arkui.
-                        if expandable_of(t) {
-                            if is_open(t) { "▼" } else { "▶" }
-                        } else {
-                            ""
-                        }
-                        .to_string()
-                    })
-                    .align(TextAlign::Center)
+                        u8::from(expandable_of(t)) * if is_open(t) { 2 } else { 1 }
+                    });
+                    let (closed, open) = (state.clone(), state);
+                    crate::zstack((
+                        when(move || closed() == 1, || tree_chevron(TREE_CHEVRON_CLOSED)),
+                        when(move || open() == 2, || tree_chevron(TREE_CHEVRON_OPEN)),
+                    ))
                     .width(CHEVRON_W)
                     .on_tap(move || {
                         let t = day_reactive::untrack(|| slot.get().0);

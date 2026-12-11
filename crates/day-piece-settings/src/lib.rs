@@ -338,6 +338,7 @@ pub struct Row {
     title: TextSource,
     caption: Option<TextSource>,
     image: Option<day_spec::ImageSource>,
+    icon: Option<GroupIcon>,
     id: Option<day_core::ElementId>,
     enabled: Option<Reactive<bool>>,
     available: Option<Avail>,
@@ -350,6 +351,7 @@ impl Row {
             title: title.into_text(),
             caption: None,
             image: None,
+            icon: None,
             id: None,
             enabled: None,
             available: None,
@@ -372,6 +374,14 @@ impl Row {
     /// for a thing with a face (an app, an account, a device).
     pub fn image(mut self, source: impl Into<day_spec::ImageSource>) -> Self {
         self.image = Some(source.into());
+        self
+    }
+    /// A glyph at the row's leading edge, drawn in the list's icon color like a group's icon:
+    /// a bundled vector (`res::vectors::docs`) or a standard [`Symbol`].
+    /// For rows that read better with a marker than a face (a link to the docs, a license).
+    /// An [`image`](Self::image) takes its place where a row has both.
+    pub fn icon(mut self, icon: impl Into<GroupIcon>) -> Self {
+        self.icon = Some(icon.into());
         self
     }
     /// The element id of the row's control (default `pref-<key>` for a pref row).
@@ -663,6 +673,7 @@ pub struct About {
     privacy: Option<String>,
     credits: Option<TextSource>,
     licenses: Option<TextSource>,
+    sections: Vec<Section>,
     custom: Option<Build>,
 }
 
@@ -733,6 +744,14 @@ impl About {
         self.licenses = Some(t.into_text());
         self
     }
+    /// A section of ordinary settings rows under the links: facts ([`rows::info`]), more links
+    /// ([`rows::link`] with an [`icon`](Row::icon)), pages ([`rows::navigate`]). The mobile
+    /// and composed About pages draw it with the same native rows as a settings group; the
+    /// GTK About dialog and the macOS About panel show their own fields only.
+    pub fn section(mut self, section: Section) -> Self {
+        self.sections.push(section);
+        self
+    }
     /// A bespoke piece that replaces the composed About body.
     pub fn custom<P: Piece>(mut self, build: impl Fn() -> P + 'static) -> Self {
         self.custom = Some(Rc::new(move || AnyPiece::new(build())));
@@ -776,6 +795,11 @@ impl About {
     #[must_use]
     pub fn links(&self) -> &[(TextSource, String)] {
         &self.links
+    }
+    /// The app's own sections ([`section`](Self::section)), in declaration order.
+    #[must_use]
+    pub fn sections(&self) -> &[Section] {
+        &self.sections
     }
     #[must_use]
     pub fn privacy_url(&self) -> Option<&str> {
@@ -1133,6 +1157,20 @@ impl Installed {
         });
     }
 
+    /// The About's own copy of the declaration, with a path of its own: the rows it builds
+    /// push their pages onto that path ([`Prefs::about_page`]).
+    fn detached(&self) -> Installed {
+        Installed {
+            about: self.about.clone(),
+            groups: Vec::new(),
+            presentation: self.presentation,
+            title: self.title.clone(),
+            selected: Signal::new(String::new()),
+            path: Signal::new(Vec::new()),
+            in_nav: std::cell::Cell::new(0),
+        }
+    }
+
     fn visible_groups(&self) -> Vec<&Group> {
         self.groups.iter().filter(|g| g.is_available()).collect()
     }
@@ -1239,9 +1277,22 @@ impl Prefs {
             None => column(()).any(),
         }
     }
-    /// The composed About page.
+    /// The About page alone, for an app that shows it as one of its own destinations. In the
+    /// navigation presentation (the phones) it is the root of a stack of its own, so its
+    /// Licenses and Acknowledgements push beside it rather than into the Settings surface,
+    /// which is not on screen.
     pub fn about_page(&self) -> AnyPiece {
-        about_page(self.0.clone())
+        if self.0.presentation != Presentation::Navigation {
+            return about_page(self.0.clone());
+        }
+        let own = Rc::new(self.0.detached());
+        let dest = own.clone();
+        nav_stack(own.path, about_page(own.clone()))
+            .title(day_localization_ui::res::str::day_about())
+            .destination(move |r: &SettingsRoute| destination(dest.clone(), r))
+            // No id of its own: merged into the enclosing host, the stack *is* its root's node,
+            // and an id here would replace the page's `about-page`.
+            .any()
     }
     /// The surface's title.
     #[must_use]
@@ -1746,12 +1797,21 @@ pub(crate) fn stepper_buttons(
 ) -> (day_pieces::Button, day_pieces::Button) {
     let (lo, hi, st) = (*range.start(), *range.end(), step);
     let enabled_inc = enabled.clone();
-    let dec = button("−")
-        .action(move || v.set((v.get_untracked() - st).max(lo)))
-        .enabled(move || enabled() && v.get() > lo);
-    let inc = button("+")
-        .action(move || v.set((v.get_untracked() + st).min(hi)))
-        .enabled(move || enabled_inc() && v.get() < hi);
+    // The platform's minus and plus glyphs; the names stay for screen readers and tooltips.
+    let dec = button(day_localization::t(
+        day_localization::key::day_stepper_decrement,
+    ))
+    .icon(day_spec::Symbol::Remove)
+    .icon_only()
+    .action(move || v.set((v.get_untracked() - st).max(lo)))
+    .enabled(move || enabled() && v.get() > lo);
+    let inc = button(day_localization::t(
+        day_localization::key::day_stepper_increment,
+    ))
+    .icon(day_spec::Symbol::Add)
+    .icon_only()
+    .action(move || v.set((v.get_untracked() + st).min(hi)))
+    .enabled(move || enabled_inc() && v.get() < hi);
     (dec, inc)
 }
 
@@ -2019,11 +2079,12 @@ fn section_piece(inst: Rc<Installed>, s: &Section, desktop: bool) -> Option<AnyP
 /// One composed row: title (and caption) leading, the control trailing, the System Settings
 /// / iOS Settings shape every platform reads. A toolkit feature replaces it with its native row.
 fn row_piece(inst: Rc<Installed>, r: &Row, desktop: bool) -> AnyPiece {
-    // A row with a leading image is drawn by the arms that have a slot for one (the UIKit
-    // table cell, the Material list item); everywhere else the composed row carries it.
+    // A row with a leading image or icon is drawn by the arms that have a slot for one (the
+    // UIKit table cell, the Material list item); everywhere else the composed row carries it.
     #[cfg(feature = "gtk")]
     {
         if r.image.is_none()
+            && r.icon.is_none()
             && let Some(p) = gtk_impl::row_piece(inst.clone(), r, desktop)
         {
             return p;
@@ -2032,6 +2093,7 @@ fn row_piece(inst: Rc<Installed>, r: &Row, desktop: bool) -> AnyPiece {
     #[cfg(all(feature = "uikit", target_os = "ios"))]
     {
         if r.image.is_none()
+            && r.icon.is_none()
             && let Some(p) = uikit_impl::row_piece(inst.clone(), r, desktop)
         {
             return p;
@@ -2046,6 +2108,7 @@ fn row_piece(inst: Rc<Installed>, r: &Row, desktop: bool) -> AnyPiece {
     #[cfg(all(feature = "xaml", target_os = "windows"))]
     {
         if r.image.is_none()
+            && r.icon.is_none()
             && let Some(p) = xaml_impl::row_piece(inst.clone(), r, desktop)
         {
             return p;
@@ -2054,6 +2117,7 @@ fn row_piece(inst: Rc<Installed>, r: &Row, desktop: bool) -> AnyPiece {
     #[cfg(all(feature = "arkui", target_env = "ohos"))]
     {
         if r.image.is_none()
+            && r.icon.is_none()
             && let Some(p) = arkui_impl::row_piece(inst.clone(), r, desktop)
         {
             return p;
@@ -2100,12 +2164,14 @@ const ROW_IMAGE: f64 = 40.0;
 const ROW_IMAGE_RADIUS: f64 = 9.0;
 
 fn composed_row(inst: Rc<Installed>, r: &Row, desktop: bool) -> AnyPiece {
-    let Some(source) = &r.image else {
-        return composed_row_body(inst, r, desktop);
+    let tile = match (&r.image, &r.icon) {
+        (Some(source), _) => image(source.clone())
+            .frame(ROW_IMAGE, ROW_IMAGE)
+            .corner_radius(ROW_IMAGE_RADIUS)
+            .any(),
+        (None, Some(icon)) => icon_glyph(icon),
+        (None, None) => return composed_row_body(inst, r, desktop),
     };
-    let tile = image(source.clone())
-        .frame(ROW_IMAGE, ROW_IMAGE)
-        .corner_radius(ROW_IMAGE_RADIUS);
     // A link reads as a list row here, not as inline link text: the picture, the title over
     // the caption, and the whole row opens the address.
     if let RowKind::Link(url) = &r.kind {
@@ -2133,6 +2199,19 @@ fn composed_row(inst: Rc<Installed>, r: &Row, desktop: bool) -> AnyPiece {
     .align(VAlign::Center)
     .grow(Dimension::Width)
     .any()
+}
+
+/// A group's or row's icon as a 24-point template glyph. A standard symbol draws from
+/// day-spec's shared outline (an icon-only button would bring the toolkit's button chrome with
+/// it: on the web a pill that squashed the glyph).
+fn icon_glyph(icon: &GroupIcon) -> AnyPiece {
+    match icon {
+        GroupIcon::Image(name) => image(name.clone()).template().frame(24.0, 24.0).any(),
+        GroupIcon::Symbol(sym) => match sym.outline_svg() {
+            Some(svg) => image(svg.into_bytes()).template().frame(24.0, 24.0).any(),
+            None => spacer().frame(24.0, 24.0).any(),
+        },
+    }
 }
 
 /// A composed row without its leading image.
@@ -2593,22 +2672,14 @@ fn composed_group_entry(inst: &Rc<Installed>, g: &Group) -> AnyPiece {
         .any(),
         None => text_label(&g.title).any(),
     };
-    // A picture draws as a rounded tile. A bundled vector draws as a template image, and a
-    // standard glyph from day-spec's shared outline the same way (an icon-only button would
-    // bring the toolkit's button chrome with it: on the web a pill that squashed the glyph).
-    // No icon: an empty slot keeps the titles of iconed and icon-less rows aligned.
+    // A picture draws as a rounded tile, an icon as a template glyph. No icon: an empty slot
+    // keeps the titles of iconed and icon-less rows aligned.
     let leading = match (&g.image, &g.icon) {
         (Some(source), _) => image(source.clone())
             .frame(ROW_IMAGE, ROW_IMAGE)
             .corner_radius(ROW_IMAGE_RADIUS)
             .any(),
-        (None, Some(GroupIcon::Image(name))) => {
-            image(name.clone()).template().frame(24.0, 24.0).any()
-        }
-        (None, Some(GroupIcon::Symbol(sym))) => match sym.outline_svg() {
-            Some(svg) => image(svg.into_bytes()).template().frame(24.0, 24.0).any(),
-            None => spacer().frame(24.0, 24.0).any(),
-        },
+        (None, Some(icon)) => icon_glyph(icon),
         (None, None) => spacer().frame(24.0, 24.0).any(),
     };
     row((leading, titles, spacer(), label("›").secondary()))
@@ -2726,6 +2797,13 @@ fn about_page(inst: Rc<Installed>) -> AnyPiece {
     if !links.is_empty() {
         parts.push(section(links).any());
     }
+    let desktop = inst.presentation == Presentation::Window;
+    parts.extend(
+        about
+            .sections()
+            .iter()
+            .filter_map(|s| section_piece(inst.clone(), s, desktop)),
+    );
     let mut notes: Vec<AnyPiece> = Vec::new();
     if let Some(c) = about.credits_text() {
         let credits = c.clone();

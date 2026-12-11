@@ -167,9 +167,55 @@ fn make_menu(
     let actions = menu_actions(mtm, &p.options, p.selected, node);
     attach_menu(mtm, &btn, &actions, &p.separators_before);
     btn.setShowsMenuAsPrimaryAction(true);
+    // The system's pop-up button: the current value and the up-down chevrons that say a
+    // tap offers the others. The plain configuration with the pop-up indicator is that
+    // control; a bare titled button read as a link. No side insets, so the value starts and
+    // the chevrons end on the edges the row gives the control.
+    let config = objc2_ui_kit::UIButtonConfiguration::plainButtonConfiguration(mtm);
+    config.setIndicator(objc2_ui_kit::UIButtonConfigurationIndicator::Popup);
+    config.setContentInsets(objc2_ui_kit::NSDirectionalEdgeInsets {
+        top: 7.0,
+        leading: 0.0,
+        bottom: 7.0,
+        trailing: 0.0,
+    });
+    btn.setConfiguration(Some(&config));
     let title = p.options.get(p.selected).cloned().unwrap_or_default();
-    btn.setTitle_forState(Some(&NSString::from_str(&title)), UIControlState::Normal);
+    set_menu_title(&btn, &title);
     (btn, actions)
+}
+
+/// Show `title` as the pop-up button's value. The model names the selection (a pick is an
+/// event the app answers), so the title is set here and never left to UIKit to change.
+fn set_menu_title(btn: &UIButton, title: &str) {
+    if let Some(config) = btn.configuration() {
+        config.setTitle(Some(&NSString::from_str(title)));
+        btn.setConfiguration(Some(&config));
+    } else {
+        btn.setTitle_forState(Some(&NSString::from_str(title)), UIControlState::Normal);
+    }
+}
+
+/// A menu picker in a grouped section shows its value as Settings does, in the secondary
+/// label color with the chevrons beside it; standing alone it keeps the tint. Returns
+/// whether `view` was a menu picker.
+pub(crate) fn join_card(view: &UIView) -> bool {
+    STATE
+        .with(|t| {
+            t.with(std::ptr::from_ref::<UIView>(view) as usize, |st| {
+                let Some(btn) = &st.menu_button else {
+                    return false;
+                };
+                if let Some(config) = btn.configuration() {
+                    config.setBaseForegroundColor(Some(
+                        &objc2_ui_kit::UIColor::secondaryLabelColor(),
+                    ));
+                    btn.setConfiguration(Some(&config));
+                }
+                true
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// One `UIAction` per option, the `i`-th marked when it is the selection. Each handler
@@ -283,7 +329,7 @@ fn set_options(h: &Retained<UIView>, opts: &[String]) {
                 st.menu_actions = menu_actions(mtm, opts, st.selected, st.node);
                 attach_menu(mtm, btn, &st.menu_actions, &st.separators_before);
                 let title = opts.get(st.selected).cloned().unwrap_or_default();
-                btn.setTitle_forState(Some(&NSString::from_str(&title)), UIControlState::Normal);
+                set_menu_title(btn, &title);
             }
             for (i, b) in st.buttons.iter().enumerate() {
                 match opts.get(i) {
@@ -375,7 +421,11 @@ pub(crate) fn read_native(h: &UIView) -> Option<(Option<String>, Option<bool>)> 
     STATE.with(|t| {
         t.with(key, |st| {
             if let Some(btn) = &st.menu_button {
-                let text = btn.currentTitle().map(|s| s.to_string());
+                let text = btn
+                    .configuration()
+                    .and_then(|c| c.title())
+                    .or_else(|| btn.currentTitle())
+                    .map(|s| s.to_string());
                 return (text, Some(btn.isEnabled()));
             }
             let text = st
@@ -411,7 +461,7 @@ fn update(_backend: &mut Uikit, h: &Retained<UIView>, patch: &PickerPatch) {
             st.selected = i;
             if let Some(btn) = &st.menu_button {
                 let title = st.options.get(i).cloned().unwrap_or_default();
-                btn.setTitle_forState(Some(&NSString::from_str(&title)), UIControlState::Normal);
+                set_menu_title(btn, &title);
                 // Move the ✓ with the selection — without this the menu kept showing the
                 // build-time mark no matter what was picked since.
                 for (j, a) in st.menu_actions.iter().enumerate() {

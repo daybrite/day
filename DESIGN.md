@@ -1000,6 +1000,7 @@ open_link(target)                  // shared default for link(), markdown and Te
                                    //   strip a leading # and call navigate; otherwise open_url
 button(text).action(f)             // .bordered() / .prominent() / .tint(color) / .selected(on)
                                    //   (docs/buttons.md)
+    .destructive()                 //   the platform's destructive colors within the style
     .icon(Symbol::Play)            // native symbol; reactive symbol sources are supported
     .icon_only()                   // hide the visible title, retain its accessible name
 button(text).image(res::vectors::mark) // bundled image/vector instead of a symbol
@@ -1021,6 +1022,7 @@ text_field(text).placeholder(p).on_submit(f)   // two-way String; focus via .foc
 secure_field(text)                             // a password field: text_field + secure + Password purpose
 text_area(text).min_lines(3).max_lines(8)      // two-way String, multi-line (docs/textarea.md)
     .editable(e).selectable(s).spellcheck(sc)  // reactive attrs; Cap::Text{Editable,Selectable,SpellCheck}
+    .font(Font::Title3)                        // the text's semantic style (default Body)
 picker(value, [(v, title), …])     // one-of-N typed by value (T: Clone + PartialEq), options fixed or
     .segmented()                   //   a derived closure; .menu()/.segmented()/.inline() (docs/picker.md)
 picker_optional(opt_value, opts)   // Option<T>: None = nothing chosen
@@ -1059,8 +1061,11 @@ scroll(child)                      // the platform's scroll view (docs/scroll.md
 adaptive((label, control, result)) // a row that stacks on a compact width without rebuilding
     .spacing(Space::S).stack_at(c) //   its children (docs/size-classes.md)
 form((section((…)).title(t), …))   // grouped platform forms (docs/forms.md)
-labeled(caption, control)
-x.card()                           // the platform's grouped surface: rounded, Space::M inset
+labeled(caption, control)          //   a settings row per platform (Cap::FormTrailing /
+                                   //   Cap::FieldLabel); a field claims the label through
+                                   //   RowLabel::offered().claim() (docs/forms.md "Rows by platform")
+x.card()                           // the platform's grouped surface: its card corner, Space::L inset
+x.card_flush()                     //   the same surface with no inset, for full-width rows
 x.padding(Space::L).spacing(Space::S)  // tokens: Space::{XS,S,M,L,XL} beside raw points,
 x.corner_radius(Radius::M)         //   Radius::{XS,S,M,L,XL}, Corner::CAPSULE beside raw points;
 x.background(SystemColor::Surface) //   any Ink: Color, Ink::adaptive(light, dark), a role (docs/color.md)
@@ -1123,6 +1128,9 @@ nav(section)                       // sidebar / tabs / segmented, per NavStyle
                                    //   it on an Option selection), detail_title names the detail
                                    //   layer's bar, live
     .no_sidebar_toggle()           //   drop the platform's show/hide-sidebar affordance
+    .group(content)                //   a section with no heading; item(k, t).divider() in a mapper
+    .home(key)                     //   the destination opened when no link or restore decides;
+                                   //   back returns here under Cap::NavDrawer (docs/navigation.md)
 nav_stack(path, root)              // push/pop navigation bound to a Vec<Route> signal
     .on_back(guard)                //   a page's own back policy: Proceed / Handled + proceed()
 piece.on_system_back(enabled, f)   // app-level back (Compose's BackHandler): the back no cover
@@ -2173,6 +2181,21 @@ website-check failure to fail the gate and require API coverage to follow Rustdo
 > [docs/gestures.md](docs/gestures.md), [docs/text.md](docs/text.md),
 > [docs/list.md](docs/list.md), [docs/scroll.md](docs/scroll.md) and
 > [docs/tween.md](docs/tween.md) say what each does natively and what it emulates.
+>
+> The 2026-12 phone look-and-feel work added three caps and no duties. `NavDrawer` (Native on
+> android-material) makes a sidebar host a menu host that always shows a destination, docks its
+> rows from `SizeClass::EXPANDED_MIN_WIDTH` (840) and puts them in a modal drawer below it; it
+> brought `NavPatch::SectionBack`, `SidebarYields` and `RowActivated`, and the
+> `NAV_BAR_MAX_DESTINATIONS` (5) rule that sends a larger host to the menu form
+> ([docs/navigation.md](docs/navigation.md) "The navigation menu"). `FormTrailing` (Native on
+> UIKit and Material) ends a labeled row in its control at a touch-target height, and
+> `FieldLabel` (Native on Material) lets a field draw the row's label itself, carried by
+> `TextFieldProps::label`, `TextFieldPatch::Label` and `PickerProps::label`
+> ([docs/forms.md](docs/forms.md) "Rows by platform"). `ButtonProps::destructive` is read by
+> UIKit and Material ([docs/buttons.md](docs/buttons.md)). UIKit gained native `Stepper` and
+> `ComboBox` renderers, so `ComboBox` is Native on every toolkit. Folds arrived as data, not a
+> duty: `day_spec::Fold`, set through `day_core::set_window_fold` and read with `day::fold()`
+> ([docs/size-classes.md](docs/size-classes.md) "Folds").
 
 Evolution of pane's `Backend` (proven across six toolkits), extended for Day's pillars:
 
@@ -2715,6 +2738,10 @@ the Qt toolkit CI job and covers coalescing and both disposal paths.
 > trampoline wire), while warm deep links now arrive as the existing `RouteRequested` — leaving
 > `Custom` purely piece-defined. `BridgeKind::ListActivated = 31` carries the activated row
 > index as `Event::ListActivated`; recording and replay use the `activate` step.
+> `BridgeKind::FoldChanged = 38` (2026-12) feeds `day_core::set_window_fold` from Android's
+> WindowManager: px bounds against the Day root, the window size and the posture flags in
+> `text`, empty for no fold, node 0 for the primary window; no `Event` is emitted
+> ([docs/size-classes.md](docs/size-classes.md) "Folds").
 > `BridgeKind::ToolbarChanged = 30` (2026-09) carries a phone
 > toolbar item's toggle state or chosen segment up as `Event::ToolbarChanged`, now that the window
 > toolbar rides the mobile navigation chrome — the navigation bar on UIKit, the app bar on Android,
@@ -4887,6 +4914,13 @@ ArkUI; emulator acceptance remains in CI.
 > [day-piece-appfair](https://github.com/appfair/day-piece-appfair), whose `startup` also
 > registers lifecycle handlers. Normative:
 > [docs/settings.md](docs/settings.md#featured-groups-and-live-sections).
+>
+> **About sections (2026-12).** `About::section(Section)` carries an app's own rows (facts, links,
+> pages) under the links, drawn with the native rows a settings group uses on the phones and in
+> the composed page; `Row::icon` gives any row a tinted leading glyph (a `GroupIcon`, as a
+> group's). `Prefs::about_page()` on the phones is the root of a stack of its own, so an app can
+> show its About as a destination of its own navigation. Normative:
+> [docs/settings.md](docs/settings.md#about).
 >
 > **External repositories (2026-09).** `day-piece-lottie`, the layout example below, moved out of
 > this tree into [daybrite/day-piece-lottie](https://github.com/daybrite/day-piece-lottie) — the

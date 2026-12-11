@@ -237,14 +237,25 @@ impl<T: Clone + PartialEq + 'static, S: PickerSelection<T>> Piece for Picker<T, 
         };
         let initial_index = index_of(day_reactive::untrack(|| selected.current())).unwrap_or(0);
         let enabled_now = enabled.get_untracked() && !titles0.is_empty();
+        // A menu in a form row, on a toolkit whose menu draws its own label: the row's label
+        // is the menu's, and the menu takes the row (docs/forms.md "Rows by platform").
+        let label = (style == day_spec::props::PickerStyle::Menu)
+            .then(crate::forms::RowLabel::offered)
+            .flatten()
+            .map(|offer| offer.claim().initial());
+        let flex = Flex {
+            grow_w: label.is_some(),
+            ..Default::default()
+        };
         let initial = day_spec::props::PickerProps {
             options: titles0,
             separators_before,
             selected: initial_index,
             style,
             enabled: enabled_now,
+            label: label.unwrap_or_default(),
         };
-        let node = cx.leaf(kinds::PICKER, &initial, Flex::default());
+        let node = cx.leaf(kinds::PICKER, &initial, flex);
         let patch = move |p: day_spec::props::PickerPatch, affects_size: bool| {
             with_tree(|t| t.patch(node, Box::new(p), affects_size));
         };
@@ -333,6 +344,7 @@ pub struct TextArea<S: Binding<String>> {
     selectable: Reactive<bool>,
     spellcheck: Reactive<bool>,
     on_submit: Option<Rc<dyn Fn()>>,
+    font: day_spec::Font,
 }
 
 /// `text_area(text)`: a native multi-line editor whose contents mirror `text` in both
@@ -347,6 +359,7 @@ pub fn text_area<S: Binding<String>>(text: S) -> TextArea<S> {
         selectable: true.into_reactive(),
         spellcheck: true.into_reactive(),
         on_submit: None,
+        font: day_spec::Font::Body,
     }
 }
 
@@ -401,6 +414,14 @@ impl<S: Binding<String>> TextArea<S> {
         self.on_submit = Some(Rc::new(f));
         self
     }
+
+    /// The text's style (default `Body`), from the platform's own type scale: a composer for
+    /// long prose reads better a step up (`Title3`). The placeholder takes it too, and
+    /// `min_lines`/`max_lines` count lines of it. Set at build.
+    pub fn font(mut self, font: day_spec::Font) -> Self {
+        self.font = font;
+        self
+    }
 }
 
 impl<S: Binding<String>> Piece for TextArea<S> {
@@ -414,6 +435,7 @@ impl<S: Binding<String>> Piece for TextArea<S> {
             selectable,
             spellcheck,
             on_submit,
+            font,
         } = self;
         let initial = text.peek();
         let ph = placeholder.map_or_default(|p| p.initial());
@@ -434,6 +456,7 @@ impl<S: Binding<String>> Piece for TextArea<S> {
                 selectable: selectable.get_untracked(),
                 spellcheck: spellcheck.get_untracked(),
                 submit_on_enter: on_submit.is_some(),
+                font,
             },
             // A composer fills the available width; height is content-driven (the backend's
             // measure grows it between min/max lines), so it is not a height-growing leaf.

@@ -12,9 +12,12 @@ use std::rc::Rc;
 
 use day_core::*;
 use day_reactive::{AnyBinding, Scope, Signal, bind, bind_seeded};
-use day_spec::{Event, Size, kinds};
+use day_spec::{Event, Proposal, Rect, Size, kinds};
 
 use crate::*;
+
+/// Which row is home, given the rows a nav has now (`Nav::home`, else the first).
+type Landing<K> = Rc<dyn Fn(&[K]) -> Option<K>>;
 
 // ---------------------------------------------------------------------------
 // Navigation (docs/navigation.md): nav + stack, each a
@@ -749,6 +752,8 @@ pub struct SectionHeader {
 pub struct SelItem<K> {
     key: K,
     title: TextSource,
+    /// The page's bar title where it differs from the row's ([`NavItem::page_title`]).
+    page_title: Option<TextSource>,
     /// Optional bundled-image name for the item's native icon (docs/navigation.md).
     icon: Option<String>,
     /// Optional per-row icon tint (docs/vectors.md).
@@ -783,6 +788,7 @@ type PageFn = Rc<dyn Fn() -> AnyPiece>;
 pub struct NavItem<K = String> {
     key: K,
     title: TextSource,
+    page_title: Option<TextSource>,
     icon: Option<String>,
     icon_tint: Option<day_spec::Ink>,
     menu: Vec<day_spec::MenuItem>,
@@ -805,6 +811,7 @@ pub fn item<M, K, I: Into<K>>(key: I, title: impl IntoText<M>) -> NavItem<K> {
         icon_tint: None,
         menu: Vec::new(),
         title: title.into_text(),
+        page_title: None,
         icon: None,
         badge: None,
         badge_icon: None,
@@ -816,6 +823,14 @@ pub fn item<M, K, I: Into<K>>(key: I, title: impl IntoText<M>) -> NavItem<K> {
 }
 
 impl<K> NavItem<K> {
+    /// The title the opened page's navigation bar shows, where it differs from the row's
+    /// label: a sidebar row reading "About Day Showcase" opens a page titled "About", the way
+    /// the platforms' own apps title their About screens (docs/navigation.md). Without one the
+    /// page takes the row's title.
+    pub fn page_title<M>(mut self, title: impl IntoText<M>) -> Self {
+        self.page_title = Some(title.into_text());
+        self
+    }
     /// The page this item opens; `build` runs when the item is first shown. An item without
     /// one is built by the nav's [`Nav::destination`], the usual choice for a data-driven block
     /// whose rows share one page shape.
@@ -893,6 +908,16 @@ impl<K> NavItem<K> {
         });
         self
     }
+    /// Open a section with no heading, immediately before this row: the rows part from the
+    /// ones above by a divider, or by the gap the platform leaves between groups, and no
+    /// title is drawn (docs/navigation.md "Items and sections").
+    pub fn divider(mut self) -> Self {
+        self.section = Some(SectionHeader {
+            id: None,
+            title: TextSource::Static(String::new()),
+        });
+        self
+    }
     /// Mark this item's pushed page immersive-chrome (docs/navigation.md): on backends with an
     /// immersive nav mode (UIKit and edge-to-edge Android) its pushed page keeps the floating
     /// transparent bar over full-bleed content; unmarked pages get the standard opaque bar. A
@@ -906,6 +931,7 @@ impl<K> NavItem<K> {
         ItemSource::Static(SelItem {
             key: self.key,
             title: self.title,
+            page_title: self.page_title,
             icon: self.icon,
             tint: self.icon_tint,
             menu: self.menu,
@@ -1046,7 +1072,8 @@ pub enum ItemSource<K> {
 // carries its decorations inline (icon, tint, badge text, badge glyph, section, menu).
 #[allow(clippy::large_enum_variant)]
 enum MetaSource<K> {
-    Static(K, TextSource, RowMeta, bool),
+    /// A static item: key, row title, decorations, immersive flag, page title.
+    Static(K, TextSource, RowMeta, bool, Option<TextSource>),
     Dynamic(Box<dyn Fn() -> Vec<SelItem<K>>>),
 }
 
@@ -1433,6 +1460,7 @@ fn section_sidebar<K: Route, S: Binding<K>>(
     changed: Option<Rc<dyn Fn(String, bool)>>,
     progress: Option<IconProgressSource<K>>,
     spinning: Option<BadgeSpinnerSource<K>>,
+    activated: Rc<dyn Fn()>,
 ) -> AnyPiece {
     use crate::structure::{branches, tree};
     let snapshot = Signal::new(day_reactive::untrack(|| sidebar_rows(rows.derive())));
@@ -1542,6 +1570,7 @@ fn section_sidebar<K: Route, S: Binding<K>>(
         if let Some(key) = row.key {
             note_selection(&key.key(), Some(&row.title));
             selection.write(key);
+            activated();
         }
     })
     .type_ahead(move |id| {
@@ -1791,6 +1820,7 @@ impl<K: Route> SelItems<K> {
                             section: it.section,
                         },
                         it.immersive,
+                        it.page_title,
                     ));
                 }
                 ItemSource::Dynamic(f) => {
@@ -1845,7 +1875,7 @@ impl<K: Route> SelItems<K> {
         };
         for ms in self.meta.iter() {
             match ms {
-                MetaSource::Static(k, t, m, _) => push(k.clone(), t.resolve(), m),
+                MetaSource::Static(k, t, m, _, _) => push(k.clone(), t.resolve(), m),
                 MetaSource::Dynamic(f) => {
                     for it in f() {
                         if let Some(b) = it.build {
@@ -1874,19 +1904,28 @@ impl<K: Route> SelItems<K> {
     /// the push (a tracked read here would re-run the selection effect on every list change).
     fn immersive_of(&self, key: &str) -> bool {
         self.meta.iter().any(|ms| match ms {
-            MetaSource::Static(k, _, _, imm) => *imm && k.key() == key,
+            MetaSource::Static(k, _, _, imm, _) => *imm && k.key() == key,
             MetaSource::Dynamic(f) => {
                 day_reactive::untrack(|| f().iter().any(|it| it.immersive && it.key.key() == key))
             }
         })
     }
 
-    /// A static item's live title source (locale-reactive retitle); `None` for a data-driven
-    /// key, whose title is a resolved snapshot from the derived list.
+    /// A key's live page-title source (locale-reactive retitle): the item's
+    /// [`NavItem::page_title`] where it has one, else a static item's row title. `None` for a
+    /// data-driven key without a page title, whose title is a resolved snapshot from the
+    /// derived list. A data-driven block's rows are read untracked, as in `immersive_of`.
     fn static_title(&self, key: &str) -> Option<TextSource> {
         self.meta.iter().find_map(|ms| match ms {
-            MetaSource::Static(k, t, _, _) if k.key() == key => Some(t.clone()),
-            _ => None,
+            MetaSource::Static(k, t, _, _, page) if k.key() == key => {
+                Some(page.clone().unwrap_or_else(|| t.clone()))
+            }
+            MetaSource::Static(..) => None,
+            MetaSource::Dynamic(f) => day_reactive::untrack(|| {
+                f().into_iter()
+                    .find(|it| it.key.key() == key)
+                    .and_then(|it| it.page_title)
+            }),
         })
     }
 
@@ -1951,6 +1990,8 @@ pub struct Nav<S: Binding<K>, K: Route = String> {
     /// every change and restored at build (unless a launch deep link is pending). `None` = not
     /// persisted.
     restore: Option<String>,
+    /// The destination named by [`Nav::home`]. `None` = the first row.
+    home: Option<K>,
     /// Keep a filtered-out selection while its underlying record still exists.
     retain_selection: Option<ListPred<K>>,
     /// Sidebar dragging ([`Nav::reorder_items`] or [`Nav::regroup_items`], the later wins).
@@ -2651,6 +2692,7 @@ pub fn nav<K: Route, S: Binding<K>>(selection: S) -> Nav<S, K> {
         destination: None,
         routed: true,
         restore: None,
+        home: None,
         retain_selection: None,
         reorder_items: None,
         collapsed_sections: None,
@@ -2860,6 +2902,19 @@ impl<K: Route, S: Binding<K>> Nav<S, K> {
         );
         self
     }
+    /// A section with no heading: `content`'s rows part from the ones above by a divider, or
+    /// by the gap the platform leaves between groups (docs/navigation.md "Items and
+    /// sections"). For a short run of rows that belong together and need no name.
+    pub fn group(mut self, content: impl NavContent<K>) -> Self {
+        self.push_section(
+            SectionHeader {
+                id: None,
+                title: TextSource::Static(String::new()),
+            },
+            content,
+        );
+        self
+    }
     /// An optional piece shown above the sidebar list (a logo, app name…).
     pub fn header<P: Piece>(mut self, build: impl FnOnce() -> P + 'static) -> Self {
         self.header = Some(Box::new(move || AnyPiece::new(build())));
@@ -2963,6 +3018,20 @@ impl<K: Route, S: Binding<K>> Nav<S, K> {
     /// [`routed`](Self::local).
     pub fn restore(mut self, key: impl Into<String>) -> Self {
         self.restore = Some(key.into());
+        self
+    }
+    /// Name the destination this surface opens on when nothing else decides
+    /// (docs/navigation.md "The home destination"). A launch link comes first, then a
+    /// selection [`restore`](Self::restore) brought back, then this destination, then the
+    /// first row. It applies wherever the presentation always shows a destination: a split, a
+    /// tab bar, a rail. A stack whose root is the rows still opens on the rows.
+    ///
+    /// Where the platform keeps a destination on screen at every width (`Cap::NavDrawer`,
+    /// Android), its back returns here from any other destination before it leaves the app,
+    /// and the empty route resolves here. A key with no row falls back to the first row. For a
+    /// typed nav over `Option<Section>` pass the bare `Section::X`.
+    pub fn home(mut self, key: impl Into<K>) -> Self {
+        self.home = Some(key.into());
         self
     }
     /// Declare toolbar items on this host's chrome (docs/toolbars.md): the sidebar column
@@ -3077,6 +3146,110 @@ fn persist_selection<K: Route, S: Binding<K>>(restore: Option<String>, selection
 // host, exactly as a merged `nav_stack()`'s pages do. Both give the compact flow what the native
 // idiom always had: a navigation bar, a title, and a back that pops.
 // ---------------------------------------------------------------------------
+
+/// The composed content list's two panes side by side: the list at its width, the page in the
+/// rest. While a separating fold runs down the window (a book-held foldable, half open), the
+/// split moves onto the fold, the list on one side of the hinge and the page on the other, as
+/// Material's list-detail scaffold places them (docs/size-classes.md "Folds").
+struct FoldSplit<L: Piece, P: Piece> {
+    list: L,
+    page: P,
+    list_width: f64,
+    window: RNode,
+}
+
+impl<L: Piece, P: Piece> Piece for FoldSplit<L, P> {
+    fn build(self, cx: &mut BuildCx) -> RNode {
+        let window = self.window;
+        let node = cx.layout_only(
+            Rc::new(FoldSplitLayout {
+                list_width: self.list_width,
+                window,
+            }),
+            Flex {
+                grow_w: true,
+                grow_h: true,
+                ..Default::default()
+            },
+            Boundary::No,
+        );
+        cx.under(node, |cx| {
+            let _ = self.list.build(cx);
+            let _ = self.page.build(cx);
+        });
+        // A fold moving, appearing or going flat changes where the split goes, without the
+        // window changing size: place the panes again.
+        bind(
+            move || day_core::window_fold(window),
+            move |_| day_core::invalidate_size(node),
+        );
+        node
+    }
+}
+
+struct FoldSplitLayout {
+    list_width: f64,
+    window: RNode,
+}
+
+impl FoldSplitLayout {
+    /// The list's width and where the page starts, in this pair's own coordinates (leading to
+    /// trailing). On the fold when one divides the window across the pair with room for both
+    /// panes on their sides of it; the list at its own width otherwise.
+    fn split(&self, width: f64) -> (f64, f64) {
+        let fallback = (self.list_width.min(width), self.list_width.min(width));
+        let Some(fold) = day_core::window_fold(self.window) else {
+            return fallback;
+        };
+        if !fold.vertical || !fold.separating {
+            return fallback;
+        }
+        let rtl = day_core::layout_direction() == day_geometry::LayoutDirection::Rtl;
+        let (start, end) = fold.span(rtl);
+        // The pair fills a destination page, which runs to the window's trailing edge: its
+        // leading edge is that far in from the window's leading edge.
+        let leading = (fold.window.width - width).max(0.0);
+        let (list_w, page_x) = (start - leading, end - leading);
+        let fits =
+            list_w >= day_spec::NAV_DETAIL_MIN_W && width - page_x >= day_spec::NAV_DETAIL_MIN_W;
+        if fits { (list_w, page_x) } else { fallback }
+    }
+}
+
+impl day_core::Layout for FoldSplitLayout {
+    fn measure(&self, cx: &mut dyn day_core::LayoutOps, children: &[RNode], p: Proposal) -> Size {
+        let width = p
+            .width
+            .unwrap_or(self.list_width + day_spec::NAV_DETAIL_MIN_W);
+        let (list_w, page_x) = self.split(width);
+        let mut height: f64 = 0.0;
+        if let Some(&list) = children.first() {
+            height = height.max(
+                cx.measure_child(list, Proposal::new(Some(list_w), p.height))
+                    .height,
+            );
+        }
+        if let Some(&page) = children.get(1) {
+            let page_w = (width - page_x).max(0.0);
+            height = height.max(
+                cx.measure_child(page, Proposal::new(Some(page_w), p.height))
+                    .height,
+            );
+        }
+        Size::new(width, p.height.unwrap_or(height))
+    }
+
+    fn place(&self, cx: &mut dyn day_core::LayoutOps, children: &[RNode], bounds: Rect) {
+        let (w, h) = (bounds.size.width, bounds.size.height);
+        let (list_w, page_x) = self.split(w);
+        if let Some(&list) = children.first() {
+            cx.place_child(list, Rect::new(0.0, 0.0, list_w, h));
+        }
+        if let Some(&page) = children.get(1) {
+            cx.place_child(page, Rect::new(page_x, 0.0, (w - page_x).max(0.0), h));
+        }
+    }
+}
 
 /// A composed list shares one destination page with the editor. Even a tiled host can
 /// allocate too little of that page to fit both, e.g. beside a foldable's sidebar.
@@ -3530,11 +3703,27 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     // the wrong presentation followed by a correcting report.
     let size_decides = we_drive || toolkit_drives;
     let requested = sel.presentation;
+    // Whether the toolkit keeps a destination on screen at every width and shows the rows as a
+    // menu, docked beside the page or behind a menu button (docs/navigation.md "The navigation
+    // menu"). Such a host is a split at every width: where its rows go is the toolkit's.
+    let drawer = with_tree(|t| t.capability(day_spec::Cap::NavDrawer)) == day_spec::Support::Native;
+    let items = Rc::new(SelItems::from_sources(sel.sources, sel.destination));
+    // The live row set is reactive: `typed` (index → key) and `titles` are shared mutable state
+    // the derive effect updates; the initial derive is untracked (the effect below owns the
+    // subscription).
+    let rows0 = day_reactive::untrack(|| items.derive());
+    // More destinations than a navigation bar holds. Material's bar takes five and has no
+    // overflow of its own, so on a toolkit with a menu form such a host takes it whichever
+    // chrome style it asked for. Decided once, from the rows the host is built with, because
+    // the bar and the menu are different containers. Document tabs are a strip that scrolls.
+    let overflows =
+        drawer && sel.documents.is_none() && rows0.keys.len() > day_spec::NAV_BAR_MAX_DESTINATIONS;
     // `Automatic` on a toolkit with no tab bar becomes `Sidebar`, the behavior every backend had
     // before adaptive navigation existed. Degrading to the old shape rather than to a hole is what
     // lets this land one backend at a time (docs/navigation.md).
     let style = match sel.style {
         NavStyle::Automatic if !can_tabs => NavStyle::Sidebar,
+        NavStyle::Automatic | NavStyle::Tabs if overflows => NavStyle::Sidebar,
         s => s,
     };
     // The resolver owns every "can this toolkit do it" question, so `NavProps` always carries a
@@ -3561,6 +3750,8 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
             // Today's resolution, unchanged: split where there is room, stacked where there isn't.
             NavStyle::Sidebar => match class {
                 _ if !can_split => NavPresentation::Stack,
+                // A menu host shows a destination at every width.
+                _ if drawer => NavPresentation::Split,
                 Some(c) if size_decides && !c.prefers_split() => NavPresentation::Stack,
                 _ => NavPresentation::Split,
             },
@@ -3658,11 +3849,18 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     // the only shape where the detail push is gated on `detail_visible`.
     let merged_list = native_list && list_cap == day_spec::Support::Emulated;
     let split = presentation.is_split();
+    // A menu host (docs/navigation.md "The navigation menu"): the toolkit shows this host's
+    // rows as a menu and keeps a destination on screen at every width. Fixed for the host's
+    // life: such a toolkit builds the menu host once and never re-presents it.
+    let menu_host = drawer && split;
     let presentation_cell = Rc::new(Cell::new(presentation));
     // The same fact as a signal, for content the composed list wrapper builds inside the
     // pages: a re-present re-runs its `when` where a Cell could only be re-read on rebuild.
     let presentation_sig = Signal::new(presentation);
-    let split_cell = Rc::new(Cell::new(split));
+    // What a nested stack asks before merging (`NavHostCx::split`). A menu host's page pane is
+    // the platform's own push stack under one app bar, so a stack inside a page merges into it
+    // at every width.
+    let split_cell = Rc::new(Cell::new(split && !drawer));
     let sidebar_cell: Rc<Cell<Option<RNode>>> = Rc::new(Cell::new(None));
     let list_cell: Rc<Cell<Option<RNode>>> = Rc::new(Cell::new(None));
     // ListVisible / ListInStack bookkeeping (both start where the backend starts: the pane
@@ -3695,17 +3893,42 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     // the app's suggestion closure, which should not run twice per build.
     let search_seed = search_spec.as_ref().map(SearchSpec::lower);
     let search = search_seed.clone();
-    let items = Rc::new(SelItems::from_sources(sel.sources, sel.destination));
-    // The live row set is reactive: `typed` (index → key) and `titles` are shared mutable state
-    // the derive effect updates; the initial derive is untracked (the effect below owns the
-    // subscription).
-    let rows0 = day_reactive::untrack(|| items.derive());
     let shown0 = rows0.shown();
     let (typed0, titles0, icons0) = (rows0.keys, rows0.titles, rows0.icons);
     // Restore the last-selected section (before the detail's initial `show` runs).
     restore_selection(restore.as_deref(), &selection, &typed0);
     let typed: Rc<RefCell<Vec<K>>> = Rc::new(RefCell::new(typed0));
     let titles: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(titles0));
+    // The home destination (`Nav::home`): the named one while it has a row, else the first row.
+    let landing: Landing<K> = {
+        let home = sel.home;
+        Rc::new(move |rows: &[K]| {
+            home.as_ref()
+                .and_then(|h| rows.iter().find(|k| k.key() == h.key()).cloned())
+                .or_else(|| rows.first().cloned())
+        })
+    };
+    // Bumped when the rows change, for the bindings that depend on which row is home.
+    let rows_revision = Signal::new(0u64);
+    // What a back at the root of a destination does. Classically it deselects, which returns a
+    // stacked host to its rows. A menu host has no rows page to return to: it selects the home
+    // destination, and on the home destination the toolkit keeps the back for the platform
+    // (`NavPatch::SectionBack`).
+    let leave_section: Rc<dyn Fn()> = {
+        let (s, rows, landing) = (selection.clone(), typed.clone(), landing.clone());
+        Rc::new(move || {
+            if menu_host {
+                let home = landing(&rows.borrow());
+                if let Some(home) = home
+                    && home.key() != s.peek().key()
+                {
+                    s.write(home);
+                }
+            } else if let Some(root) = K::from_key("") {
+                s.write(root);
+            }
+        })
+    };
 
     // The pane's state for the destination that opens first: the restored selection if there is
     // one, else the first row, which is what the auto-select below will choose. The backend needs
@@ -3714,7 +3937,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         Some(pred) if native_list => {
             let restored = selection.peek();
             let first = if restored.key().is_empty() {
-                typed.borrow().first().cloned()
+                landing(&typed.borrow())
             } else {
                 Some(restored)
             };
@@ -3744,6 +3967,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
             list: list_cell.clone(),
             list_width: sel.content_list_width,
             list_visible: list_shown.clone(),
+            menu_below: menu_host.then_some(day_spec::SizeClass::EXPANDED_MIN_WIDTH),
         }),
         Flex {
             grow_w: true,
@@ -3902,6 +4126,13 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         let list_pred_click = sel.content_list_pred.clone();
         let pres_click = presentation_cell.clone();
         let detail_visible_click = sel.detail_visible;
+        // A row was activated, the selected one included: a menu shown over the page closes.
+        let row_activated: Rc<dyn Fn()> = Rc::new(move || {
+            if menu_host {
+                with_tree(|t| t.patch(host, Box::new(NavPatch::RowActivated), false));
+            }
+        });
+        let activated_native = row_activated.clone();
         let menu_piece = if let Some(collapsed) = sel.collapsed_sections {
             section_sidebar(
                 items.clone(),
@@ -3910,6 +4141,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 sel.on_section_expansion,
                 icon_progress.clone(),
                 badge_spinner.clone(),
+                row_activated.clone(),
             )
         } else if let Some(reorder) = sel
             .reorder_items
@@ -4077,6 +4309,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                         let label = ts.borrow().get(*i as usize).cloned();
                         note_selection(&k.key(), label.as_deref());
                         s.write(k.clone());
+                        activated_native();
                         // Activation is not just selection. UIKit can leave the supplementary
                         // column offstage after its initial collapse, or after native back,
                         // even though this route is already selected. Re-present the list on
@@ -4260,11 +4493,12 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                         let (l, i, k) = (l1.clone(), i1.clone(), k1.clone());
                         PageContext::enter(
                             &page,
-                            row((
-                                l().width(width).grow(Dimension::Height),
-                                i.build_page(&k).grow(Dimension::Both),
-                            ))
-                            .grow(Dimension::Both),
+                            FoldSplit {
+                                list: l().grow(Dimension::Height),
+                                page: i.build_page(&k).grow(Dimension::Both),
+                                list_width: width,
+                                window: win,
+                            },
                         )
                     }
                 },
@@ -4371,6 +4605,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         let apply_list_visible_s = apply_list_visible.clone();
         let compose_s = compose.clone();
         let detail_title_s = detail_title.clone();
+        let leave_section_s = leave_section.clone();
         move |key: &str| {
             if current.borrow().as_deref() == Some(key) {
                 return;
@@ -4495,7 +4730,13 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
             // an item, not the section (docs/navigation.md).
             let (page_title, retitle) = match &detail_title_s {
                 Some(dt) if want => (dt.initial(), Some(dt.clone())),
-                _ => (title_now.clone(), items.static_title(key)),
+                _ => {
+                    let live = items.static_title(key);
+                    let now = live
+                        .as_ref()
+                        .map_or_else(|| title_now.clone(), TextSource::initial);
+                    (now, live)
+                }
             };
             let page = nav_page(
                 host,
@@ -4517,12 +4758,8 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                         dv.set(false);
                     })
                 } else {
-                    let s = selection.clone();
-                    Rc::new(move |_already_popped| {
-                        if let Some(root) = K::from_key("") {
-                            s.write(root);
-                        }
-                    })
+                    let leave = leave_section_s.clone();
+                    Rc::new(move |_already_popped| leave())
                 };
                 owners.borrow_mut().push(owner);
                 // Present the page before its content builds. Anything the content pushes
@@ -4618,7 +4855,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     // merged-pane host opens on the list rather than on bare rows.
     if (split || presentation.rows_are_chrome() || native_list)
         && selection.peek().key().is_empty()
-        && let Some(k) = typed.borrow().first().cloned()
+        && let Some(k) = landing(&typed.borrow())
     {
         selection.write(k);
     }
@@ -4755,10 +4992,11 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         let (list_pred_r, list_in_stack_r, show_r) =
             (list_pred.clone(), list_in_stack.clone(), show.clone());
         let apply_list_visible_r = apply_list_visible.clone();
+        let (landing_r, leave_r) = (landing.clone(), leave_section.clone());
         Rc::new(move |next: NavPresentation| {
             let was_chrome = pc.get().rows_are_chrome();
             pc.set(next);
-            split_r.set(next.is_split());
+            split_r.set(next.is_split() && !drawer);
             presentation_sig.set(next);
             // Leaving a chrome presentation: the resident pages nobody can see any more go away,
             // because a split or stacked host draws exactly one detail page. The shown page is
@@ -4783,15 +5021,10 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 }
                 // The kept page now owns the one back affordance the stack presentation offers.
                 owners_r.borrow_mut().clear();
-                if let Some(k) = shown {
-                    let s = sel_r.clone();
-                    let owner: PopOwner = Rc::new(move |_already_popped| {
-                        if let Some(root) = K::from_key("") {
-                            s.write(root);
-                        }
-                    });
+                if shown.is_some() {
+                    let leave = leave_r.clone();
+                    let owner: PopOwner = Rc::new(move |_already_popped| leave());
                     owners_r.borrow_mut().push(owner);
-                    let _ = k;
                 }
                 with_tree(|t| {
                     t.mark_layout_dirty();
@@ -4805,7 +5038,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
             }
             if (next.is_split() || next.rows_are_chrome() || native_list)
                 && sel_r.peek().key().is_empty()
-                && let Some(k) = typed_r.borrow().first().cloned()
+                && let Some(k) = landing_r(&typed_r.borrow())
             {
                 sel_r.write(k);
             }
@@ -4950,6 +5183,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         let last_rows: RefCell<Option<ShownRows>> = RefCell::new(Some(shown0));
         let (resident_e, current_e, sizes_e) = (resident.clone(), current.clone(), sizes.clone());
         let movable_e = movable_of.clone();
+        let landing_e = landing.clone();
         bind(
             move || {
                 // Tracked derive: subscribes to every dynamic block's signal.
@@ -5011,6 +5245,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 };
                 (*typed_e.borrow_mut()).clone_from(keys);
                 (*titles_e.borrow_mut()).clone_from(ts);
+                rows_revision.update(|n| *n = n.wrapping_add(1));
                 let selected_key = sel_e.peek();
                 let cur = selected_key.key();
                 let retain = !cur.is_empty()
@@ -5068,7 +5303,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                     || pres_now.rows_are_chrome()
                     || (native_list && pres_now != NavPresentation::Stack))
                     && cur2.is_empty()
-                    && let Some(k) = keys.first().cloned()
+                    && let Some(k) = landing_e(keys)
                 {
                     sel_e.write(k.clone());
                     cur2 = k.key();
@@ -5251,12 +5486,45 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         });
     }
 
+    // A menu host's two hints to its toolkit (docs/navigation.md "The navigation menu").
+    if menu_host {
+        // Whether a back at the root of the shown destination has the home destination to
+        // return to. On the home destination the toolkit leaves the back to the platform, which
+        // is what keeps the system's own leave-the-app preview.
+        let (s, rows, home) = (selection.clone(), typed.clone(), landing.clone());
+        bind(
+            move || {
+                rows_revision.track();
+                let key = s.read().key();
+                !key.is_empty() && home(&rows.borrow()).is_some_and(|h| h.key() != key)
+            },
+            move |live: &bool| {
+                with_tree(|t| t.patch(host, Box::new(NavPatch::SectionBack(*live)), false));
+            },
+        );
+        // A destination that fills the page area with a list and its detail: rows docked beside
+        // those would be a third column, so they go behind the menu button.
+        if list_build.is_some() && !native_list {
+            let (s, pred) = (selection.clone(), list_pred.clone());
+            bind(
+                move || {
+                    let key = s.read();
+                    !key.key().is_empty() && pred.as_ref().is_none_or(|p| p(&key))
+                },
+                move |yields: &bool| {
+                    with_tree(|t| t.patch(host, Box::new(NavPatch::SidebarYields(*yields)), false));
+                },
+            );
+        }
+    }
+
     // Registered after the pages are built: `register_nav` drains any pending route as it
     // registers, and a route arriving before this host has children attaches a page to a
     // parent that is not in the tree yet (an intermittent startup panic on AppKit). Ordering
     // here does not decide routing; `NavController::depth` does.
     let (tp_push, s_push) = (typed.clone(), selection.clone());
-    let s_pop = selection.clone();
+    let (s_pop, tp_pop) = (selection.clone(), typed.clone());
+    let (landing_push, landing_pop) = (landing.clone(), landing.clone());
     let (dv_pop, lis_pop, pres_pop) = (
         detail_visible,
         list_in_stack.clone(),
@@ -5275,7 +5543,16 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         register_route_surface(
             move |k| {
                 if k.is_empty() {
-                    if let Some(root) = K::from_key("") {
+                    if menu_host {
+                        // A menu host has no rows page: its root is the home destination.
+                        let home = landing_push(&tp_push.borrow());
+                        if let Some(home) = home
+                            && home.key() != s_push.peek().key()
+                        {
+                            s_push.write(home);
+                        }
+                        true
+                    } else if let Some(root) = K::from_key("") {
                         s_push.write(root);
                         true
                     } else {
@@ -5309,6 +5586,17 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                     // under a script's back.
                     dv.set(false);
                     true
+                } else if menu_host {
+                    // A back returns a menu host to its home destination, and on the home
+                    // destination the back belongs to whatever encloses this surface.
+                    let home = landing_pop(&tp_pop.borrow());
+                    match home {
+                        Some(home) if home.key() != current.key() => {
+                            s_pop.write(home);
+                            true
+                        }
+                        _ => false,
+                    }
                 } else if let Some(root) = K::from_key("") {
                     s_pop.write(root);
                     true

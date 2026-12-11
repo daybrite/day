@@ -32,7 +32,7 @@ public final class NavHostInstrumentation extends Instrumentation {
     }
 
     private DayNavHost open(long id) {
-        DayNavHost host = new DayNavHost(activity, id, "Test navigation", false, 0);
+        DayNavHost host = new DayNavHost(activity, id, "Test navigation", 0, 0f, false, "Menu");
         scene.addView(host, new FrameLayout.LayoutParams(-1, -1));
         host.add(new View(activity));
         pages.put(host, new ArrayDeque<>());
@@ -131,7 +131,7 @@ public final class NavHostInstrumentation extends Instrumentation {
             // AndroidX attaches the root during its own FragmentTransaction. A view or
             // fragment lifecycle observer can synchronously request another Day page there.
             DayNavHost observer = ui(() -> {
-                DayNavHost host = new DayNavHost(activity, -1004, "Lifecycle observer", false, 0);
+                DayNavHost host = new DayNavHost(activity, -1004, "Lifecycle observer", 0, 0f, false, "Menu");
                 scene.addView(host);
                 pages.put(host, new ArrayDeque<>());
                 host.add(new View(activity) {

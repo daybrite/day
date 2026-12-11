@@ -69,22 +69,53 @@ void day_uikit_tooltip(UIView *anchor, NSString *text) {
     }
 }
 
+// The toast's surface: a system material in the shape the system gives a transient notice
+// (a capsule for one line, the same radius on a taller one), which stays legible over a
+// grouped page, a list or a photo alike. A flat fill in a background color disappeared on
+// the ground of the same color.
+@interface DayToastSurface : UIVisualEffectView
+@end
+
+@implementation DayToastSurface
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.layer.cornerRadius = MIN(self.bounds.size.height / 2, 22);
+}
+@end
+
 void day_uikit_toast(UIView *host, NSString *text) {
     UIWindow *window = host.window;
     if (!window) return;
     [objc_getAssociatedObject(window, &toastKey) removeFromSuperview];
+    // The card carries the shadow, which a clipped view cannot; the surface inside it clips
+    // the material to the shape.
     UIView *card = [UIView new];
     card.userInteractionEnabled = NO;
-    card.backgroundColor = UIColor.secondarySystemBackgroundColor;
-    card.layer.cornerRadius = 8;
+    card.layer.shadowColor = UIColor.blackColor.CGColor;
+    card.layer.shadowOpacity = 0.16;
+    card.layer.shadowRadius = 12;
+    card.layer.shadowOffset = CGSizeMake(0, 4);
     card.translatesAutoresizingMaskIntoConstraints = NO;
+    // Liquid Glass where the system has it (looked up at run time, so the file builds
+    // against any SDK); the thick system material before.
+    UIVisualEffect *effect = nil;
+    Class glass = NSClassFromString(@"UIGlassEffect");
+    if (glass) effect = [glass new];
+    if (!effect) effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterial];
+    DayToastSurface *surface = [[DayToastSurface alloc] initWithEffect:effect];
+    surface.layer.cornerCurve = kCACornerCurveContinuous;
+    surface.layer.masksToBounds = YES;
+    surface.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:surface];
     UILabel *label = [UILabel new];
     label.text = text;
     label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     label.adjustsFontForContentSizeCategory = YES;
+    label.textColor = UIColor.labelColor;
+    label.textAlignment = NSTextAlignmentCenter;
     label.numberOfLines = 0;
     label.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:label];
+    [surface.contentView addSubview:label];
     [window addSubview:card];
     // Pin to the lowest unobscured edge. The preferred bottom constraint yields to
     // the keyboard and to the safe area of the currently visible tab or navigation page.
@@ -119,19 +150,36 @@ void day_uikit_toast(UIView *host, NSString *text) {
             [card.bottomAnchor constraintLessThanOrEqualToAnchor:keyboardHost.keyboardLayoutGuide.topAnchor constant:-12].active = YES;
     }
     [NSLayoutConstraint activateConstraints:@[
-        [label.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
-        [label.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
-        [label.topAnchor constraintEqualToAnchor:card.topAnchor constant:8],
-        [label.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-8],
-        [card.widthAnchor constraintLessThanOrEqualToAnchor:window.safeAreaLayoutGuide.widthAnchor constant:-24],
+        [surface.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [surface.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+        [surface.topAnchor constraintEqualToAnchor:card.topAnchor],
+        [surface.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+        [label.leadingAnchor constraintEqualToAnchor:surface.contentView.leadingAnchor constant:18],
+        [label.trailingAnchor constraintEqualToAnchor:surface.contentView.trailingAnchor constant:-18],
+        [label.topAnchor constraintEqualToAnchor:surface.contentView.topAnchor constant:11],
+        [label.bottomAnchor constraintEqualToAnchor:surface.contentView.bottomAnchor constant:-11],
+        [card.widthAnchor constraintLessThanOrEqualToAnchor:window.safeAreaLayoutGuide.widthAnchor constant:-32],
         [card.centerXAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.centerXAnchor],
         bottom
     ]];
     objc_setAssociatedObject(window, &toastKey, card, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // In and out with a short fade, as the system's own transient notices arrive and leave;
+    // none where the user asked for reduced motion.
+    BOOL still = UIAccessibilityIsReduceMotionEnabled();
+    if (!still) {
+        card.alpha = 0;
+        [UIView animateWithDuration:0.2 animations:^{ card.alpha = 1; }];
+    }
     __weak UIWindow *owner = window;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        [card removeFromSuperview];
         if (owner && objc_getAssociatedObject(owner, &toastKey) == card)
             objc_setAssociatedObject(owner, &toastKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        if (still || !card.superview) {
+            [card removeFromSuperview];
+            return;
+        }
+        [UIView animateWithDuration:0.2 animations:^{ card.alpha = 0; } completion:^(BOOL done) {
+            [card removeFromSuperview];
+        }];
     });
 }

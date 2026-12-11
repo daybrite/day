@@ -4798,6 +4798,18 @@ void day_textarea_xaml_set_spellcheck(void* handle, int on) {
     if (auto box = textarea_box_of(handle)) box.IsSpellCheckEnabled(on != 0);
 }
 
+// The text's font (TextAreaProps::font): the size, weight and slant a label in the app's style
+// has. FontSize scales with the OS text size, as a label's does; the placeholder takes it too.
+void day_textarea_xaml_set_font(void* handle, double pt, int weight, int italic) {
+    if (auto box = textarea_box_of(handle)) {
+        box.FontSize(pt);
+        winrt::Windows::UI::Text::FontWeight w;
+        w.Weight = static_cast<uint16_t>(weight > 0 ? weight : 400);
+        box.FontWeight(w);
+        box.FontStyle(italic ? WUI::Text::FontStyle::Italic : WUI::Text::FontStyle::Normal);
+    }
+}
+
 void day_textarea_xaml_set_selectable(void* handle, int on) {
     auto it = g_selectable.find(handle);
     if (it == g_selectable.end()) return;

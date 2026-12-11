@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // ---------------------------------------------------------------------------
-// Android: Spinner (menu) / button-row LinearLayout (segmented) / RadioGroup (inline). The Java
+// Android: Material's exposed dropdown menu (menu) / connected button group (segmented) /
+// RadioGroup of Material radio buttons (inline). The Java
 // factory (`dev.daybrite.day.piece.picker.DayPicker`) is bundled with this crate under
 // `android/java` and pulled into the app's Gradle build automatically via
 // `[package.metadata.day.android]`, so the piece carries its backend Java without touching
@@ -20,7 +21,7 @@ crate::java_class! {
     DayPicker => dev.daybrite.day.piece.picker.DayPicker,
     methods {
         static fn makePicker(id: jlong, style: jint, options: JString, selected: jint,
-            enabled: jboolean) -> android.view.View,
+            enabled: jboolean, label: JString) -> android.view.View,
         static fn setPickerSelected(view: android.view.View, selected: jint),
         static fn setPickerEnabled(view: android.view.View, on: jboolean),
         static fn setPickerOptions(view: android.view.View, node: jlong, options: JString),
@@ -47,6 +48,7 @@ fn make(_backend: &mut Material, p: &PickerProps, id: NodeId) -> AHandle {
     let joined = p.options.join("\n");
     let h = crate::realize("picker", |env| {
         let options = JString::from_str(env, &joined)?;
+        let label = JString::from_str(env, &p.label)?;
         DayPicker::makePicker(
             env,
             id.0 as i64,
@@ -54,6 +56,7 @@ fn make(_backend: &mut Material, p: &PickerProps, id: NodeId) -> AHandle {
             &options,
             p.selected as i32,
             p.enabled,
+            &label,
         )
     });
     NODES.with(|m| m.insert(h.0.as_obj().as_raw() as usize, id.0));

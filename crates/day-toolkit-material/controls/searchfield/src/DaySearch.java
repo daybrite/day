@@ -18,14 +18,12 @@ import android.widget.EditText;
 import dev.daybrite.day.bridge.DayBridge;
 
 public final class DaySearch {
-    // An EditText styled for search (single line, search IME action). Every edit reports back via
-    // DayBridge.nativeOnEvent kind 1 (TextChanged), like a built-in text field.
+    // Material's search bar as an in-place field (DayBridge.makeSearchBox). Every edit reports
+    // back via DayBridge.nativeOnEvent kind 1 (TextChanged), like a built-in text field.
     public static View makeSearch(final long id, String placeholder, String initial) {
-        EditText e = new EditText(DayBridge.ctx);
-        e.setSingleLine(true);
-        e.setInputType(InputType.TYPE_CLASS_TEXT);
-        e.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
-        e.setHint(placeholder);
+        com.google.android.material.textfield.TextInputLayout box =
+                DayBridge.makeSearchBox(DayBridge.ctx, placeholder);
+        EditText e = box.getEditText();
         if (initial != null && !initial.isEmpty()) {
             e.setText(initial);
             e.setSelection(initial.length());
@@ -37,15 +35,15 @@ public final class DaySearch {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             public void onTextChanged(CharSequence s, int a, int b, int c) {}
         });
-        return e;
+        return box;
     }
 
     // Programmatic sync from the bound signal. Guard on equality (a controlled input, §4.4): setting
     // the same text would fire the watcher again for nothing, and setting a new value keeps the caret
     // at the end.
     public static void setSearchText(View v, String text) {
-        EditText e = (EditText) v;
-        if (!e.getText().toString().equals(text)) {
+        EditText e = ((com.google.android.material.textfield.TextInputLayout) v).getEditText();
+        if (e != null && !e.getText().toString().equals(text)) {
             e.setText(text);
             e.setSelection(text.length());
         }

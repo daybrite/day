@@ -29,7 +29,7 @@ pub use day_core::frame;
 pub use day_core::motion;
 pub use day_core::{
     AnyPiece, Blocking, BlockingError, BuildCx, Piece, PieceSeq, TaskHandle, app_tint,
-    blocking_limit, blocking_threads, dark_mode, palette, reduce_motion, resolve, safe_area,
+    blocking_limit, blocking_threads, dark_mode, fold, palette, reduce_motion, resolve, safe_area,
     set_app_badge, set_appearance, size_class, sleep, spawn_blocking, task, text_scale,
     text_scale_of,
 };
@@ -612,6 +612,9 @@ pub fn play_script(yaml: &str) -> Result<(), String> {
     day_script::play(yaml)
 }
 
+/// The version of Day this app was built with ("0.7.21"), for an About page or a bug report.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// The display name of the toolkit compiled into this binary: `"AppKit"`, `"GTK"`, `"Qt"`,
 /// `"UIKit"`, `"Material Components"`, `"XAML"`, `"WinUI"`, `"ArkUI"`, `"DOM"` (or `"Mock"`). Handy for a window
 /// title that names its backend.
@@ -709,7 +712,12 @@ pub mod prelude {
     // two columns on a wide window, one on a narrow one. `None` on a backend that reports no
     // geometry. Tracked, so a piece reading it rebuilds when the window crosses a breakpoint.
     pub use day_core::size_class;
-    pub use day_spec::{Cap, Cursor, HeightClass, SizeClass, Support, WidthClass};
+    // The fold or hinge crossing the window (docs/size-classes.md "Folds"): `None` on a device
+    // without one. Tracked, so a piece reading it re-lays out as the device opens and folds.
+    pub use day_core::fold;
+    pub use day_spec::{
+        Cap, Cursor, Fold, FoldPosture, HeightClass, SizeClass, Support, WidthClass,
+    };
     // Layout direction (docs/localization): `is_rtl()` lets a piece mirror its own drawing under
     // a right-to-left locale; the layout engine mirrors placement, but a `canvas` owns its
     // coordinates.

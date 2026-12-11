@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright © The Daybrite Project
+     SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <!-- The navigation menu's dividers in outlineVariant, Material 3's divider role. The
+         menu's separator rows draw ?android:attr/listDivider, which the theme leaves on the
+         stronger outline color. Applied to the menu's own context (DayBridge.makeNavMenu). -->
+    <style name="DayOverlayNavMenu" parent="">
+        <item name="android:listDivider">@drawable/day_nav_divider</item>
+    </style>
+</resources>

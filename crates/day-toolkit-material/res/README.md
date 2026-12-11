@@ -31,3 +31,7 @@ copyright header: they are vendored third-party art.
 | Oval / Line / Group / Ungroup | drawn here |
 | Tabs / Book / History | filter_none / menu_book / history (rounded style) |
 | OpenExternal | open_in_new |
+
+`drawable/day_nav_menu.xml` and `drawable/day_nav_menu_open.xml` are the navigation host's menu
+button (docs/navigation.md "The navigation menu"): Material Symbols `menu` and `menu_open`, from
+the same source and under the same license, mirrored in right-to-left layouts.

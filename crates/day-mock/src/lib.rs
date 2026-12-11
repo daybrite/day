@@ -753,6 +753,11 @@ pub struct MockState {
     /// `Cap::NavSplit` answers `Native`: the harness for split and re-presenting nav hosts
     /// (docs/size-classes.md). Off by default, so the mock keeps modeling a phone.
     pub nav_split: bool,
+    /// `Cap::NavDrawer` answers `Native`: the harness for a menu host, which keeps a
+    /// destination on screen at every width and shows its rows as a menu (docs/navigation.md
+    /// "The navigation menu"). It models android-material, so `Cap::NavSplit` answers `Native`
+    /// with it and `Cap::NavRepresent` answers `Emulated`. Off by default.
+    pub nav_drawer: bool,
     /// `Cap::NavTabs` answers `Unsupported`: the harness for the degradation path, where an
     /// `Automatic` nav host falls back to the sidebar resolver (docs/navigation.md). Inverted
     /// like `no_multi_window` because the capability is on by default: a phone has a tab bar,
@@ -1548,6 +1553,14 @@ impl MockProbe {
         self.state.borrow_mut().nav_split = v;
     }
 
+    /// Make `Cap::NavDrawer` answer `Native`, the harness for a menu host
+    /// (docs/navigation.md "The navigation menu"): a toolkit that keeps a destination on
+    /// screen at every width and places the rows itself. Read during the build, so set it
+    /// before launching.
+    pub fn set_nav_drawer(&self, v: bool) {
+        self.state.borrow_mut().nav_drawer = v;
+    }
+
     /// Retain native navigation despite a reordering declaration, independently of lists.
     pub fn set_no_nav_reorder(&self, v: bool) {
         self.state.borrow_mut().no_nav_reorder = v;
@@ -1986,7 +1999,24 @@ impl Toolkit for MockToolkit {
             // A mock that can split can also re-present: it records the patch, which is exactly
             // what the morph tests assert against.
             Cap::NavSplit | Cap::NavRepresent => {
-                if self.state.borrow().nav_split {
+                let st = self.state.borrow();
+                if st.nav_drawer {
+                    // A menu host's own container places the rows, as android-material's does.
+                    if cap == Cap::NavSplit {
+                        Support::Native
+                    } else {
+                        Support::Emulated
+                    }
+                } else if st.nav_split {
+                    Support::Native
+                } else {
+                    Support::Unsupported
+                }
+            }
+            // Off by default; a test opts into the menu host with
+            // [`MockProbe::set_nav_drawer`] (docs/navigation.md "The navigation menu").
+            Cap::NavDrawer => {
+                if self.state.borrow().nav_drawer {
                     Support::Native
                 } else {
                     Support::Unsupported
@@ -2275,6 +2305,7 @@ impl Toolkit for MockToolkit {
                         w.placeholder.clone_from(t);
                         format!("placeholder={t:?}")
                     }
+                    TextFieldPatch::Label(t) => format!("label={t:?}"),
                     TextFieldPatch::Enabled(e) => {
                         w.enabled = *e;
                         format!("enabled={e}")
@@ -2401,6 +2432,11 @@ impl Toolkit for MockToolkit {
                     NavPatch::ListVisible(v) => format!("nav list visible={v}"),
                     NavPatch::Reorder(order) => format!("nav reorder {order:?}"),
                     NavPatch::ListInStack(v) => format!("nav list in-stack={v}"),
+                    // A menu host's back and docking hints (docs/navigation.md). Logged only:
+                    // they arrive solely in tests that force `Cap::NavDrawer`.
+                    NavPatch::SectionBack(v) => format!("nav section-back={v}"),
+                    NavPatch::SidebarYields(v) => format!("nav sidebar-yields={v}"),
+                    NavPatch::RowActivated => "nav row-activated".to_string(),
                 }
             } else if let Some(p) = patch.downcast_ref::<CoverPatch>() {
                 // `flag` records presented-ness (probe-visible). Tests emit the FrameChanged

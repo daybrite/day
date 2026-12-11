@@ -345,16 +345,33 @@ fn build_composed<V: Binding<f64>>(stepper: Stepper<V>, cx: &mut BuildCx) -> RNo
         clamp,
         restore,
     };
-    let field = day_core::piece_fn(move |cx| {
+    // The number is one part of three: a form row's label stays beside the whole control.
+    let field = crate::forms::RowLabel::withheld(day_core::piece_fn(move |cx| {
         let node = field.build(cx);
         field_target.set(Some(node));
         node
-    })
+    }))
     .width(56.0);
+    // Icon buttons, the platform's own minus and plus glyphs; the label stays for screen
+    // readers and tooltips.
     let row = row((
-        button("−").compact().action(dec).id(dec_id),
+        button(day_localization::t(
+            day_localization::key::day_stepper_decrement,
+        ))
+        .icon(day_spec::Symbol::Remove)
+        .icon_only()
+        .compact()
+        .action(dec)
+        .id(dec_id),
         field,
-        button("+").compact().action(inc).id(inc_id),
+        button(day_localization::t(
+            day_localization::key::day_stepper_increment,
+        ))
+        .icon(day_spec::Symbol::Add)
+        .icon_only()
+        .compact()
+        .action(inc)
+        .id(inc_id),
     ))
     .spacing(4.0)
     .align(VAlign::Center)

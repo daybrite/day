@@ -48,6 +48,8 @@ struct WindowAmbient {
     /// window's content, and the backend's report of that would otherwise undo the force.
     overridden: Signal<bool>,
     safe_area: Signal<day_geometry::Insets>,
+    /// The fold crossing the window, `None` when none does (docs/size-classes.md "Folds").
+    fold: Signal<Option<day_spec::Fold>>,
 }
 
 day_reactive::tls_slots! {
@@ -76,6 +78,7 @@ fn ambient_of(root: RNode) -> WindowAmbient {
             reported_class: Signal::global(None),
             overridden: Signal::global(false),
             safe_area: Signal::global(initial_safe_area()),
+            fold: Signal::global(None),
         });
         m.push((root, ambient));
         ambient
@@ -277,6 +280,39 @@ pub fn set_window_safe_area(root: RNode, insets: day_geometry::Insets) {
 /// reports.
 pub fn set_safe_area(insets: day_geometry::Insets) {
     set_window_safe_area(primary_root(), insets);
+}
+
+/// The fold or hinge crossing the current window (docs/size-classes.md "Folds"): where it lies,
+/// which way it runs, and whether the device is half open. `None` on a device without one, and
+/// on a foldable whose window the hinge does not cross (the outer screen, a window beside it in
+/// split screen). Reactive: a binding that reads it re-runs when the device opens, folds, or
+/// moves between postures.
+///
+/// Inside a window body this is that window's fold, as [`size_class`] is its class.
+#[must_use]
+pub fn fold() -> Option<day_spec::Fold> {
+    window_fold(target_window())
+}
+
+/// [`fold`] against an explicit window root.
+#[must_use]
+pub fn window_fold(root: RNode) -> Option<day_spec::Fold> {
+    ambient_of(root).fold.get()
+}
+
+/// Backend-facing: the fold crossing `window` now, or `None` once none does. `window` is the id
+/// the backend reports resizes against: `WINDOW_NODE` for the primary window, a secondary
+/// window's root otherwise. Writes only on a change, so a backend may report every layout pass.
+pub fn set_window_fold(window: day_spec::NodeId, fold: Option<day_spec::Fold>) {
+    let root = if window == day_spec::WINDOW_NODE {
+        primary_root()
+    } else {
+        crate::tree::id_to_rnode(window)
+    };
+    let signal = ambient_of(root).fold;
+    if signal.get_untracked() != fold {
+        signal.set(fold);
+    }
 }
 
 fn primary_root() -> RNode {

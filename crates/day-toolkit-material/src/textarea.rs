@@ -34,7 +34,7 @@ crate::java_class! {
 }
 
 fn make(_backend: &mut Material, p: &TextProps, id: NodeId) -> AHandle {
-    crate::realize("text_area", |env| {
+    let handle = crate::realize("text_area", |env| {
         let placeholder = JString::from_str(env, &p.placeholder)?;
         let text = JString::from_str(env, &p.text)?;
         DayTextArea::makeTextArea(
@@ -49,7 +49,11 @@ fn make(_backend: &mut Material, p: &TextProps, id: NodeId) -> AHandle {
             p.spellcheck,
             p.submit_on_enter,
         )
-    })
+    });
+    // The app's style, in sp like a label's, so it follows the reader's font size; the hint
+    // and the line band take it too.
+    with_env(|env| crate::apply_label_font(env, &handle.0, day_spec::FontSpec::new(p.font)));
+    handle
 }
 
 fn update(_backend: &mut Material, h: &AHandle, patch: &TextPatch) {

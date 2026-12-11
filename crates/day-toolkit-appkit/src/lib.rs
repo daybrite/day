@@ -10979,6 +10979,11 @@ impl Toolkit for AppKit {
                 if p.icon.is_some() {
                     apply_button_content(&btn, &p.title, p.icon.as_ref(), p.icon_only);
                 }
+                // The system's destructive rendering (red title, and a red default-button
+                // fill), which also tells assistive technology what the button does.
+                if p.destructive {
+                    btn.setHasDestructiveAction(true);
+                }
                 btn.setEnabled(p.enabled);
                 set_button_selected(&btn, p.selected);
                 let view = view_of(&btn);
@@ -12467,7 +12472,12 @@ impl Toolkit for AppKit {
                             // Never arrives here: the pane persists through every presentation
                             // (`Cap::NavContentList` = Native), so the pieces layer never asks
                             // for the merged-stack shape.
-                            NavPatch::ListInStack(_) => {}
+                            // `Cap::NavDrawer` is unsupported here, so the pieces layer never sends the
+                            // last three.
+                            NavPatch::ListInStack(_)
+                            | NavPatch::SectionBack(_)
+                            | NavPatch::SidebarYields(_)
+                            | NavPatch::RowActivated => {}
                         }
                     });
                 }
@@ -12613,6 +12623,8 @@ impl Toolkit for AppKit {
                         TextFieldPatch::Placeholder(t) => {
                             tf.setPlaceholderString(Some(&NSString::from_str(t)));
                         }
+                        // Only a toolkit answering `Cap::FieldLabel` draws a field's own label.
+                        TextFieldPatch::Label(_) => {}
                         TextFieldPatch::Enabled(e) => tf.setEnabled(*e),
                         // A selection lives in the field editor, which a field has only while
                         // it edits (docs/textfield.md "Selection"): an unfocused field has none

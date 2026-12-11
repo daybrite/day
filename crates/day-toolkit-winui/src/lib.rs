@@ -3001,7 +3001,13 @@ impl Toolkit for Xaml {
                             // Never arrive: this backend answers `Cap::NavContentList`
                             // Unsupported, so the pieces layer composes the pane itself
                             // (docs/navigation.md) — the qt twin's arm.
-                            NavPatch::ListVisible(_) | NavPatch::ListInStack(_) => None,
+                            // `Cap::NavDrawer` is unsupported here, so the pieces layer never sends the
+                            // last three.
+                            NavPatch::ListVisible(_)
+                            | NavPatch::ListInStack(_)
+                            | NavPatch::SectionBack(_)
+                            | NavPatch::SidebarYields(_)
+                            | NavPatch::RowActivated => None,
                         };
                         if let Some(title) = title {
                             let nav = NAV_STATE.with(|m| {
@@ -3042,6 +3048,8 @@ impl Toolkit for Xaml {
                             TextFieldPatch::Placeholder(t) => {
                                 ffi::day_xaml_textbox_set_placeholder(h.0, cstr(t).as_ptr());
                             }
+                            // Only a toolkit answering `Cap::FieldLabel` draws a field's own label.
+                            TextFieldPatch::Label(_) => {}
                             TextFieldPatch::Enabled(e) => {
                                 ffi::day_xaml_set_enabled(h.0, c_int::from(*e));
                             }

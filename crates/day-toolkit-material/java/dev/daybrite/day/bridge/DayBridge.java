@@ -141,6 +141,8 @@ public final class DayBridge extends DayRuntime {
     /** Text from the share sheet (Day.toml share_target, docs/deep-links.md): the text, then
      *  the unit separator and the subject when there is one. */
     public static final int K_SHARED_TEXT = 37;
+    /** A fold's place or posture changed (docs/size-classes.md "Folds"); see DayActivity.reportFold. */
+    public static final int K_FOLD_CHANGED = 38;
     public static final int K_PRESENT_BUTTON = 8;
     public static final int K_PRESENT_TEXT = 9;
     public static final int K_PRESENT_DISMISSED = 10;
@@ -157,7 +159,7 @@ public final class DayBridge extends DayRuntime {
     public static final int K_VALUE_COMMITTED = 22;
     /** Inline search on a `.searchable()` nav surface (docs/search.md): the field's new text. */
     public static final int K_SEARCH_CHANGED = 23;
-    /** A nav host's SlidingPaneLayout settled on a presentation (docs/size-classes.md). */
+    /** A nav host settled on a presentation (docs/size-classes.md). */
     public static final int K_NAV_PRESENTATION = 24;
     public static final int K_APPEARANCE_CHANGED = 25;
     /** The user's "Remove animations" setting flipped (docs/accessibility.md); no payload. */
@@ -600,9 +602,11 @@ public final class DayBridge extends DayRuntime {
     /** A `background`/`corner_radius` surface: a GradientDrawable (rounded rect) as the view's
      *  background, plus clipToOutline so a corner radius also clips child views. `argb` is packed
      *  0xAARRGGBB (used only when `hasBg`); `radiusPx` is already density-scaled. */
-    /** SurfaceRole::SectionCard: the M3 grouped-card fill, resolved from the active theme
-     *  (colorSurfaceContainer, falling back to colorSurfaceVariant), so it adapts to the app's
-     *  light/dark configuration. */
+    /** SurfaceRole::SectionCard: a grouped section's surface, colorSurfaceContainer from the
+     *  active theme (so it follows light, dark and dynamic color; Compose's filled card takes
+     *  the stronger surfaceContainerHighest, which on a page made of sections reads as a grey
+     *  page) and the medium shape's 12dp corner, whatever radius the piece named for the other
+     *  toolkits. */
     public static void setSectionCard(View v, float radiusPx) {
         android.util.TypedValue tv = new android.util.TypedValue();
         boolean ok = ctx.getTheme().resolveAttribute(
@@ -613,7 +617,7 @@ public final class DayBridge extends DayRuntime {
         }
         GradientDrawable d = new GradientDrawable();
         if (ok) d.setColor(tv.data);
-        d.setCornerRadius(radiusPx);
+        d.setCornerRadius(12f * ctx.getResources().getDisplayMetrics().density);
         v.setBackground(d);
         v.setClipToOutline(true);
     }
@@ -2147,6 +2151,7 @@ public final class DayBridge extends DayRuntime {
                 @Override protected void onScrollChanged(int l, int t, int oldL, int oldT) {
                     super.onScrollChanged(l, t, oldL, oldT);
                     track[0].scrolled();
+                    DayNavHost.pageScrolled(this, t);
                 }
                 @Override public boolean onGenericMotionEvent(MotionEvent e) {
                     boolean handled = super.onGenericMotionEvent(e);
@@ -2528,18 +2533,30 @@ public final class DayBridge extends DayRuntime {
      * chosen against a light background is close to invisible on a dark one.
      */
     public static void setLabelSecondary(View v, boolean on) {
-        TextView t = (TextView) v;
-        if (!on) {
-            t.setTextColor(new TextView(ctx).getTextColors());
-            return;
-        }
-        android.content.res.TypedArray a =
-                v.getContext().obtainStyledAttributes(new int[] {android.R.attr.textColorSecondary});
-        android.content.res.ColorStateList csl = a.getColorStateList(0);
-        a.recycle();
-        if (csl != null) {
-            t.setTextColor(csl);
-        }
+        ((TextView) v).setTextColor(labelColors(v, on));
+    }
+
+    /**
+     * A label's color by role: Material's onSurface for text, onSurfaceVariant for supporting
+     * text, and onSurface at 38% for either while disabled. A framework TextView's own default
+     * is the secondary text color, which under a Material theme is onSurfaceVariant: every
+     * label then read as supporting text, titles included.
+     */
+    static android.content.res.ColorStateList labelColors(View v, boolean secondary) {
+        int onSurface = MaterialColors.getColor(v, com.google.android.material.R.attr.colorOnSurface);
+        int normal = secondary
+                ? MaterialColors.getColor(v, com.google.android.material.R.attr.colorOnSurfaceVariant)
+                : onSurface;
+        int disabled = (onSurface & 0x00FFFFFF) | (0x61 << 24);
+        return new android.content.res.ColorStateList(
+                new int[][] { new int[] { -android.R.attr.state_enabled }, new int[] {} },
+                new int[] { disabled, normal });
+    }
+
+    /** A semantic font's Material type role (`font_role` in the Rust half): its line height
+     *  as a multiple of the size, and its tracking in ems. Zero for a font with no role. */
+    public static void setLabelRole(View view, float lineHeight, float letterSpacing) {
+        if (view instanceof DayLabel) ((DayLabel) view).setRole(lineHeight, letterSpacing);
     }
 
     /** Text color as a packed 0xAARRGGBB int; `on=false` restores the theme default. */
@@ -2548,30 +2565,157 @@ public final class DayBridge extends DayRuntime {
         if (on) {
             t.setTextColor(argb);
         } else {
-            t.setTextColor(new TextView(ctx).getTextColors());
+            t.setTextColor(labelColors(v, false));
         }
     }
 
-    /**
-     * Each button's tint as Material styled it, so clearing an app tint can put the theme's
-     * container color back.
-     *
-     * `setBackgroundTintList(null)` does not restore a default; it removes the tint outright, and
-     * a MaterialButton's background is a shape drawable that the tint is what colors. Left null
-     * it draws raw black, which is how every untinted button on this backend came out.
-     */
-    private static final java.util.Map<View, android.content.res.ColorStateList> buttonTints =
-            new java.util.WeakHashMap<>();
+    /** Each button's emphasis (setButtonStyle's `kind`), so a content patch that turns the
+     *  button into an icon button, or back, can dress it for the same emphasis. */
+    private static final java.util.WeakHashMap<View, Integer> buttonKind = new java.util.WeakHashMap<>();
 
-    /** Each button's stock metrics {minWidth, minimumWidth, paddingStart, paddingEnd}, so a
-     *  later style patch away from Compact can put them back. */
-    private static final java.util.WeakHashMap<View, android.content.res.ColorStateList> buttonTextColors = new java.util.WeakHashMap<>();
-    private static final java.util.WeakHashMap<View, android.content.res.ColorStateList> buttonIconColors = new java.util.WeakHashMap<>();
-    static final java.util.WeakHashMap<View, int[]> buttonMetrics = new java.util.WeakHashMap<>();
+    /**
+     * What one of Material's button styles looks like, read off a button the theme dressed in
+     * that style. Day's `ButtonProps::style` can change after the view exists, and a style is
+     * a constructor argument on a MaterialButton, so a later change copies these onto the
+     * button it already has. The view stays that MaterialButton: its ripple, its state
+     * overlays, its focus and its accessibility role are Material's own throughout.
+     */
+    private static final class ButtonLook {
+        android.content.res.ColorStateList fill, text, icon, stroke, ripple;
+        int strokeWidth, minWidth, minimumWidth, minimumHeight, padStart, padEnd, padTop, padBottom;
+        int iconSize, iconPadding, insetTop, insetBottom;
+    }
+    private static android.content.Context buttonLookContext;
+    private static final ButtonLook[] buttonLooks = new ButtonLook[8];
+
+    /** The theme attribute naming Material's style for an emphasis (docs/buttons.md):
+     *  automatic is filled tonal, bordered is outlined, prominent and tinted are filled,
+     *  plain is a text button; showing only an icon, each is the icon button of that level. */
+    private static int buttonStyleAttr(int kind, boolean iconOnly) {
+        switch (kind) {
+            case 1:
+                return iconOnly ? com.google.android.material.R.attr.materialIconButtonOutlinedStyle
+                        : com.google.android.material.R.attr.materialButtonOutlinedStyle;
+            case 2: case 3:
+                return iconOnly ? com.google.android.material.R.attr.materialIconButtonFilledStyle
+                        : com.google.android.material.R.attr.materialButtonStyle;
+            case 5:
+                return iconOnly ? com.google.android.material.R.attr.materialIconButtonStyle
+                        : androidx.appcompat.R.attr.borderlessButtonStyle;
+            default:
+                return iconOnly ? com.google.android.material.R.attr.materialIconButtonFilledTonalStyle
+                        : com.google.android.material.R.attr.materialButtonTonalStyle;
+        }
+    }
+
+    private static int buttonLookSlot(int kind, boolean iconOnly) {
+        int level = kind == 1 ? 1 : (kind == 2 || kind == 3) ? 2 : kind == 5 ? 3 : 0;
+        return level * 2 + (iconOnly ? 1 : 0);
+    }
+
+    private static ButtonLook buttonLook(int kind, boolean iconOnly) {
+        if (buttonLookContext != ctx) {
+            // A new activity (a theme change recreates it) resolves every color afresh.
+            buttonLookContext = ctx;
+            java.util.Arrays.fill(buttonLooks, null);
+        }
+        int slot = buttonLookSlot(kind, iconOnly);
+        ButtonLook look = buttonLooks[slot];
+        if (look == null) {
+            MaterialButton b = new MaterialButton(ctx, null, buttonStyleAttr(kind, iconOnly));
+            look = new ButtonLook();
+            look.fill = b.getBackgroundTintList();
+            look.text = b.getTextColors();
+            look.icon = b.getIconTint();
+            look.stroke = b.getStrokeColor();
+            look.ripple = b.getRippleColor();
+            look.strokeWidth = b.getStrokeWidth();
+            look.minWidth = b.getMinWidth();
+            look.minimumWidth = b.getMinimumWidth();
+            look.minimumHeight = b.getMinimumHeight();
+            look.padStart = b.getPaddingStart();
+            look.padEnd = b.getPaddingEnd();
+            look.padTop = b.getPaddingTop();
+            look.padBottom = b.getPaddingBottom();
+            look.iconSize = b.getIconSize();
+            look.iconPadding = b.getIconPadding();
+            look.insetTop = b.getInsetTop();
+            look.insetBottom = b.getInsetBottom();
+            buttonLooks[slot] = look;
+        }
+        return look;
+    }
+
+    /** Dress `b` as Material's button of emphasis `kind`, with the tint of kind 3 on top. */
+    private static void applyButtonLook(MaterialButton b, int kind, int argb, int fgArgb) {
+        boolean iconOnly = buttonIconOnly.containsKey(b);
+        ButtonLook look = buttonLook(kind, iconOnly);
+        b.setBackgroundTintList(look.fill);
+        b.setTextColor(look.text);
+        b.setIconTint(look.icon);
+        b.setStrokeColor(look.stroke);
+        b.setStrokeWidth(look.strokeWidth);
+        b.setRippleColor(look.ripple);
+        b.setInsetTop(look.insetTop);
+        b.setInsetBottom(look.insetBottom);
+        b.setMinimumHeight(look.minimumHeight);
+        b.setIconSize(look.iconSize);
+        b.setIconPadding(iconOnly ? 0 : look.iconPadding);
+        if (kind == 4 && !iconOnly) {
+            // Compact (a stepper's "−", a chip's "×"): no wider than its glyph asks for.
+            float d = ctx.getResources().getDisplayMetrics().density;
+            b.setMinWidth(0);
+            b.setMinimumWidth(0);
+            b.setPaddingRelative((int) (12 * d), look.padTop, (int) (12 * d), look.padBottom);
+        } else {
+            b.setMinWidth(look.minWidth);
+            b.setMinimumWidth(look.minimumWidth);
+            b.setPaddingRelative(look.padStart, look.padTop, look.padEnd, look.padBottom);
+        }
+        if (kind == 3) {
+            b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(argb));
+            b.setTextColor(fgArgb);
+            b.setIconTint(android.content.res.ColorStateList.valueOf(fgArgb));
+        } else if (buttonDestructive.containsKey(b)) {
+            applyDestructive(b, kind, look);
+        }
+    }
+
+    /** Buttons that remove or discard something (`ButtonProps::destructive`). */
+    private static final java.util.WeakHashMap<View, Boolean> buttonDestructive = new java.util.WeakHashMap<>();
+
+    /**
+     * Material's error roles on a destructive button, by emphasis: a filled one in error with
+     * onError content, a tonal one in errorContainer with onErrorContainer content, and an
+     * outlined or text one with its label in error. The disabled colors stay the style's own.
+     */
+    private static void applyDestructive(MaterialButton b, int kind, ButtonLook look) {
+        int content, fill = 0;
+        boolean filled = kind == 2, tonal = kind == 0 || kind == 4;
+        if (filled) {
+            fill = MaterialColors.getColor(b, androidx.appcompat.R.attr.colorError);
+            content = MaterialColors.getColor(b, com.google.android.material.R.attr.colorOnError);
+        } else if (tonal) {
+            fill = MaterialColors.getColor(b, com.google.android.material.R.attr.colorErrorContainer);
+            content = MaterialColors.getColor(b, com.google.android.material.R.attr.colorOnErrorContainer);
+        } else {
+            content = MaterialColors.getColor(b, androidx.appcompat.R.attr.colorError);
+        }
+        int[] off = new int[] { -android.R.attr.state_enabled };
+        int[][] states = new int[][] { off, new int[] {} };
+        if (filled || tonal) {
+            int disabled = look.fill == null ? fill : look.fill.getColorForState(off, fill);
+            b.setBackgroundTintList(new android.content.res.ColorStateList(states, new int[] { disabled, fill }));
+        }
+        int disabledText = look.text == null ? content : look.text.getColorForState(off, content);
+        android.content.res.ColorStateList ink =
+                new android.content.res.ColorStateList(states, new int[] { disabledText, content });
+        b.setTextColor(ink);
+        b.setIconTint(ink);
+    }
 
     public static View makeDisclosure(long id, String title, boolean expanded) {
-        MaterialButton button = (MaterialButton) makeButton(id, title);
-        setButtonStyle(button, 5, 0, 0);
+        MaterialButton button = (MaterialButton) makeButton(id, title, 5, false, false);
         button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
         button.setIconGravity(MaterialButton.ICON_GRAVITY_END);
         setDisclosureExpanded(button, expanded);
@@ -2588,48 +2732,43 @@ public final class DayBridge extends DayRuntime {
     }
 
     public static void setButtonContent(View view, String title, String iconName, boolean iconOnly) {
-        if (!(view instanceof com.google.android.material.button.MaterialButton)) return;
-        com.google.android.material.button.MaterialButton button = (com.google.android.material.button.MaterialButton) view;
+        if (!(view instanceof MaterialButton)) return;
+        MaterialButton button = (MaterialButton) view;
         android.graphics.drawable.Drawable icon = drawableByName(view.getContext(), iconName);
+        boolean glyphOnly = iconOnly && icon != null;
+        boolean was = buttonIconOnly.containsKey(button);
+        if (glyphOnly) buttonIconOnly.put(button, Boolean.TRUE);
+        else buttonIconOnly.remove(button);
+        if (was != glyphOnly) {
+            // An icon button and a labeled one differ in more than the missing title: the
+            // glyph is 24dp in a 40dp container and the colors follow the icon button's roles.
+            Integer kind = buttonKind.get(button);
+            applyButtonLook(button, kind == null ? 0 : kind, 0, 0);
+        }
         button.setIcon(icon);
-        button.setIconSize((int) (20 * view.getResources().getDisplayMetrics().density));
-        button.setIconGravity(com.google.android.material.button.MaterialButton.ICON_GRAVITY_TEXT_START);
-        button.setIconPadding(iconOnly ? 0 : (int) (6 * view.getResources().getDisplayMetrics().density));
-        button.setText(iconOnly && icon != null ? "" : title);
+        button.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
+        button.setText(glyphOnly ? "" : title);
         // The title is the spoken name, unless the app named the button itself (setA11y); writing
         // it here then replaced the app's label on every title or icon change.
         if (!appLabeled.containsKey(button)) button.setContentDescription(title);
         // `View.setTooltipText` is API 26; the compat call reaches the scaffold's minSdk of 24 (docs/size-classes.md).
-        setViewTooltip(button, iconOnly && icon != null ? title : null);
-        if (iconOnly && icon != null) buttonIconOnly.put(button, Boolean.TRUE);
-        else buttonIconOnly.remove(button);
-        applyPlainIconTint(button);
+        setViewTooltip(button, glyphOnly ? title : null);
     }
 
-    /** Buttons showing only their icon, and the plain ones (style kind 5): together an M3
-     *  standard icon button, whatever order the content and style patches arrive in. */
+    /** Buttons showing only their icon: Material's icon button of the same emphasis. */
     private static final java.util.WeakHashMap<View, Boolean> buttonIconOnly = new java.util.WeakHashMap<>();
-    private static final java.util.WeakHashMap<View, Boolean> buttonPlain = new java.util.WeakHashMap<>();
 
-    /** A plain icon-only button is M3's standard icon button: its glyph in onSurfaceVariant,
-     *  and onSurface at 38% when disabled, not the primary color of a text button. */
-    private static void applyPlainIconTint(MaterialButton b) {
-        if (!buttonPlain.containsKey(b) || !buttonIconOnly.containsKey(b)) return;
-        int normal = MaterialColors.getColor(b, com.google.android.material.R.attr.colorOnSurfaceVariant);
-        int onSurface = MaterialColors.getColor(b, com.google.android.material.R.attr.colorOnSurface);
-        int disabled = (onSurface & 0x00FFFFFF) | (0x61 << 24); // 38%
-        b.setIconTint(new android.content.res.ColorStateList(
-                new int[][] { new int[] { -android.R.attr.state_enabled }, new int[] {} },
-                new int[] { disabled, normal }));
-    }
-
-    public static View makeButton(final long id, String title) {
-        final MaterialButton b = new MaterialButton(ctx); // M3 filled button (Expressive shape/motion)
-        buttonTints.put(b, b.getBackgroundTintList());
-        buttonTextColors.put(b, b.getTextColors());
-        buttonIconColors.put(b, b.getIconTint());
-        buttonMetrics.put(b, new int[] {
-                b.getMinWidth(), b.getMinimumWidth(), b.getPaddingStart(), b.getPaddingEnd() });
+    /**
+     * A MaterialButton of emphasis `kind` (setButtonStyle), built in Material's own style for
+     * it, so the first frame already has the right container, colors and metrics.
+     */
+    public static View makeButton(final long id, String title, int kind, boolean iconOnly,
+            boolean destructive) {
+        final MaterialButton b = new MaterialButton(ctx, null, buttonStyleAttr(kind, iconOnly));
+        buttonKind.put(b, kind);
+        if (iconOnly) buttonIconOnly.put(b, Boolean.TRUE);
+        if (destructive) buttonDestructive.put(b, Boolean.TRUE);
+        if ((kind == 4 && !iconOnly) || destructive) applyButtonLook(b, kind, 0, 0);
         b.setText(title);
         // One line, like every other toolkit's button: in a tight row Material would wrap the
         // title and the pill's fixed height would cut the second line off.
@@ -2668,51 +2807,19 @@ public final class DayBridge extends DayRuntime {
     }
 
     /**
-     * Style a button in place: kind 0 automatic, 1 bordered, 2 prominent, 3 tinted (argb/fg),
-     * 4 compact: no minimum width and glyph-sized insets, for a stepper's "−"/"+" (the M3
-     * button's 88 dp minimum made two of them wider than an inspector pane).
-     *
-     * A tint is `backgroundTint` on the MaterialButton, so Material keeps drawing the ripple, the
-     * state overlays and the disabled alpha itself; the view stays a MaterialButton, with its
-     * role, focus and keyboard activation intact. Anything but a tint leaves the stock M3 look,
-     * which is already the filled button day's `prominent` asks for.
+     * Style a button in place: kind 0 automatic (Material's filled tonal button), 1 bordered
+     * (outlined), 2 prominent (filled), 3 tinted (filled in `argb` with `fgArgb` content),
+     * 4 compact (tonal, with no minimum width and glyph-sized insets, for a stepper's "−"/"+"),
+     * 5 plain (a text button). A button showing only its icon is the icon button of the same
+     * emphasis (docs/buttons.md).
      */
     public static void setButtonStyle(View v, int kind, int argb, int fgArgb) {
         if (!(v instanceof MaterialButton)) return;
         MaterialButton b = (MaterialButton) v;
-        int[] stock = buttonMetrics.get(b);
-        if (kind == 4 || kind == 5) {
-            float d = ctx.getResources().getDisplayMetrics().density;
-            b.setMinWidth(0);
-            b.setMinimumWidth(0);
-            b.setPadding((int) (12 * d), b.getPaddingTop(), (int) (12 * d), b.getPaddingBottom());
-        } else if (stock != null) {
-            b.setMinWidth(stock[0]);
-            b.setMinimumWidth(stock[1]);
-            b.setPadding(stock[2], b.getPaddingTop(), stock[3], b.getPaddingBottom());
-        }
-        if (kind == 5) {
-            // Use the theme's text-button state colors, including disabled and pressed states.
-            MaterialButton text = new MaterialButton(ctx, null,
-                androidx.appcompat.R.attr.borderlessButtonStyle);
-            b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.TRANSPARENT));
-            b.setTextColor(text.getTextColors());
-            b.setIconTint(text.getIconTint());
-            buttonPlain.put(b, Boolean.TRUE);
-            applyPlainIconTint(b);
-            return;
-        }
-        buttonPlain.remove(b);
-        if (kind != 3) {
-            b.setTextColor(buttonTextColors.get(b));
-            b.setIconTint(buttonIconColors.get(b));
-            // Back to what the theme dressed it in (see buttonTints), not to no tint at all.
-            b.setBackgroundTintList(buttonTints.get(b));
-            return;
-        }
-        b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(argb));
-        b.setTextColor(fgArgb);
-        b.setIconTint(android.content.res.ColorStateList.valueOf(fgArgb));
+        Integer was = buttonKind.put(b, kind);
+        // Built in this style already (makeButton), and nothing to tint: Material's own.
+        if (was != null && was == kind && kind != 3) return;
+        applyButtonLook(b, kind, argb, fgArgb);
     }
 
     /** Views made focusable by `.focusable()` (docs/focus.md): a primary press focuses them. */
@@ -3654,11 +3761,105 @@ public final class DayBridge extends DayRuntime {
     }
     static final java.util.WeakHashMap<View, InputState> inputStates = new java.util.WeakHashMap<>();
 
-    public static View makeTextField(final long id, String value, String placeholder) {
-        // M3 text box: TextInputLayout (theme's default box style; placeholder = floating label)
-        // wrapping a TextInputEditText. Rust talks to the outer view; setters reach the editable.
+    /**
+     * Material's search bar as a field that edits in place: a 56dp pill filled with
+     * surfaceContainerHigh, a leading search glyph, a clear button once there is text, and
+     * the prompt as its placeholder. The library's own SearchBar is a launcher for a
+     * full-screen search view, which suits a page of results and not a list filtered where
+     * it stands. The box holds its `TextInputEditText`, single-line with the search action.
+     */
+    public static TextInputLayout makeSearchBox(android.content.Context c, String prompt) {
+        TextInputLayout box = new TextInputLayout(c, null,
+                com.google.android.material.R.attr.textInputFilledStyle);
+        float d = c.getResources().getDisplayMetrics().density;
+        box.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_FILLED);
+        box.setBoxCornerRadii(28 * d, 28 * d, 28 * d, 28 * d);
+        box.setBoxStrokeWidth(0);
+        box.setBoxStrokeWidthFocused(0);
+        box.setBoxBackgroundColor(MaterialColors.getColor(c,
+                com.google.android.material.R.attr.colorSurfaceContainerHigh, 0xFFECE6F0));
+        box.setHintEnabled(false);
+        box.setStartIconDrawable(drawableByName(c, "day_symbol_search"));
+        box.setEndIconMode(TextInputLayout.END_ICON_CLEAR_TEXT);
+        TextInputEditText edit = new TextInputEditText(box.getContext());
+        edit.setHint(prompt == null ? "" : prompt);
+        edit.setSingleLine(true);
+        edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+        edit.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        box.addView(edit, new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // A filled box keeps room above its text for a floating label. This one has none, so
+        // the text takes the middle of the pill, level with the glyphs beside it.
+        int inset = (int) (16 * d);
+        edit.setPaddingRelative(edit.getPaddingStart(), inset, edit.getPaddingEnd(), inset);
+        return box;
+    }
+
+    /**
+     * Dress a bare editor as Material's outlined field: a 4dp-cornered box in the outline
+     * color, 2dp in primary while focused, with the field's 16dp insets. For an editor that
+     * stays a plain `EditText` because its callers reach it as one (the text area).
+     */
+    public static void outlineField(EditText e) {
+        float d = e.getResources().getDisplayMetrics().density;
+        android.graphics.drawable.GradientDrawable rest = new android.graphics.drawable.GradientDrawable();
+        rest.setCornerRadius(4 * d);
+        rest.setStroke(Math.max(1, (int) d), MaterialColors.getColor(e,
+                com.google.android.material.R.attr.colorOutline));
+        android.graphics.drawable.GradientDrawable focused = new android.graphics.drawable.GradientDrawable();
+        focused.setCornerRadius(4 * d);
+        focused.setStroke((int) (2 * d), MaterialColors.getColor(e,
+                androidx.appcompat.R.attr.colorPrimary));
+        android.graphics.drawable.StateListDrawable box = new android.graphics.drawable.StateListDrawable();
+        box.addState(new int[] { android.R.attr.state_focused }, focused);
+        box.addState(new int[] {}, rest);
+        e.setBackground(box);
+        int pad = (int) (16 * d);
+        e.setPadding(pad, pad, pad, pad);
+        e.setTextColor(labelColors(e, false));
+        e.setHintTextColor(MaterialColors.getColor(e,
+                com.google.android.material.R.attr.colorOnSurfaceVariant));
+    }
+
+    /** Each text field's {label, placeholder} (applyFieldTexts). */
+    private static final java.util.WeakHashMap<View, String[]> fieldTexts = new java.util.WeakHashMap<>();
+
+    /**
+     * A Material field's two texts. Its label (day's form row label, `TextFieldProps::label`)
+     * is the box's floating label, and the placeholder then shows inside while the field is
+     * focused and empty. A field with no label shows the placeholder as its hint and floats
+     * nothing: a placeholder floated as a label reads as a second label beside the row's own.
+     */
+    private static void applyFieldTexts(TextInputLayout box) {
+        String[] texts = fieldTexts.get(box);
+        if (texts == null) return;
+        EditText e = box.getEditText();
+        if (texts[0].isEmpty()) {
+            box.setHintEnabled(false);
+            box.setPlaceholderText(null);
+            if (e != null) e.setHint(texts[1]);
+        } else {
+            if (e != null) e.setHint(null);
+            box.setHintEnabled(true);
+            box.setHint(texts[0]);
+            box.setPlaceholderText(texts[1].isEmpty() ? null : texts[1]);
+        }
+    }
+
+    /** `TextFieldPatch::Label`: the field's own label changed. */
+    public static void setTextFieldLabel(View v, String label) {
+        String[] texts = fieldTexts.get(v);
+        if (texts == null || !(v instanceof TextInputLayout)) return;
+        texts[0] = label == null ? "" : label;
+        applyFieldTexts((TextInputLayout) v);
+    }
+
+    public static View makeTextField(final long id, String value, String placeholder, String label) {
+        // M3 text box: TextInputLayout (the theme's default box style) wrapping a
+        // TextInputEditText. Rust talks to the outer view; setters reach the editable.
         TextInputLayout box = new TextInputLayout(ctx);
-        box.setHint(placeholder);
+        fieldTexts.put(box, new String[] {
+                label == null ? "" : label, placeholder == null ? "" : placeholder });
         // Given more height than it asks for (a toolbar or a fixed-height row), the box keeps
         // its field in the middle, as UIKit and AppKit do, instead of stacking it at the top.
         box.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -3697,6 +3898,7 @@ public final class DayBridge extends DayRuntime {
         });
         box.addView(e, new TextInputLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        applyFieldTexts(box);
         return box;
     }
     public static void setTextField(View v, String value) {
@@ -3730,7 +3932,11 @@ public final class DayBridge extends DayRuntime {
         e.setSelection(a, b);
     }
     public static void setPlaceholder(View v, String value) {
-        if (v instanceof TextInputLayout) ((TextInputLayout) v).setHint(value);
+        String[] texts = fieldTexts.get(v);
+        if (texts != null && v instanceof TextInputLayout) {
+            texts[1] = value == null ? "" : value;
+            applyFieldTexts((TextInputLayout) v);
+        } else if (v instanceof TextInputLayout) ((TextInputLayout) v).setHint(value);
         else ((EditText) v).setHint(value);
     }
 
@@ -4137,11 +4343,12 @@ public final class DayBridge extends DayRuntime {
     }
 
     // --- navigation (docs/navigation.md) ---
-    public static View makeNavHost(long id, String title, boolean adaptive, float tileMinDp) {
+    public static View makeNavHost(long id, String title, int form, float dockMinDp,
+            boolean menuButton, String menuLabel) {
         // The window's toolbar reaches the host once the host is in a window and its window is
         // known (navHostAttached): a host built for a cover must never carry the items of the
         // window underneath.
-        return new DayNavHost(ctx, id, title, adaptive, tileMinDp);
+        return new DayNavHost(ctx, id, title, form, dockMinDp, menuButton, menuLabel);
     }
 
     /** The window toolbar spec as the app last set it (docs/toolbars.md), per WINDOW ROOT: the
@@ -4475,6 +4682,20 @@ public final class DayBridge extends DayRuntime {
         if (host instanceof DayNavHost) ((DayNavHost) host).retitle(title);
     }
     public static void navSetGuard(View host, boolean on) { ((DayNavHost) host).setGuard(on); }
+    // The menu host's hints (docs/navigation.md "The navigation menu"). A navigation suite
+    // has no menu, so each is a no-op on anything but a DayNavHost.
+    public static void navSetSectionBack(View host, boolean on) {
+        if (host instanceof DayNavHost) ((DayNavHost) host).setSectionBack(on);
+    }
+    public static void navSetSidebarYields(View host, boolean on) {
+        if (host instanceof DayNavHost) ((DayNavHost) host).setSidebarYields(on);
+    }
+    public static void navRowActivated(View host) {
+        if (host instanceof DayNavHost) ((DayNavHost) host).rowActivated();
+    }
+    public static boolean navToggleMenu(View host) {
+        return host instanceof DayNavHost && ((DayNavHost) host).toggleMenu();
+    }
 
     // --- fullscreen cover (docs/cover.md) ---
     public static View makeCover(long node, boolean half, boolean outside) { return new DayCover(ctx, node, half, outside); }
@@ -5180,7 +5401,9 @@ public final class DayBridge extends DayRuntime {
     private static final java.util.Set<View> navChromePages =
             java.util.Collections.newSetFromMap(new java.util.WeakHashMap<View, Boolean>());
 
-    public static View makeNavSuite(long id, int initial) { return new DayTabs(ctx, id, initial); }
+    public static View makeNavSuite(long id, int initial, String menuLabel) {
+        return new DayTabs(ctx, id, initial, menuLabel);
+    }
 
     /** Mark `page` as the suite's chrome source before it is inserted (see `addChild`). */
     public static void markNavChromePage(View page) { navChromePages.add(page); }
@@ -5285,6 +5508,9 @@ public final class DayBridge extends DayRuntime {
         ViewGroup menuList;
         /** The rows' drag, once any row can move (setNavMenuMovable). */
         NavDrag drag;
+        /** Each row's position in the menu's list, where headings and dividers take places of
+         *  their own (fillNavMenu), for scrolling a row into view. */
+        int[] rowPositions = new int[0];
         DayRefreshNavigationView(android.content.Context context) { super(context); }
     }
 
@@ -5312,12 +5538,20 @@ public final class DayBridge extends DayRuntime {
     public static View makeNavMenu(final long id, String joinedItems, String joinedIcons,
             String joinedSections) {
         NavigationView nav = new DayRefreshNavigationView(ctx);
+        // The menu's dividers in outlineVariant (res/values/day_material.xml). Applied to the
+        // theme of the view's own context, which Material wrapped with an overlay that names
+        // the stronger outline color; the rows inflate from that context later.
+        int overlay = ctx.getResources().getIdentifier(
+                "DayOverlayNavMenu", "style", ctx.getPackageName());
+        if (overlay != 0 && nav.getContext() != ctx) nav.getContext().getTheme().applyStyle(overlay, true);
         // The pane's own background is the window's; the drawer's elevated surface would read as
         // a second card floating inside the split (docs/navigation.md).
         nav.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-        // Day tints each glyph itself (setNavMenuTints), so the view must not re-tint them all to
-        // one color afterwards.
+        // Each glyph carries its own tint: Material's for a menu row (fillNavMenu), or the
+        // color the app gave that row (setNavMenuTints). The view must not re-tint them all.
         nav.setItemIconTintList(null);
+        // Material's drawer rows are 56dp: the 24dp glyph and 16dp above and below it.
+        nav.setItemVerticalPadding((int) (16 * ctx.getResources().getDisplayMetrics().density));
         nav.setTag(id);
         // Immersive mode (docs/layout.md): the page runs under the transparent status bar and the
         // floating app bar, so start the rows below them. `clipToPadding=false` keeps the padding
@@ -5406,28 +5640,81 @@ public final class DayBridge extends DayRuntime {
         float d = ctx.getResources().getDisplayMetrics().density;
         Menu into = menu;
         int group = 0;
+        // The top level's own order: a row outside every section and a section's heading take
+        // the next place in turn. A menu sorts by this number, so a heading numbered by its
+        // group landed among the first rows of a sidebar that opens with a few ungrouped ones.
+        int top = 0;
+        android.content.res.ColorStateList glyphs = new android.content.res.ColorStateList(
+                new int[][] { new int[] { android.R.attr.state_checked }, new int[] {} },
+                new int[] {
+                        MaterialColors.getColor(nav, com.google.android.material.R.attr.colorOnSecondaryContainer),
+                        MaterialColors.getColor(nav, com.google.android.material.R.attr.colorOnSurfaceVariant) });
+        // Where each row lands in NavigationView's list: its header slot comes first, a
+        // divider precedes every group but the first entry, and a heading is an entry too.
+        int[] positions = new int[items.length];
+        int position = 1;
         for (int i = 0; i < items.length; i++) {
-            if (i < sections.length && !sections[i].isEmpty()) {
+            if (i < sections.length && "\u001e".equals(sections[i])) {
+                // A section with no heading (day's `item(…).divider()`): its rows go back to
+                // the top level under a group id of their own, and NavigationView draws a
+                // divider wherever the group changes.
+                group++;
+                into = menu;
+                if (top > 0) position++;
+            } else if (i < sections.length && !sections[i].isEmpty()) {
                 // A heading opens a new group. NavigationView draws a SubMenu's title as an M3
                 // subheader and separates the groups, which is what the flat list had no room for.
                 group++;
+                position += top > 0 ? 2 : 1;
                 // The heading's own id must stay out of the row-index space: a row's id is its
                 // index, `Menu.NONE` is 0, and a heading carrying 0 made `findItem(0)` answer
                 // with the subheader instead of the first row, so the indicator never appeared
                 // on it. Anything past the row count works; this is unmistakable in a log.
-                into = menu.addSubMenu(group, SECTION_ID_BASE + group, group, sections[i]);
+                into = menu.addSubMenu(group, SECTION_ID_BASE + group, top++, sections[i]);
             }
-            MenuItem it = into.add(group, ROW_ID_BASE + i, i, items[i]);
+            MenuItem it = into.add(group, ROW_ID_BASE + i, into == menu ? top++ : i, items[i]);
+            positions[i] = position++;
             it.setCheckable(true);
             android.graphics.drawable.Drawable icon = drawableByName(ctx, i < icons.length ? icons[i] : "");
             if (icon != null) {
                 int sz = (int) (24 * d);
                 icon = icon.mutate();
                 icon.setBounds(0, 0, sz, sz);
+                // Material's menu glyph: onSurfaceVariant, and onSecondaryContainer on the
+                // selected row's indicator.
+                icon.setTintList(glyphs);
                 it.setIcon(icon);
             }
         }
+        if (nav instanceof DayRefreshNavigationView) {
+            ((DayRefreshNavigationView) nav).rowPositions = positions;
+        }
         if (checked >= 0) setNavMenuSelected(nav, checked);
+    }
+
+    /** Scroll the menu so row `index` shows, when it does not already: a selection made from
+     *  somewhere else (a link on a page, a back to the home destination) is then in view when
+     *  the menu next opens. A row the user just tapped is on screen, so nothing moves.
+     *  Posted, because the selection can arrive before the list's first layout. */
+    private static void revealNavRow(NavigationView nav, final int index) {
+        if (!(nav instanceof DayRefreshNavigationView)) return;
+        final DayRefreshNavigationView menu = (DayRefreshNavigationView) nav;
+        final ViewGroup list = navRecycler(nav);
+        if (!(list instanceof androidx.recyclerview.widget.RecyclerView)) return;
+        list.post(() -> {
+            if (index >= menu.rowPositions.length) return;
+            androidx.recyclerview.widget.RecyclerView.LayoutManager manager =
+                    ((androidx.recyclerview.widget.RecyclerView) list).getLayoutManager();
+            if (!(manager instanceof androidx.recyclerview.widget.LinearLayoutManager)) return;
+            androidx.recyclerview.widget.LinearLayoutManager rows =
+                    (androidx.recyclerview.widget.LinearLayoutManager) manager;
+            int at = menu.rowPositions[index];
+            int first = rows.findFirstCompletelyVisibleItemPosition();
+            int last = rows.findLastCompletelyVisibleItemPosition();
+            if (first < 0 || (at >= first && at <= last)) return;
+            // A third of the way down, so the rows before it give it context.
+            rows.scrollToPositionWithOffset(at, list.getHeight() / 3);
+        });
     }
 
     /** Move the active indicator to `index`, or clear it (day's `NavMenuProps::selected`).
@@ -5445,7 +5732,10 @@ public final class DayBridge extends DayRuntime {
                 return;
             }
             MenuItem it = nav.getMenu().findItem(ROW_ID_BASE + index);
-            if (it != null) nav.setCheckedItem(it);
+            if (it != null) {
+                nav.setCheckedItem(it);
+                revealNavRow(nav, index);
+            }
         } catch (Throwable t) {
             android.util.Log.e("Day", "nav menu selection skipped", t);
         }
@@ -6312,15 +6602,41 @@ public final class DayBridge extends DayRuntime {
         return m != null ? m : "application/octet-stream";
     }
 
+    /**
+     * Give a button with an icon a layout direction for a measure taken before it joins the
+     * window. Day measures a page while building it, and a TextView leaves its start and end
+     * drawables out of its width until its direction resolves, which takes an attached
+     * ancestor: a button with a leading icon measured as wide as its title alone, and then
+     * drew that title cut short. Returns whether `unpinDirection` has something to undo.
+     */
+    private static boolean pinDirection(View v) {
+        if (!(v instanceof MaterialButton) || ((MaterialButton) v).getIcon() == null) return false;
+        if (v.isLayoutDirectionResolved()) return false;
+        View window = ctx instanceof android.app.Activity
+                ? ((android.app.Activity) ctx).getWindow().getDecorView() : null;
+        v.setLayoutDirection(window != null ? window.getLayoutDirection()
+                : ctx.getResources().getConfiguration().getLayoutDirection());
+        return true;
+    }
+    private static void unpinDirection(View v, boolean pinned) {
+        if (pinned) v.setLayoutDirection(View.LAYOUT_DIRECTION_INHERIT);
+    }
+
     public static int measureWidth(View v) {
+        boolean pinned = pinDirection(v);
         v.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
                   View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        return v.getMeasuredWidth();
+        int width = v.getMeasuredWidth();
+        unpinDirection(v, pinned);
+        return width;
     }
     public static int measureHeight(View v) {
+        boolean pinned = pinDirection(v);
         v.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
                   View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        return v.getMeasuredHeight();
+        int height = v.getMeasuredHeight();
+        unpinDirection(v, pinned);
+        return height;
     }
     /** Height-for-width (§7.2): AT_MOST width probe, never exactly (child-chooses). */
     public static int measureHeightForWidth(View v, int wPx) {

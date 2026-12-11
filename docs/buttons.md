@@ -99,6 +99,7 @@ for example [`button`](https://docs.rs/day-pieces/latest/day_pieces/fn.button.ht
 | [`.compact()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.compact) | Removes extra minimum width and horizontal padding on [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") and web |
 | [`.enabled(value)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.enabled) | Enables or disables interaction; accepts reactive values |
 | [`.selected(value)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.selected) | Marks the button as the current choice among its peers; accepts reactive values |
+| [`.destructive()`](https://docs.rs/day-pieces/latest/day_pieces/struct.Button.html#method.destructive) | Marks an action that removes or discards something, drawn in the platform's destructive colors within the button's own style |
 
 [`.tint()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.tint) takes precedence over the other styles and can follow a signal. Day chooses black
 or white foreground according to which has the higher WCAG contrast ratio against the fill.
@@ -109,6 +110,41 @@ button(res::str::record())
     .icon(Symbol::Play)
     .tint(move || if recording.get() { RUST } else { SLATE })
 ```
+
+### Emphasis on the phones
+
+Each style is one of the platform's own button tiers, so a screen built from them reads the way
+the platform's apps do: one prominent action, the rest quieter.
+
+| Style | [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") |
+| --- | --- | --- |
+| *(none)* | `bordered` configuration: the gray button | filled tonal button |
+| [`.bordered()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.bordered) | `bordered` configuration | outlined button |
+| [`.prominent()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.prominent) | `borderedProminent` configuration | filled button |
+| [`.tint(color)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.tint) | `filled` configuration in the color | filled button in the color |
+| [`.compact()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.compact) | `bordered` at the small size | tonal, without the minimum width |
+| [`.plain()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.plain) | the bare system button: tinted text | text button |
+
+A button that shows only its icon is the icon button of the same tier on Android (standard,
+outlined, filled or tonal). The UIKit configurations keep the shape the running iOS gives them:
+a capsule from iOS 26, a rounded rectangle before.
+
+### Destructive actions
+
+[`.destructive()`](https://docs.rs/day-pieces/latest/day_pieces/struct.Button.html#method.destructive)
+marks Delete, Discard, Sign Out and other actions that remove something. Use it in place of a
+red [`.tint()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.tint),
+which fills the button on every platform whatever its role.
+
+```rust
+button(res::str::delete_account()).destructive().action(delete)
+```
+
+UIKit sets `UIButton.role = .destructive` and draws the configuration in the system red: red
+text on the gray button, a red fill on the prominent one. Android uses Material's error roles: a
+filled button in `colorError` with `colorOnError` content, a tonal one in `colorErrorContainer`
+with `colorOnErrorContainer` content, and an outlined or text button with its label in
+`colorError`. The other toolkits draw their ordinary button.
 
 ## Selected state
 
@@ -158,7 +194,7 @@ Symbols may look different between platforms. Bundled template images use the ex
 [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")'s [`.prominent()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.prominent) establishes the Return-key default action. [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") uses
 `suggested-action`, [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") uses its bordered-prominent configuration, and [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") requests
 `AccentButtonStyle` where available. [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") asks the current style to draw a default button;
-[Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") retains its stock filled treatment. [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") uses a transparent background for automatic
+[Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") uses Material's filled button. [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") uses a transparent background for automatic
 and compact buttons, an outline for bordered buttons, and a filled background for prominent
 and tinted buttons. All remain native buttons with native focus, press, and disabled behavior.
 
@@ -172,7 +208,7 @@ colors.
 
 [`.plain()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.plain) requests a borderless native action button for toolbar commands and list
 accessories. AppKit removes the [NSButton](https://developer.apple.com/documentation/appkit/nsbutton) bezel; UIKit uses its system button; Android
-uses Material's theme-resolved text-button colors with compact horizontal insets;
+uses Material's text button;
 GTK applies `flat`; WinUI clears the [`Button`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.button)'s
 fill and border at rest, keeping the template's pointer-over and pressed fills, and gives a
 plain button that shows only its icon a tight, even inset, so its glyph stays whole in a small
@@ -180,8 +216,8 @@ frame. Native press, focus, accessibility and disabled behavior remain.
 Qt and web currently use their automatic style as a fallback; ArkUI's automatic
 style is already transparent. [`.plain()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.plain) and [`.compact()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.compact) are mutually exclusive style
 requests: the last one wins, except that [`.compact()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.compact) leaves a plain button plain, since a plain
-button already hugs its title and Android's compact button is a filled one. Android plain
-already includes compact horizontal sizing. A plain button that shows only its icon is
+button already hugs its title and Android's compact button is a tonal one. Android's text
+button already has compact horizontal sizing. A plain button that shows only its icon is
 Material's standard icon button: its glyph takes `colorOnSurfaceVariant` (and `colorOnSurface` at
 38% when disabled), not the primary color of a text button.
 Switching away from a tinted or plain style restores the original Material foreground

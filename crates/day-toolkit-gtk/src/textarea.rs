@@ -14,6 +14,10 @@
 // the insertion point, the copy/cut/select-all keybinding signals stop before their default
 // handlers, and the context menu (right click, the Menu key, the app's extra menu) is set aside.
 // Typing is untouched; editability is its own native property.
+//
+// The app's style (`TextAreaProps::font`) reaches the text view and the placeholder through a CSS
+// class per resolved size and weight, each registered with the display once; GTK styles widgets
+// through CSS, and a provider per widget is deprecated.
 // ---------------------------------------------------------------------------
 
 use day_spec::Event;
@@ -50,6 +54,34 @@ day_core::tls_group! {
     /// here, so the backend's release sweep is what drops a dead editor's entry.
     static STATE: SideTable<TAState> = SideTable::new();
 
+    /// The font classes already registered with the display (see the header).
+    static FONT_CLASSES: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// The CSS class that draws text in `spec`, registered with the display the first time it is
+/// asked for, and the font's description, for the line height.
+fn font_class(spec: day_spec::FontSpec) -> (String, gtk4::pango::FontDescription) {
+    let px = crate::resolved_font_px(spec);
+    let weight = spec.weight.unwrap_or(crate::gtk_style(spec.style).1);
+    let mut desc = crate::default_ui_font_desc();
+    desc.set_absolute_size(px * f64::from(gtk4::pango::SCALE));
+    desc.set_weight(crate::pango_weight(weight));
+    let class = format!("day-text-area-{}-{}", (px * 100.0).round(), weight.css());
+    let fresh = FONT_CLASSES.with(|known| known.borrow_mut().insert(class.clone()));
+    if fresh && let Some(display) = gtk4::gdk::Display::default() {
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_data(&format!(
+            ".{class} {{ font-size: {px}px; font-weight: {}; }}",
+            weight.css()
+        ));
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+    (class, desc)
 }
 
 fn key(w: &gtk4::Widget) -> usize {
@@ -75,9 +107,12 @@ fn make(_backend: &mut Gtk, p: &TextProps, id: NodeId) -> gtk4::Widget {
         buffer.set_text(&p.text);
     }
 
-    // One-line pixel height for this view's font, for the line-based min/max band.
+    // The app's style, and one line's pixel height in it, for the line-based min/max band.
+    let (font_class, font) = font_class(day_spec::FontSpec::new(p.font));
+    textview.add_css_class(&font_class);
     let ctx = textview.pango_context();
     let layout = gtk4::pango::Layout::new(&ctx);
+    layout.set_font_description(Some(&font));
     layout.set_text("Ag");
     let line_h = f64::from(layout.pixel_size().1);
 
@@ -113,6 +148,7 @@ fn make(_backend: &mut Gtk, p: &TextProps, id: NodeId) -> gtk4::Widget {
     // Placeholder overlay: a dim label at the text origin, non-interactive, shown only when empty.
     let placeholder = gtk4::Label::new(Some(&p.placeholder));
     placeholder.add_css_class("dim-label");
+    placeholder.add_css_class(&font_class);
     placeholder.set_halign(gtk4::Align::Start);
     placeholder.set_valign(gtk4::Align::Start);
     placeholder.set_margin_start(MARGIN_H);

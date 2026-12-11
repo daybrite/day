@@ -46,13 +46,13 @@ fallbacks are reported separately by the capability table below.
 | control | kind(s) | appkit | uikit | gtk | qt | xaml | android | arkui | dom |
 |---|---|---|---|---|---|---|---|---|---|
 | colorpicker | `day.piece.colorpicker` | ✓ | ✓ | ✓ | ✓ | ✓ | · | · | ✓ |
-| combobox | `day.piece.combobox` | ✓ | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combobox | `day.piece.combobox` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | datetime | `day.piece.datepicker`, `day.piece.timepicker` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | disclosure | `day.piece.disclosure.group`, `day.piece.disclosure` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ |
 | pager | `day.piece.pager` | · | ✓ | · | · | · | ✓ | ✓ | · |
 | pullrefresh | `day.piece.pullrefresh` | · | ✓ | · | · | · | ✓ | ✓ | · |
 | searchfield | `day.piece.searchfield` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| stepper | `day.piece.stepper` | ✓ | · | ✓ | ✓ | · | · | · | · |
+| stepper | `day.piece.stepper` | ✓ | ✓ | ✓ | ✓ | · | · | · | · |
 
 ## External pieces
 
@@ -79,8 +79,8 @@ An app branches on this rather than on the target name.
 | cap | appkit | uikit | gtk | qt | xaml | android | arkui | dom |
 |---|---|---|---|---|---|---|---|---|
 | `SearchField` | N | N | N | N | N | N | N | N |
-| `ComboBox` | N | – | N | N | N | N | N | N |
-| `Stepper` | N | E | N | N | E | E | E | E |
+| `ComboBox` | N | N | N | N | N | N | N | N |
+| `Stepper` | N | N | N | N | E | E | E | E |
 | `DateTimePicker` | N | N | E | N | N | N | N | N |
 | `ColorPicker` | N | N | N | N | N | E | E | N |
 | `PullRefresh` | E | N | E | E | E | N | N | E |
@@ -183,3 +183,6 @@ An app branches on this rather than on the target name.
 | `Focusable` | N | N | N | N | N | N | N | N |
 | `KeyPhases` | N | N | N | N | N | N | N | N |
 | `HitSlop` | N | N | N | E | N | N | N | N |
+| `NavDrawer` | – | – | – | – | – | N | – | – |
+| `FormTrailing` | – | N | – | – | – | N | – | – |
+| `FieldLabel` | – | – | – | – | – | N | – | – |

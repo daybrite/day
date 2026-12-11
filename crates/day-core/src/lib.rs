@@ -81,10 +81,11 @@ pub mod tween;
 pub mod windows;
 
 pub use ambient::{
-    Ambient, app_environment, environment, focused_environment, note_keyboard_overlap,
+    Ambient, app_environment, environment, focused_environment, fold, note_keyboard_overlap,
     override_size_class, reset_ambient, restore_reported_size_class, safe_area, seed_safe_area,
-    set_safe_area, set_size_class, set_window_safe_area, set_window_size_class, size_class,
-    window_safe_area, window_size_class, window_size_class_untracked, with_environment,
+    set_safe_area, set_size_class, set_window_fold, set_window_safe_area, set_window_size_class,
+    size_class, window_fold, window_safe_area, window_size_class, window_size_class_untracked,
+    with_environment,
 };
 pub use anim::{current_anim, with_animation};
 pub use build::*;

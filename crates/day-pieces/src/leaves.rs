@@ -913,6 +913,7 @@ pub struct Button {
     tint: Option<Reactive<day_spec::Ink>>,
     enabled: Reactive<bool>,
     selected: Reactive<bool>,
+    destructive: bool,
 }
 
 pub fn button<M>(title: impl IntoText<M>) -> Button {
@@ -925,6 +926,7 @@ pub fn button<M>(title: impl IntoText<M>) -> Button {
         tint: None,
         enabled: true.into_reactive(),
         selected: false.into_reactive(),
+        destructive: false,
     }
 }
 
@@ -1025,6 +1027,15 @@ impl Button {
         self
     }
 
+    /// Mark the button as one that removes or discards something: Delete, Reset, Sign Out.
+    /// The platform draws its destructive look in the button's own style: red on the Apple
+    /// toolkits (`UIButton.role = .destructive`), the error color on Material. Use it in
+    /// place of a red [`tint`](Self::tint), which fills the button on every platform.
+    pub fn destructive(mut self) -> Self {
+        self.destructive = true;
+        self
+    }
+
     /// Mark this button as the current choice among its peers: a document tab, one view of a
     /// switcher. The platform draws its own checked or selected look (an `NSButton`'s on state,
     /// `UIButton.isSelected`, GTK's `:checked`, a checked `QPushButton`, a checked
@@ -1057,6 +1068,7 @@ impl Piece for Button {
                 enabled: self.enabled.get_untracked(),
                 style,
                 selected: self.selected.get_untracked(),
+                destructive: self.destructive,
             },
             Flex::default(),
         );
@@ -1458,12 +1470,18 @@ impl<S: Binding<String>> Piece for TextField<S> {
             .placeholder
             .as_ref()
             .map_or_default(super::sources::TextSource::initial);
+        // In a form row on a toolkit whose fields draw their own label, the row's label is
+        // this field's (docs/forms.md "Rows by platform").
+        let label = crate::forms::RowLabel::offered().map(crate::forms::RowLabel::claim);
         let node = cx.leaf(
             kinds::TEXT_FIELD,
             &TextFieldProps {
                 text: initial.clone(),
                 placeholder: ph,
                 enabled: self.enabled.get_untracked(),
+                label: label
+                    .as_ref()
+                    .map_or_default(super::sources::TextSource::initial),
             },
             Flex {
                 grow_w: true,
@@ -1603,6 +1621,9 @@ impl<S: Binding<String>> Piece for TextField<S> {
         });
         if let Some(p) = self.placeholder {
             p.bind_to(node, |t| Box::new(TextFieldPatch::Placeholder(t)), false);
+        }
+        if let Some(label) = label {
+            label.bind_to(node, |t| Box::new(TextFieldPatch::Label(t)), false);
         }
         // Selection requests (docs/textfield.md "Selection"). Each firing is a request, so the
         // same range applies again on the next one (select-all on every focus). The range is

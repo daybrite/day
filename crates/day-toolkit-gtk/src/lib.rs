@@ -9914,6 +9914,8 @@ impl Toolkit for Gtk {
                             }
                         }
                         TextFieldPatch::Placeholder(t) => entry.set_placeholder_text(Some(t)),
+                        // Only a toolkit answering `Cap::FieldLabel` draws a field's own label.
+                        TextFieldPatch::Label(_) => {}
                         TextFieldPatch::Enabled(e) => entry.set_sensitive(*e),
                         // GtkEditable counts characters, Day's unit. An unfocused entry keeps
                         // the selection, though a keyboard focus-in selects everything.

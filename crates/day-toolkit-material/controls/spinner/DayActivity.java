@@ -9,36 +9,36 @@
 package dev.daybrite.day.piece.activity;
 
 import android.view.View;
-import android.widget.ProgressBar;
+
+import com.google.android.material.progressindicator.CircularProgressIndicator;
 
 import dev.daybrite.day.bridge.DayBridge;
 
-/** Wraps android.widget.ProgressBar as an indeterminate activity/loading spinner. */
+/** Material's circular progress indicator, indeterminate, as an activity spinner. */
 public final class DayActivity {
     private DayActivity() {}
 
     public static View makeActivity(boolean animating, boolean large) {
-        // The default ProgressBar style is a circular indeterminate spinner.
-        ProgressBar bar = new ProgressBar(DayBridge.ctx);
+        CircularProgressIndicator bar = new CircularProgressIndicator(DayBridge.ctx);
         bar.setIndeterminate(true);
-        if (large) {
-            // The circular drawable is drawn at its intrinsic size; scale it up for `.large`
-            // (DayFixed does not clip, so the enlarged spinner renders fully).
-            bar.setScaleX(1.5f);
-            bar.setScaleY(1.5f);
-        }
+        float d = DayBridge.ctx.getResources().getDisplayMetrics().density;
+        // Material's sizes: 40dp with a 4dp track, and 28dp with a 3dp track for the small
+        // one that sits beside a line of text.
+        bar.setIndicatorSize((int) ((large ? 40 : 24) * d));
+        bar.setTrackThickness((int) ((large ? 4 : 3) * d));
+        bar.setIndicatorInset((int) ((large ? 4 : 2) * d));
         setActivityAnimating(bar, animating);
         return bar;
     }
 
     /**
-     * A default indeterminate circular ProgressBar always animates while `VISIBLE`. The closest to
-     * a stopped-but-present spinner is `INVISIBLE`, which keeps the view's layout box (so
-     * surrounding layout does not jump) while hiding the animation. setFrame never forces
-     * visibility, so this sticks across relayouts.
+     * An indeterminate indicator animates while `VISIBLE`. The closest to a stopped-but-present
+     * spinner is `INVISIBLE`, which keeps the view's layout box (so surrounding layout does not
+     * jump) while hiding the animation. setFrame never forces visibility, so this sticks across
+     * relayouts.
      */
     public static void setActivityAnimating(View view, boolean animating) {
-        if (!(view instanceof ProgressBar)) {
+        if (!(view instanceof CircularProgressIndicator)) {
             return;
         }
         view.setVisibility(animating ? View.VISIBLE : View.INVISIBLE);

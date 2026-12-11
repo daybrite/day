@@ -57,6 +57,11 @@ public final class DayLabel extends TextView {
     private int maxLines;
     private int truncation = TRUNCATE_TAIL;
     private float lineHeight;
+    /** The app's own letter spacing (`LabelParagraph`), zero for none. */
+    private float letterSpacing;
+    /** The font's Material type role: line height as a multiple of the size and tracking in
+     *  ems, each zero for a font with no role. What the app sets replaces them. */
+    private float roleLineHeight, roleLetterSpacing;
     /** start, end (UTF-16), info, color, size per mille; null when nothing is custom-drawn. */
     private int[] decorations;
 
@@ -71,6 +76,25 @@ public final class DayLabel extends TextView {
 
     public DayLabel(Context context) {
         super(context);
+        setTextColor(DayBridge.labelColors(this, false));
+    }
+
+    /** The font's type role (DayBridge.setLabelRole). */
+    void setRole(float lineHeight, float letterSpacing) {
+        boolean heightChanged = roleLineHeight != lineHeight;
+        roleLineHeight = lineHeight;
+        roleLetterSpacing = letterSpacing;
+        applySpacing();
+        if (heightChanged && this.lineHeight <= 0f) applyText();
+    }
+
+    private void applySpacing() {
+        float want = letterSpacing != 0f ? letterSpacing : roleLetterSpacing;
+        if (getLetterSpacing() != want) setLetterSpacing(want);
+    }
+
+    private float effectiveLineHeight() {
+        return lineHeight > 0f ? lineHeight : roleLineHeight;
     }
 
     /** The text Day set (a plain string, or a spanned string carrying runs). */
@@ -89,7 +113,8 @@ public final class DayLabel extends TextView {
     void setParagraph(int maxLines, int truncation, float letterSpacing, float lineHeight) {
         this.maxLines = Math.max(0, maxLines);
         this.truncation = truncation;
-        if (getLetterSpacing() != letterSpacing) setLetterSpacing(letterSpacing);
+        this.letterSpacing = letterSpacing;
+        applySpacing();
         boolean heightChanged = this.lineHeight != lineHeight;
         this.lineHeight = lineHeight;
         applyLines();
@@ -98,7 +123,7 @@ public final class DayLabel extends TextView {
 
     /** The font size changed: the line height is a multiple of it. */
     void fontChanged() {
-        if (lineHeight > 0f) applyText();
+        if (effectiveLineHeight() > 0f) applyText();
     }
 
     /** The custom-drawn decorations (see {@link #DECO_STRIDE}); null or empty for none. */
@@ -136,6 +161,7 @@ public final class DayLabel extends TextView {
 
     private void applyText() {
         CharSequence shown = source;
+        float lineHeight = effectiveLineHeight();
         if (lineHeight > 0f && source.length() > 0) {
             SpannableString s = new SpannableString(source);
             s.setSpan(new LineBox(Math.round(lineHeight * getTextSize())), 0, s.length(),

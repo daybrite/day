@@ -24,7 +24,7 @@ public final class DisclosureInstrumentation extends Instrumentation {
             startActivitySync(launch);
             waitForIdleSync();
             FutureTask<Void> test = new FutureTask<>(() -> {
-                TextView ordinary = (TextView) DayBridge.makeButton(1, "Fixture");
+                TextView ordinary = (TextView) DayBridge.makeButton(1, "Fixture", 0, false, false);
                 DayBridge.setButtonContent(ordinary, "Fixture", "day_symbol_edit", false);
                 Drawable original = ordinary.getCompoundDrawablesRelative()[0];
                 if (original == null) throw new AssertionError("Missing original leading icon");

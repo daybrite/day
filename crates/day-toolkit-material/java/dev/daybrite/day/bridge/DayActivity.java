@@ -15,6 +15,14 @@ import android.util.DisplayMetrics;
  *  and root back-to-home to the platform (docs/navigation.md). */
 public class DayActivity extends androidx.fragment.app.FragmentActivity {
     @Override protected void onCreate(Bundle savedInstanceState) {
+        // Dynamic color (docs/color.md "The app tint"): an app that names no tint takes the
+        // palette Android derives from the user's wallpaper, on Android 12 and later, as
+        // Google's own apps do. `day build` writes the bool for such an app; the overlay goes
+        // on before the first view resolves a color.
+        int dynamic = getResources().getIdentifier("day_dynamic_color", "bool", getPackageName());
+        if (dynamic != 0 && getResources().getBoolean(dynamic)) {
+            com.google.android.material.color.DynamicColors.applyToActivityIfAvailable(this);
+        }
         super.onCreate(savedInstanceState);
         // The app cdylib's name. A scaffolded app pins its `[lib] name` to this constant, so the
         // library is `libdayapp.so` whatever the package is called and the manifest need not
@@ -64,6 +72,7 @@ public class DayActivity extends androidx.fragment.app.FragmentActivity {
             }
         }
         final DayFixed root = new DayFixed(this);
+        foldRoot = root;
         // A focusable root gives "focus nowhere" a home (docs/focus.md): resigning a field
         // hands focus here instead of snapping to the first focusable view.
         root.setFocusableInTouchMode(true);
@@ -226,6 +235,7 @@ public class DayActivity extends androidx.fragment.app.FragmentActivity {
                 // state and must not hand the same text over again.
                 if (freshLaunch) self.openShareIntent(self.getIntent());
                 reportTopInset(); // deliver the initial safe area now that native listens
+                self.reportFold();
                 if (self.resumed) DayBridge.lifecycle(2); // DidBecomeActive
             }
         };
@@ -237,6 +247,9 @@ public class DayActivity extends androidx.fragment.app.FragmentActivity {
                     root.post(start);
                 } else {
                     DayBridge.resized(w, h, keyboardPx);
+                    // The fold is reported against the root, which this resize moved or
+                    // reshaped.
+                    root.post(DayActivity.this::reportFold);
                 }
             }
         };
@@ -285,7 +298,11 @@ public class DayActivity extends androidx.fragment.app.FragmentActivity {
     }
 
     // Activity lifecycle → day lifecycle phases (docs/lifecycle.md). Codes match day_spec::Lifecycle.
-    @Override protected void onStart() { super.onStart(); DayBridge.lifecycle(4); }   // WillEnterForeground
+    @Override protected void onStart() {
+        super.onStart();
+        DayBridge.lifecycle(4); // WillEnterForeground
+        watchFold(true);
+    }
     @Override protected void onResume() {
         super.onResume();
         // The top-resumed activity provides the widget-creation Context (docs/windows.md) —
@@ -297,7 +314,71 @@ public class DayActivity extends androidx.fragment.app.FragmentActivity {
         DayBridge.lifecycle(2); // DidBecomeActive
     }
     @Override protected void onPause() { DayBridge.lifecycle(3); resumed = false; super.onPause(); }   // WillResignActive
-    @Override protected void onStop() { DayBridge.lifecycle(5); super.onStop(); }     // DidEnterBackground
+    @Override protected void onStop() {
+        watchFold(false);
+        DayBridge.lifecycle(5); // DidEnterBackground
+        super.onStop();
+    }
+
+    // Folds (docs/size-classes.md "Folds"): Jetpack WindowManager reports each display
+    // feature crossing this window, and a foldable's hinge is a FoldingFeature: where it lies,
+    // which way it runs, and whether the device is half open. Native hears it as
+    // K_FOLD_CHANGED, in px against the day root, and sets `day::fold()` from it.
+
+    /** The day root the fold is measured against. */
+    private DayFixed foldRoot;
+    private androidx.window.java.layout.WindowInfoTrackerCallbackAdapter foldTracker;
+    private androidx.window.layout.WindowLayoutInfo foldInfo;
+    private final androidx.core.util.Consumer<androidx.window.layout.WindowLayoutInfo> foldListener =
+            info -> {
+                foldInfo = info;
+                reportFold();
+            };
+
+    /** Start or stop listening while the activity is visible, as WindowManager asks. A device
+     *  without the window extensions reports no features, which is the same as no fold. */
+    private void watchFold(boolean on) {
+        try {
+            if (on) {
+                if (foldTracker == null) {
+                    foldTracker = new androidx.window.java.layout.WindowInfoTrackerCallbackAdapter(
+                            androidx.window.layout.WindowInfoTracker.Companion.getOrCreate(this));
+                }
+                foldTracker.addWindowLayoutInfoListener(this,
+                        androidx.core.content.ContextCompat.getMainExecutor(this), foldListener);
+            } else if (foldTracker != null) {
+                foldTracker.removeWindowLayoutInfoListener(foldListener);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Day", "fold tracking unavailable", t);
+        }
+    }
+
+    /** Send the current fold to native: `left,top,right,bottom,width,height,vertical,
+     *  half_opened,separating` in px against the day root, or empty when none crosses it. */
+    void reportFold() {
+        if (!DayBridge.started || foldRoot == null || !isPrimary()) return;
+        String text = "";
+        if (foldInfo != null) {
+            for (androidx.window.layout.DisplayFeature f : foldInfo.getDisplayFeatures()) {
+                if (!(f instanceof androidx.window.layout.FoldingFeature)) continue;
+                androidx.window.layout.FoldingFeature fold = (androidx.window.layout.FoldingFeature) f;
+                android.graphics.Rect b = fold.getBounds();
+                int[] at = new int[2];
+                foldRoot.getLocationInWindow(at);
+                boolean vertical = fold.getOrientation()
+                        == androidx.window.layout.FoldingFeature.Orientation.VERTICAL;
+                boolean half = fold.getState()
+                        == androidx.window.layout.FoldingFeature.State.HALF_OPENED;
+                text = (b.left - at[0]) + "," + (b.top - at[1]) + "," + (b.right - at[0]) + ","
+                        + (b.bottom - at[1]) + "," + foldRoot.getWidth() + ","
+                        + foldRoot.getHeight() + "," + (vertical ? 1 : 0) + "," + (half ? 1 : 0)
+                        + "," + (fold.isSeparating() ? 1 : 0);
+                break;
+            }
+        }
+        DayBridge.nativeOnEvent(0, DayBridge.K_FOLD_CHANGED, 0, text);
+    }
 
     @Override protected void onDestroy() {
         DayBridge.unwatchReduceMotion(this, reduceMotionObserver);

@@ -3497,23 +3497,33 @@ mod imp {
     /// Keep navigation controls legible over nested scrolling content (including `WKWebView`
     /// inside a pager). UIKit's implicit scroll-edge appearance is transparent, and it may
     /// not track a nested scroll view's offset. Configure every height/edge state explicitly.
+    ///
+    /// The bar is the page's own ground. Every Day page and the window behind them sit on
+    /// `systemGroupedBackground` (`DayNavPageView`), so that is the bar's color too: a page
+    /// reads as one surface from the status bar down, as Settings does, instead of a white
+    /// strip over a gray page. The hairline belongs to the scrolled state alone, where it
+    /// says content has gone under the bar, and from iOS 26 the system draws none at all.
     fn configure_navigation_bar(bar: &UINavigationBar, mtm: MainThreadMarker) {
         let appearance = UINavigationBarAppearance::new(mtm);
         appearance.configureWithOpaqueBackground();
         // A dynamic system color follows both system appearance and a window theme override.
-        appearance.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+        appearance.setBackgroundColor(Some(&UIColor::systemGroupedBackgroundColor()));
+        if os_at_least(26) {
+            appearance.setShadowColor(None);
+        }
         bar.setStandardAppearance(&appearance);
         bar.setCompactAppearance(Some(&appearance));
         // From iOS 26 UIKit draws the large title inside the scroll view, behind the bar, so an
         // opaque bar at the scroll edge paints over it and the list's top shows an empty band.
         // A transparent scroll-edge bar is the system's own look there.
-        let edge = if os_at_least(26) {
-            let edge = UINavigationBarAppearance::new(mtm);
+        let edge = UINavigationBarAppearance::new(mtm);
+        if os_at_least(26) {
             edge.configureWithTransparentBackground();
-            edge
         } else {
-            appearance.clone()
-        };
+            edge.configureWithOpaqueBackground();
+            edge.setBackgroundColor(Some(&UIColor::systemGroupedBackgroundColor()));
+            edge.setShadowColor(None);
+        }
         bar.setScrollEdgeAppearance(Some(&edge));
         bar.setCompactScrollEdgeAppearance(Some(&edge));
         bar.setTranslucent(false);
@@ -6596,6 +6606,11 @@ mod imp {
             let this: Retained<Self> = unsafe { msg_send![super(this), init] };
             let bar = this.navigationBar();
             configure_navigation_bar(&bar, mtm);
+            // What shows through a bar with no background of its own (the scroll-edge state
+            // from iOS 26) is this view, so it is the pages' ground too.
+            if let Some(view) = this.view() {
+                view.setBackgroundColor(Some(&UIColor::systemGroupedBackgroundColor()));
+            }
             this
         }
 
@@ -6819,6 +6834,20 @@ mod imp {
     /// pages and report the new presentation. Operations read the native presentation
     /// directly, including when this callback preceded navigation state registration.
     fn split_presentation_changed(host: usize, expanded: bool) {
+        // The sidebar list is a sidebar beside its detail and a grouped list alone
+        // (`nav_list_layout`); a list on screen through the change redraws for its new place.
+        let primary = NAV_STATE.with(|m| {
+            m.borrow()
+                .get(&host)
+                .and_then(|state| state.split.as_ref().map(|parts| parts.primary_nav.clone()))
+        });
+        if let Some(primary) = primary {
+            for vc in &primary.viewControllers() {
+                if let Some(view) = vc.viewIfLoaded() {
+                    nav_lists_refresh_under(&view, 6);
+                }
+            }
+        }
         let plan = NAV_STATE.with(|m| {
             let mut m = m.borrow_mut();
             let state = m.get_mut(&host)?;
@@ -7067,6 +7096,13 @@ mod imp {
             },
         );
         let primary_nav = DayNavController::new(mtm, 0); // host ptr set by the caller
+        // From iOS 26 the split draws the sidebar column's own material behind its list;
+        // a ground painted here would cover it.
+        if os_at_least(26)
+            && let Some(view) = primary_nav.view()
+        {
+            view.setBackgroundColor(None);
+        }
         let secondary_placeholder = triple.then(|| {
             let ph = blank_vc(mtm);
             if secondary.viewControllers().count() == 0 {
@@ -9496,6 +9532,10 @@ mod imp {
         /// Whether the LAYOUT currently draws headings — it is baked in at construction, so a
         /// data-driven set that changes the answer has to install a new one.
         headers: std::cell::Cell<bool>,
+        /// Whether the list stands beside the page it selects: the primary column of an
+        /// expanded split (`nav_list_beside`). Shared with the layout's section provider,
+        /// which picks the sidebar appearance from it; the rows drop their chevrons by it.
+        beside: Rc<std::cell::Cell<bool>>,
         /// Which rows drag to reorder (`NavMenuProps::movable`); empty when none do.
         movable: RefCell<Vec<bool>>,
         /// Movable rows may cross section headings (`NavMenuProps::regroup`); set at creation.
@@ -9632,18 +9672,54 @@ mod imp {
                 {
                     content.setText(Some(&title));
                     content.setImage(img.as_deref());
-                    // A glyph needs a SIZE. An SF Symbol scales itself to the row's text style,
-                    // but Day's are staged rasters (docs/vectors.md) whose intrinsic size is the
-                    // 48pt canvas they were authored on — so left alone they draw at 48pt and
-                    // drag the row's height up with them. This is the size an iOS list icon is,
-                    // and it is the one thing here that has to be said rather than inherited.
-                    content
-                        .imageProperties()
-                        .setMaximumSize(CGSize::new(28.0, 28.0));
+                    nav_glyph_metrics(&content, img.as_deref());
                     if let Some(c) = tint {
                         content.imageProperties().setTintColor(Some(&uiink(c)));
                     }
                     cell.setContentConfiguration(Some(ProtocolObject::from_ref(&*content)));
+                    // A row's own glyph color holds while the row rests. Selected or pressed,
+                    // the glyph takes the color the list gives that state, as its label does:
+                    // a blue glyph on the selection's blue would vanish. UIKit keeps a color
+                    // set by hand through every state, so the state is answered here.
+                    let by_state = tint.map(|c| {
+                        let title = title.clone();
+                        let img = img.clone();
+                        block2::RcBlock::new(
+                            move |cell: NonNull<objc2_ui_kit::UICollectionViewCell>,
+                                  state: NonNull<objc2_ui_kit::UICellConfigurationState>| {
+                                // SAFETY: UIKit calls the handler on the main thread with the
+                                // live cell and its current state.
+                                let (cell, state) = unsafe { (cell.as_ref(), state.as_ref()) };
+                                let Some(cell) =
+                                    cell.downcast_ref::<objc2_ui_kit::UICollectionViewListCell>()
+                                else {
+                                    return;
+                                };
+                                let content =
+                                    objc2_ui_kit::UIContentConfiguration::updatedConfigurationForState(
+                                        &*cell.defaultContentConfiguration(),
+                                        ProtocolObject::from_ref(state),
+                                    );
+                                content.setText(Some(&title));
+                                content.setImage(img.as_deref());
+                                nav_glyph_metrics(&content, img.as_deref());
+                                if !(state.isSelected() || state.isHighlighted()) {
+                                    content.imageProperties().setTintColor(Some(&uiink(c)));
+                                }
+                                cell.setContentConfiguration(Some(ProtocolObject::from_ref(
+                                    &*content,
+                                )));
+                            },
+                        )
+                    });
+                    // SAFETY: the handler is a live block or null; the cell copies it.
+                    unsafe {
+                        cell.setConfigurationUpdateHandler(
+                            by_state
+                                .as_ref()
+                                .map_or(std::ptr::null_mut(), block2::RcBlock::as_ptr),
+                        );
+                    }
                     // The cell's OWN default, for the same reason the content configuration is
                     // taken from the cell above: it is resolved against this cell's list
                     // environment. The class method `listCellConfiguration:` would do as well,
@@ -9996,6 +10072,62 @@ mod imp {
             .collect()
     }
 
+    /// The least height of a list or tree row: the platform's touch target.
+    const MIN_ROW_HEIGHT: f64 = 44.0;
+
+    /// The mark a `SurfaceRole::SectionCard` container carries in `UIView.tag`, by which what
+    /// joins it can tell it stands in a grouped section (`in_section_card`).
+    const SECTION_CARD_TAG: isize = 0x4441_5943;
+
+    /// The corner radius of the system's grouped list section on the running OS: 26pt from
+    /// iOS 26, measured off an inset-grouped list there, and 10pt before. UIKit has no
+    /// property that reports it.
+    fn section_card_radius() -> f64 {
+        if os_at_least(26) { 26.0 } else { 10.0 }
+    }
+
+    /// Whether `view` is, or stands inside, a grouped section card.
+    fn in_section_card(view: &UIView) -> bool {
+        let mut at = Some(view.retain());
+        for _ in 0..16 {
+            let Some(v) = at else {
+                return false;
+            };
+            if v.tag() == SECTION_CARD_TAG {
+                return true;
+            }
+            at = v.superview();
+        }
+        false
+    }
+
+    /// A text field in a grouped section is the row's own text, as in Settings: no box of
+    /// its own, the placeholder or the row's label naming it. Applied to the fields under
+    /// `view` as it joins a card; a field standing alone keeps the rounded box. A menu
+    /// picker's value changes color the same way.
+    fn fields_join_card(view: &UIView, depth: usize) {
+        if let Some(field) = view.downcast_ref::<UITextField>() {
+            if field
+                .downcast_ref::<objc2_ui_kit::UISearchTextField>()
+                .is_none()
+                && field.borderStyle() == UITextBorderStyle::RoundedRect
+            {
+                field.setBorderStyle(UITextBorderStyle::None);
+            }
+            return;
+        }
+        // A menu picker's value takes the row's secondary color (`picker::join_card`).
+        if view.downcast_ref::<UIButton>().is_some() && crate::picker::join_card(view) {
+            return;
+        }
+        if depth == 0 {
+            return;
+        }
+        for sub in &view.subviews() {
+            fields_join_card(&sub, depth - 1);
+        }
+    }
+
     /// The reuse identifier for a sidebar row.
     const NAV_CELL_ID: &str = "day.nav.cell";
     /// The reuse identifier for a sidebar section heading.
@@ -10004,16 +10136,19 @@ mod imp {
     /// The sidebar list's layout. `headers` turns section headings on: left off for a list that
     /// declares none, so a flat list reserves no band where a heading would go.
     ///
-    /// The list's appearance follows the width the layout is asked for, the way UIKit's own
-    /// apps do it: at a regular width the SIDEBAR appearance, the Settings sidebar's rounded
-    /// selection pill and group labels; at a compact width an INSET GROUPED list, the phone's
-    /// grouped table with its section headings over each group. Both come from the
-    /// configuration itself (`listEnvironment` is what the cells' and headers' adaptive
-    /// configurations read), so nothing here names a font, an inset or a background, and a
-    /// heading scrolls as the platform scrolls it.
+    /// The list's appearance follows where the list stands, the way UIKit's own apps do it:
+    /// beside the page it selects (`beside`, the primary column of an expanded split) or at a
+    /// regular width, the SIDEBAR appearance, the Settings sidebar's rounded selection pill
+    /// and group labels; alone at a compact width, an INSET GROUPED list, the phone's grouped
+    /// table with its section headings over each group. The width cannot say which on its
+    /// own: a split's primary column is compact, on an iPad as on a phone. Both appearances
+    /// come from the configuration itself (`listEnvironment` is what the cells' and headers'
+    /// adaptive configurations read), so nothing here names a font, an inset or a background,
+    /// and a heading scrolls as the platform scrolls it.
     fn nav_list_layout(
         mtm: MainThreadMarker,
         headers: bool,
+        beside: Rc<std::cell::Cell<bool>>,
     ) -> Retained<objc2_ui_kit::UICollectionViewLayout> {
         // SAFETY: the layout copies `provider` and calls it on the main thread with a live
         // environment; it returns the section autoreleased (+0), as section providers must.
@@ -10032,7 +10167,7 @@ mod imp {
                     let config =
                         objc2_ui_kit::UICollectionLayoutListConfiguration::initWithAppearance(
                             objc2_ui_kit::UICollectionLayoutListConfiguration::alloc(mtm),
-                            if compact {
+                            if compact && !beside.get() {
                                 objc2_ui_kit::UICollectionLayoutListAppearance::InsetGrouped
                             } else {
                                 objc2_ui_kit::UICollectionLayoutListAppearance::Sidebar
@@ -10057,7 +10192,9 @@ mod imp {
         }
     }
 
-    /// A row's trailing accessories: the status glyph an app asked for, then the chevron.
+    /// A row's trailing accessories: the status glyph an app asked for, then the chevron
+    /// where the row pushes its page (`chevron`). A list beside its detail selects, and its
+    /// rows carry none, as in the Settings and Mail sidebars.
     ///
     /// `UICellAccessory` rather than subviews placed by hand — the list positions them, sizes them
     /// and keeps them clear of a label that has to truncate, which the cell this replaced did in
@@ -10068,6 +10205,7 @@ mod imp {
         badge: Option<&objc2_ui_kit::UIImage>,
         badge_tint: Option<day_spec::Ink>,
         spinning: bool,
+        chevron: bool,
     ) -> Retained<objc2_foundation::NSArray<objc2_ui_kit::UICellAccessory>> {
         let mut items: Vec<Retained<objc2_ui_kit::UICellAccessory>> = Vec::new();
         if spinning {
@@ -10108,11 +10246,151 @@ mod imp {
             );
             items.push(objc2::rc::Retained::into_super(acc));
         }
-        let chevron = objc2_ui_kit::UICellAccessoryDisclosureIndicator::init(
-            objc2_ui_kit::UICellAccessoryDisclosureIndicator::alloc(mtm),
-        );
-        items.push(objc2::rc::Retained::into_super(chevron));
+        if chevron {
+            let chevron = objc2_ui_kit::UICellAccessoryDisclosureIndicator::init(
+                objc2_ui_kit::UICellAccessoryDisclosureIndicator::alloc(mtm),
+            );
+            items.push(objc2::rc::Retained::into_super(chevron));
+        }
         objc2_foundation::NSArray::from_retained_slice(&items)
+    }
+
+    /// The size of a sidebar row's glyph. An SF Symbol scales itself to the row's text style
+    /// and is left alone. Day's staged vectors (docs/vectors.md) have an intrinsic size, the
+    /// canvas they were authored on, so left alone they draw at that size and drag the row's
+    /// height up with them: they are held to the size a list glyph is, in the column the
+    /// system reserves for one, which keeps the row at the list's own height.
+    fn nav_glyph_metrics(
+        content: &objc2_ui_kit::UIListContentConfiguration,
+        image: Option<&objc2_ui_kit::UIImage>,
+    ) {
+        // SAFETY: unaudited Apple API; a live image on the main thread (crate note "Unsafe calls").
+        if image.is_some_and(|image| !unsafe { image.isSymbolImage() }) {
+            let glyph = content.imageProperties();
+            glyph.setMaximumSize(CGSize::new(24.0, 24.0));
+            glyph.setReservedLayoutSize(CGSize::new(28.0, 24.0));
+        }
+    }
+
+    /// Whether a sidebar list stands beside the page it selects: its controller is, or is
+    /// inside, the primary column of a split that is showing its columns side by side.
+    fn nav_list_beside(list: &UIView) -> bool {
+        let mut responder = list.nextResponder();
+        while let Some(next) = responder {
+            if let Some(vc) = next.downcast_ref::<UIViewController>() {
+                let Some(split) = vc.splitViewController() else {
+                    return false;
+                };
+                if split.isCollapsed() {
+                    return false;
+                }
+                let Some(primary) = split
+                    .viewControllerForColumn(objc2_ui_kit::UISplitViewControllerColumn::Primary)
+                else {
+                    return false;
+                };
+                let mut inside = Some(vc.retain());
+                while let Some(vc) = inside {
+                    if Retained::as_ptr(&vc) == Retained::as_ptr(&primary) {
+                        return true;
+                    }
+                    inside = vc.parentViewController();
+                }
+                return false;
+            }
+            responder = next.nextResponder();
+        }
+        false
+    }
+
+    /// Ask a sidebar list where it stands again (`nav_list_beside`) and, when the answer
+    /// moved, redraw it in the appearance that goes with it: a new layout pass for the list's
+    /// appearance, and its rows configured again for their chevrons. Called when the list
+    /// joins a window and when its split collapses or expands.
+    fn nav_list_refresh(list: &objc2_ui_kit::UICollectionView) {
+        let beside = nav_list_beside(list);
+        let moved = NAV_MENUS.with(|m| {
+            m.borrow()
+                .get(&(std::ptr::from_ref::<objc2_ui_kit::UICollectionView>(list) as usize))
+                .is_some_and(|(data, _)| data.ivars().beside.replace(beside) != beside)
+        });
+        if !moved {
+            return;
+        }
+        list.collectionViewLayout().invalidateLayout();
+        let shown = list.indexPathsForVisibleItems();
+        if shown.count() > 0 {
+            list.reconfigureItemsAtIndexPaths(&shown);
+        }
+    }
+
+    /// Refresh every sidebar list under `view` (`nav_list_refresh`), a few levels down: the
+    /// list sits under its page's view and the wrappers Day's layout leaves between them.
+    fn nav_lists_refresh_under(view: &UIView, depth: usize) {
+        if let Some(list) = view.downcast_ref::<DayNavListView>() {
+            nav_list_refresh(list);
+            return;
+        }
+        if depth == 0 {
+            return;
+        }
+        for sub in &view.subviews() {
+            nav_lists_refresh_under(&sub, depth - 1);
+        }
+    }
+
+    define_class!(
+        // The sidebar list. A subclass for one event: the list hears when it joins a window,
+        // which is the first moment it can tell whether it stands beside its detail
+        // (`nav_list_beside`), and again each time a collapsed stack brings it back.
+        #[unsafe(super(objc2_ui_kit::UICollectionView))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "DayNavListView"]
+        struct DayNavListView;
+
+        unsafe impl NSObjectProtocol for DayNavListView {}
+
+        impl DayNavListView {
+            #[unsafe(method(didMoveToWindow))]
+            fn did_move_to_window(&self) {
+                // SAFETY: UIView implements `didMoveToWindow` (no arguments, void); this is its
+                // override.
+                let _: () = unsafe { msg_send![super(self), didMoveToWindow] };
+                if self.window().is_some() {
+                    day_spec::ffi_guard::contain((), || nav_list_refresh(self));
+                    // The selection may have been made before the list had a place to show
+                    // it in. A turn later, once the list has its size.
+                    let list = dispatch2::MainThreadBound::new(self.retain(), self.mtm());
+                    dispatch2::DispatchQueue::main().exec_async(move || {
+                        let mtm = MainThreadMarker::new().expect("dispatched to main");
+                        let list = list.into_inner(mtm);
+                        day_spec::ffi_guard::contain((), || {
+                            if let Some(selected) = list
+                                .indexPathsForSelectedItems()
+                                .and_then(|paths| paths.firstObject())
+                            {
+                                list.layoutIfNeeded();
+                                reveal_nav_path(&list, &selected);
+                            }
+                        });
+                    });
+                }
+            }
+        }
+    );
+
+    impl DayNavListView {
+        fn new(
+            mtm: MainThreadMarker,
+            frame: CGRect,
+            layout: &objc2_ui_kit::UICollectionViewLayout,
+        ) -> Retained<Self> {
+            // SAFETY: `initWithFrame:collectionViewLayout:` is UICollectionView's designated
+            // initializer; the class adds no ivars.
+            unsafe {
+                msg_send![Self::alloc(mtm), initWithFrame: frame, collectionViewLayout: layout]
+            }
+        }
     }
 
     /// Whether a row's trailing accessories hold the spinner (`NavMenuPatch::BadgeSpinner`).
@@ -10153,8 +10431,9 @@ mod imp {
     /// index is not its index PATH once the list has headings and the grouping is private to the
     /// list (`DayNavTableData::path_of`).
     ///
-    /// Not animated and not scrolled to: this runs while the model syncs the selection, and both
-    /// would read as the list moving under a tap the user already made.
+    /// Not animated: this runs while the model syncs the selection, and an animation would
+    /// read as the list moving under a tap the user already made. A row out of sight is
+    /// brought into view (`reveal_nav_path`), which a tapped row never is.
     fn select_nav_path(cv: &objc2_ui_kit::UICollectionView, path: Option<(usize, usize)>) {
         {
             let ip = path.map(|(section, item)| {
@@ -10168,7 +10447,35 @@ mod imp {
                 false,
                 objc2_ui_kit::UICollectionViewScrollPosition::empty(),
             );
+            if let Some(ip) = ip {
+                reveal_nav_path(cv, &ip);
+            }
         }
+    }
+
+    /// Scroll a sidebar list so the row at `path` shows, when it does not: a selection made
+    /// from elsewhere (a link on a page, a restored route) is then in view beside its page.
+    /// A list not yet laid out in a window is left alone; it asks again when it joins one.
+    fn reveal_nav_path(cv: &objc2_ui_kit::UICollectionView, path: &objc2_foundation::NSIndexPath) {
+        if cv.window().is_none() {
+            return;
+        }
+        let Some(row) = cv.layoutAttributesForItemAtIndexPath(path) else {
+            return;
+        };
+        let (frame, bounds, inset) = (row.frame(), cv.bounds(), cv.adjustedContentInset());
+        let top = bounds.origin.y + inset.top;
+        let bottom = bounds.origin.y + bounds.size.height - inset.bottom;
+        if bounds.size.height <= 0.0
+            || (frame.origin.y >= top && frame.origin.y + frame.size.height <= bottom)
+        {
+            return;
+        }
+        cv.scrollToItemAtIndexPath_atScrollPosition_animated(
+            path,
+            objc2_ui_kit::UICollectionViewScrollPosition::CenteredVertically,
+            false,
+        );
     }
 
     impl DayNavTableData {
@@ -10202,6 +10509,7 @@ mod imp {
                 menus: RefCell::new(menus.to_vec()),
                 sections: RefCell::new(sections.to_vec()),
                 headers: std::cell::Cell::new(sections.iter().any(std::option::Option::is_some)),
+                beside: Rc::new(std::cell::Cell::new(false)),
                 movable: RefCell::new(Vec::new()),
                 regroup: std::cell::Cell::new(false),
                 sorted: RefCell::new(Vec::new()),
@@ -10266,6 +10574,7 @@ mod imp {
                 image.as_deref(),
                 tint,
                 spinning,
+                !self.ivars().beside.get(),
             )
         }
 
@@ -13783,10 +14092,15 @@ mod imp {
 
     /// Put a [`day_spec::props::ButtonStyleSpec`] on a `UIButton`, keeping it a `UIButton`.
     ///
-    /// Bordered / Prominent map to `UIButtonConfiguration` tiers (iOS 15+) — the plain system
-    /// button reads as a LINK, not a button. A tint is the FILLED configuration with
-    /// `baseBackgroundColor`, so UIKit still draws the press dimming, the disabled state and the
-    /// focus/pointer effects itself.
+    /// The styles are `UIButtonConfiguration` tiers (iOS 15+), as Apple's own apps use them
+    /// in content: `Prominent` is `borderedProminent`, the one filled action of a view;
+    /// `Automatic` and `Bordered` are `bordered`, the gray button every other action in
+    /// content is; `Plain` is the bare system button, tinted text, which belongs in bars,
+    /// rows and beside text and reads as a link anywhere else. `Compact` is the bordered
+    /// button at the system's small size. Each configuration keeps the shape the running OS
+    /// gives it (a capsule from iOS 26, a rounded rectangle before). A tint is the FILLED
+    /// configuration with `baseBackgroundColor`, so UIKit still draws the press dimming, the
+    /// disabled state and the focus/pointer effects itself.
     ///
     /// A configured button takes its title from the configuration, so the title is set on
     /// whichever path this takes.
@@ -13801,14 +14115,20 @@ mod imp {
         BUTTON_STYLES.with(|m| m.borrow_mut().insert(ptr_of(btn), style));
         {
             let config = match style {
-                // The plain system button hugs its title already, so Compact is Automatic.
-                S::Automatic | S::Compact | S::Plain => {
+                S::Plain => {
                     btn.setConfiguration(None);
                     btn.setTitle_forState(Some(&NSString::from_str(title)), UIControlState::Normal);
                     return;
                 }
                 S::Prominent => UIButtonConfiguration::borderedProminentButtonConfiguration(mtm),
-                S::Bordered => UIButtonConfiguration::borderedButtonConfiguration(mtm),
+                S::Automatic | S::Bordered => {
+                    UIButtonConfiguration::borderedButtonConfiguration(mtm)
+                }
+                S::Compact => {
+                    let config = UIButtonConfiguration::borderedButtonConfiguration(mtm);
+                    config.setButtonSize(objc2_ui_kit::UIButtonConfigurationSize::Small);
+                    config
+                }
                 S::Tinted(c) => {
                     let config = UIButtonConfiguration::filledButtonConfiguration(mtm);
                     config.setBaseBackgroundColor(Some(&uiink(c)));
@@ -13816,6 +14136,18 @@ mod imp {
                     config
                 }
             };
+            // The destructive role (set at realize) in this configuration's colors: the role
+            // alone left a configured button in the tint color. A tint the app chose wins.
+            if btn.role() == objc2_ui_kit::UIButtonRole::Destructive
+                && !matches!(style, S::Tinted(_))
+            {
+                let red = UIColor::systemRedColor();
+                if matches!(style, S::Prominent) {
+                    config.setBaseBackgroundColor(Some(&red));
+                } else {
+                    config.setBaseForegroundColor(Some(&red));
+                }
+            }
             config.setTitle(Some(&NSString::from_str(title)));
             btn.setConfiguration(Some(&config));
         }
@@ -16115,7 +16447,7 @@ mod imp {
     /// Resolve a [`day_spec::FontSpec`] to its concrete `UIFont` — semantic style, weight,
     /// italic, tabular figures, all Dynamic Type scaled. Shared by the `UILabel` path and the
     /// read-only `UITextView` a `.selectable()` label swaps to (`set_selectable`).
-    fn resolve_font(spec: day_spec::FontSpec) -> Retained<objc2_ui_kit::UIFont> {
+    pub(crate) fn resolve_font(spec: day_spec::FontSpec) -> Retained<objc2_ui_kit::UIFont> {
         use objc2_ui_kit::*;
         let base: Retained<UIFont> = match spec.style {
             // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
@@ -16538,9 +16870,11 @@ mod imp {
             // A `UIActivity` per app action, listed with the sheet's own actions.
             Cap::ShareActions => Support::Native,
             Cap::SearchField => Support::Native,
-            Cap::ComboBox => Support::Unsupported,
+            // A text field with a pull-down of the suggestions (`controls/combobox.rs`).
+            Cap::ComboBox => Support::Native,
             Cap::DisclosureGroup => Support::Emulated,
-            Cap::Stepper => Support::Emulated,
+            // A `UIStepper` with its value in a label beside it (`controls/stepper.rs`).
+            Cap::Stepper => Support::Native,
             Cap::DateTimePicker => Support::Native,
             Cap::ColorPicker => Support::Native,
             Cap::PullRefresh => Support::Native,
@@ -16712,6 +17046,8 @@ mod imp {
                 // No switch exists: an opaque shield covers a protected window while its screen
                 // is recorded or mirrored, and screenshots still capture it (docs/windows.md).
                 Cap::ContentProtection => Support::Emulated,
+                // A settings row: the label leads and the control ends the row (docs/forms.md).
+                Cap::FormTrailing => Support::Native,
                 // Each scene's window takes its own `overrideUserInterfaceStyle`.
                 Cap::WindowAppearance => Support::Native,
                 // `UIApplication.shortcutItems`: Home Screen quick actions set at run time.
@@ -16762,13 +17098,24 @@ mod imp {
                             // `tertiarySystemFill` is translucent, and on the grouped ground it
                             // read as grey on grey. Dynamic either way: UIKit re-resolves it on
                             // trait-collection (light/dark) changes automatically.
+                            //
+                            // Its shape is the system's grouped section, whatever radius the
+                            // piece named for the other toolkits: a card beside a real
+                            // inset-grouped list (the sidebar, a settings page) has to be the
+                            // same object to the eye (`section_card_radius`).
                             {
                                 v.setBackgroundColor(Some(
                                     &UIColor::secondarySystemGroupedBackgroundColor(),
                                 ));
                                 let layer = v.layer();
-                                layer.setCornerRadius(p.corner_radius);
+                                layer.setCornerRadius(section_card_radius());
+                                // SAFETY: `kCACornerCurveContinuous` is a constant CoreAnimation
+                                // exports for the life of the process.
+                                layer.setCornerCurve(unsafe {
+                                    objc2_quartz_core::kCACornerCurveContinuous
+                                });
                                 layer.setMasksToBounds(true);
+                                v.setTag(SECTION_CARD_TAG);
                             }
                         } else if p.fill.is_some()
                             || p.corner_radius > 0.0
@@ -17100,13 +17447,16 @@ mod imp {
                     // sidebar's own idiom for them, so the model needs no new vocabulary — the
                     // rows are grouped into sections and each carries its heading as a header
                     // supplementary.
-                    let layout =
-                        nav_list_layout(mtm, p.sections.iter().any(std::option::Option::is_some));
-                    let table = objc2_ui_kit::UICollectionView::initWithFrame_collectionViewLayout(
-                        objc2_ui_kit::UICollectionView::alloc(mtm),
+                    let layout = nav_list_layout(
+                        mtm,
+                        p.sections.iter().any(std::option::Option::is_some),
+                        data.ivars().beside.clone(),
+                    );
+                    let table = objc2::rc::Retained::into_super(DayNavListView::new(
+                        mtm,
                         CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(320.0, 400.0)),
                         &layout,
-                    );
+                    ));
                     // SAFETY: UICollectionViewListCell is a cell class, as registration needs; data
                     // source and delegate are weak, and `NAV_MENUS` keeps `data`.
                     unsafe {
@@ -17168,9 +17518,11 @@ mod imp {
                     let Some(p) = day_spec::props_of::<TreeProps>(kind, "uikit", props) else {
                         return placeholder_view(kind);
                     };
+                    // A row is a touch target: no shorter than the platform's 44pt, whatever
+                    // height the app named for toolkits with a pointer.
                     let row_height = match p.row_height {
-                        RowHeight::Uniform(h) => h,
-                        RowHeight::Automatic => 44.0,
+                        RowHeight::Uniform(h) => h.max(MIN_ROW_HEIGHT),
+                        RowHeight::Automatic => MIN_ROW_HEIGHT,
                     };
                     let config =
                         objc2_ui_kit::UICollectionLayoutListConfiguration::initWithAppearance(
@@ -17346,9 +17698,11 @@ mod imp {
                     let Some(p) = day_spec::props_of::<ListProps>(kind, "uikit", props) else {
                         return placeholder_view(kind);
                     };
+                    // A row is a touch target: no shorter than the platform's 44pt, whatever
+                    // height the app named for toolkits with a pointer.
                     let row_height = match p.row_height {
-                        RowHeight::Uniform(h) => h,
-                        RowHeight::Automatic => 44.0,
+                        RowHeight::Uniform(h) => h.max(MIN_ROW_HEIGHT),
+                        RowHeight::Automatic => MIN_ROW_HEIGHT,
                     };
                     let table = DayListTable::make(
                         mtm,
@@ -17485,6 +17839,17 @@ mod imp {
                     };
                     let target = DayTarget::new(mtm, id);
                     let btn = UIButton::buttonWithType(UIButtonType::System, mtm);
+                    if p.destructive {
+                        // The role marks the button for assistive technology and menus;
+                        // `apply_button_style` reads it back to color the configuration (red
+                        // text on the gray button, a red fill on the prominent one). The bare
+                        // system button has no configuration and takes the tint.
+                        btn.setRole(objc2_ui_kit::UIButtonRole::Destructive);
+                        if p.style == day_spec::props::ButtonStyleSpec::Plain {
+                            // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
+                            unsafe { btn.setTintColor(Some(&UIColor::systemRedColor())) };
+                        }
+                    }
                     apply_button_style(&btn, &p.title, p.style, mtm);
                     if p.icon.is_some() {
                         apply_button_content(&btn, &p.title, p.icon.as_ref(), p.icon_only);
@@ -17901,7 +18266,9 @@ mod imp {
                                         data.ivars().headers.set(headers);
                                         {
                                             cv.setCollectionViewLayout(&nav_list_layout(
-                                                mtm, headers,
+                                                mtm,
+                                                headers,
+                                                data.ivars().beside.clone(),
                                             ));
                                         };
                                     }
@@ -18194,7 +18561,12 @@ mod imp {
                                 NavPatch::ListInStack(show) if collapsed_triple => {
                                     Act::TripleList { show: *show }
                                 }
-                                NavPatch::ListInStack(_) => Act::None,
+                                // `Cap::NavDrawer` is unsupported here, so the pieces layer never sends the
+                                // last three.
+                                NavPatch::ListInStack(_)
+                                | NavPatch::SectionBack(_)
+                                | NavPatch::SidebarYields(_)
+                                | NavPatch::RowActivated => Act::None,
                                 // Per-destination content list: a column while expanded, an
                                 // entry on the merged stack while collapsed.
                                 NavPatch::ListVisible(v) => {
@@ -18416,6 +18788,8 @@ mod imp {
                             TextFieldPatch::Placeholder(t) => {
                                 tf.setPlaceholder(Some(&NSString::from_str(t)));
                             }
+                            // Only a toolkit answering `Cap::FieldLabel` draws a field's own label.
+                            TextFieldPatch::Label(_) => {}
                             TextFieldPatch::Enabled(e) => tf.setEnabled(*e),
                             // UITextInput positions count UTF-16 units. A field holds a
                             // selection only while it edits (docs/textfield.md "Selection"),
@@ -18703,6 +19077,10 @@ mod imp {
         }
 
         fn insert(&mut self, parent: &Handle, child: &Handle, index: usize) {
+            // Whichever of the two is built first, a field and the card around it meet here.
+            if in_section_card(parent) {
+                fields_join_card(child, 8);
+            }
             // A zooming scroll's children go in the one view UIKit scales (docs/scroll.md
             // "Zoom").
             if let Some(content) = zoom_content(parent) {
@@ -19308,6 +19686,11 @@ mod imp {
                 let line = multiple * unsafe { font.pointSize() };
                 return Some((line - line_height) / 2.0 + ascender);
             }
+            // A text view's first line starts at the top, under its container inset, however
+            // many lines tall the view is.
+            if let Some(v) = (**h).downcast_ref::<UITextView>() {
+                return Some(v.textContainerInset().top + ascender);
+            }
             Some(((size.height - line_height) / 2.0).max(0.0) + ascender)
         }
 
@@ -19396,6 +19779,11 @@ mod imp {
         /// UIKit's own row: the table's layout margins at the sides (16 or 20pt, by width), and
         /// the top/bottom margins and height of a stock cell showing one line of its default
         /// content configuration, measured by UIKit itself.
+        ///
+        /// The sides are never less than 16pt. A table that fills its controller's view
+        /// reports the system's margins, but one placed inside a page reports none at its
+        /// sides (measured on iOS 27: `{8, 0, 8, 0}`), while its cells still start their
+        /// separators 16pt in. Row content starts where the separator does.
         fn list_row_metrics(&mut self, h: &Handle) -> day_spec::RowMetrics {
             let Some(table) = (**h).downcast_ref::<objc2_ui_kit::UITableView>() else {
                 return day_spec::RowMetrics::default();
@@ -19405,9 +19793,9 @@ mod imp {
             day_spec::RowMetrics {
                 insets: day_spec::Insets {
                     top: vertical,
-                    leading: sides.left,
+                    leading: sides.left.max(16.0),
                     bottom: vertical,
-                    trailing: sides.right,
+                    trailing: sides.right.max(16.0),
                 },
                 min_height: height,
             }

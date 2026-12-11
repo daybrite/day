@@ -1148,6 +1148,8 @@ impl GroupedCell {
         c.id = parts.row_id;
         if let Some(source) = &r.image {
             c = c.picture(source);
+        } else if r.icon.is_some() {
+            c = c.icon(r.icon.as_ref());
         }
         c
     }
@@ -2143,24 +2145,25 @@ mod cell_renderer {
 
 /// A group's sections as table sections, available rows only, empty sections dropped.
 fn group_sections(inst: &Rc<Installed>, g: &Group) -> Vec<GroupedSection> {
-    g.sections
+    g.sections.iter().filter_map(|s| grouped_section(inst, s)).collect()
+}
+
+/// One declared section as an inset grouped section: its header, its available rows, its
+/// footer. `None` when every row is unavailable.
+fn grouped_section(inst: &Rc<Installed>, s: &Section) -> Option<GroupedSection> {
+    let cells: Vec<GroupedCell> = s
+        .rows
         .iter()
-        .filter_map(|s| {
-            let cells: Vec<GroupedCell> = s
-                .rows
-                .iter()
-                .filter(|r| r.is_available())
-                .map(|r| GroupedCell::from_row(inst.clone(), r))
-                .collect();
-            if cells.is_empty() {
-                return None;
-            }
-            let mut sec = GroupedSection::new(cells);
-            sec.header = s.title.clone();
-            sec.footer = s.footer.clone();
-            Some(sec)
-        })
-        .collect()
+        .filter(|r| r.is_available())
+        .map(|r| GroupedCell::from_row(inst.clone(), r))
+        .collect();
+    if cells.is_empty() {
+        return None;
+    }
+    let mut sec = GroupedSection::new(cells);
+    sec.header.clone_from(&s.title);
+    sec.footer.clone_from(&s.footer);
+    Some(sec)
 }
 
 /// A group's row on the root list: its picture or icon, the subtitle, a chevron.
@@ -2313,6 +2316,7 @@ pub(super) fn about_page(inst: Rc<Installed>) -> Option<AnyPiece> {
     if !links.is_empty() {
         sections.push(GroupedSection::new(links));
     }
+    sections.extend(about.sections().iter().filter_map(|s| grouped_section(&inst, s)));
 
     let mut notes: Vec<GroupedCell> = Vec::new();
     if let Some(c) = about.credits_text() {

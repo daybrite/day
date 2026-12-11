@@ -49,6 +49,11 @@ day_theme_light = Light
 day_theme_dark = Dark
 day_theme_system = System
 day_toggle_sidebar = Toggle Sidebar
+# The button that opens the navigation menu (docs/navigation.md), read by a screen reader.
+day_navigation_menu = Navigation menu
+# A stepper's two buttons (docs/stepper.md), read by a screen reader.
+day_stepper_decrement = Decrease
+day_stepper_increment = Increase
 day_file = File
 day_view = View
 day_help = Help

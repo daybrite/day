@@ -41,6 +41,18 @@ public class DayCover extends FrameLayout {
     boolean presented;
     private androidx.activity.OnBackPressedCallback backCb;
 
+    private static int themeColor(android.content.Context ctx, int attr, int fallback) {
+        android.util.TypedValue tv = new android.util.TypedValue();
+        if (!ctx.getTheme().resolveAttribute(attr, tv, true)) return fallback;
+        if (tv.resourceId != 0) {
+            return androidx.core.content.ContextCompat.getColor(ctx, tv.resourceId);
+        }
+        return tv.data;
+    }
+
+    /** Material's sheet stops widening at 640dp and centers in a wider window. */
+    private static final int SHEET_MAX_WIDTH_DP = 640;
+
     /** A modal surface must own touches its descendants do not handle (labels, spacers,
      *  padding and safe-area margins). An opaque FrameLayout alone is not a touch barrier:
      *  returning false on `ACTION_DOWN` lets the activity root try the sibling underneath the
@@ -64,31 +76,30 @@ public class DayCover extends FrameLayout {
                 ? tv.data : 0xFFFFFFFF;
         content = new DayFixed(ctx);
         if (half) {
-            // The Material bottom sheet look: rounded top corners, a drag handle, a shadow.
+            // Material's bottom sheet: surfaceContainerLow, 28dp top corners, a drag handle.
             float density = ctx.getResources().getDisplayMetrics().density;
             float r = 28f * density;
             android.graphics.drawable.GradientDrawable shape =
                     new android.graphics.drawable.GradientDrawable();
-            shape.setColor(bg);
+            shape.setColor(themeColor(ctx,
+                    com.google.android.material.R.attr.colorSurfaceContainerLow, bg));
             shape.setCornerRadii(new float[] { r, r, r, r, 0f, 0f, 0f, 0f });
             setBackground(shape);
             setClipToOutline(true);
             setElevation(8f * density);
-            handlePx = Math.round(24f * density);
+            // The handle sits 22dp down in its 48dp touch area (Material's drag handle).
+            handlePx = Math.round(48f * density);
             View handle = new View(ctx);
             android.graphics.drawable.GradientDrawable pill =
                     new android.graphics.drawable.GradientDrawable();
-            int onSurface = ctx.getTheme().resolveAttribute(
-                    android.R.attr.textColorPrimary, tv, true) && tv.resourceId != 0
-                    ? androidx.core.content.ContextCompat.getColor(ctx, tv.resourceId)
-                    : 0xFF000000;
-            pill.setColor((onSurface & 0x00FFFFFF) | 0x66000000);
+            pill.setColor(themeColor(ctx,
+                    com.google.android.material.R.attr.colorOnSurfaceVariant, 0xFF49454F));
             pill.setCornerRadius(2f * density);
             handle.setBackground(pill);
             FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
                     Math.round(32f * density), Math.round(4f * density));
             hlp.gravity = android.view.Gravity.CENTER_HORIZONTAL | android.view.Gravity.TOP;
-            hlp.topMargin = Math.round(10f * density);
+            hlp.topMargin = Math.round(22f * density);
             addView(handle, hlp);
         } else {
             setBackgroundColor(bg);
@@ -202,8 +213,11 @@ public class DayCover extends FrameLayout {
             sheet.setHideable(!dismissDisabled);
             sheet.setState(com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_HIDDEN);
             if (dismissOnOutsideTap) {
+                // Material's modal sheet: a scrim over the page, and a tap on it dismisses.
                 sheetOutside = new View(getContext());
                 sheetOutside.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                sheetOutside.setBackgroundColor(0x52000000);
+                sheetOutside.setAlpha(0f);
                 sheetOutside.setOnClickListener(v -> {
                     if (presented && !dismissDisabled) {
                         requestDismiss();
@@ -243,7 +257,13 @@ public class DayCover extends FrameLayout {
                         }
                     }
                 }
-                @Override public void onSlide(View v, float offset) { scheduleSheetContent(); }
+                @Override public void onSlide(View v, float offset) {
+                    // The scrim follows the sheet: clear when hidden, full at the half detent.
+                    if (sheetOutside != null) {
+                        sheetOutside.setAlpha(Math.max(0f, Math.min(1f, offset + 1f)));
+                    }
+                    scheduleSheetContent();
+                }
             });
             root.addView(sheetHost, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -255,6 +275,7 @@ public class DayCover extends FrameLayout {
             androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams lp =
                     new androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            lp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
             lp.setBehavior(sheet);
             sheetHost.addView(this, lp);
         } else {
@@ -283,6 +304,7 @@ public class DayCover extends FrameLayout {
         final int expanded = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_HALF_EXPANDED;
         if (DayBridge.skipTransitions()) {
             sheetSettled = null;
+            if (sheetOutside != null) sheetOutside.setAlpha(1f);
             sheet.setState(expanded);
             return;
         }
@@ -328,15 +350,23 @@ public class DayCover extends FrameLayout {
                 : insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()
                         | androidx.core.view.WindowInsetsCompat.Type.displayCutout());
         if (sheet.getExpandedOffset() != bars.top) sheet.setExpandedOffset(bars.top);
+        int maxW = Math.round(SHEET_MAX_WIDTH_DP * getResources().getDisplayMetrics().density);
+        ViewGroup.LayoutParams own = getLayoutParams();
+        int wantW = sheetHost.getWidth() > maxW ? maxW : ViewGroup.LayoutParams.MATCH_PARENT;
+        if (own != null && own.width != wantW) {
+            own.width = wantW;
+            setLayoutParams(own);
+        }
         int peek = sheetHost.getHeight() / 2;
         if (sheet.getPeekHeight() != peek) sheet.setPeekHeight(peek);
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) content.getLayoutParams();
         int height = Math.max(0, sheetHost.getHeight() - getTop() - handlePx - bars.bottom);
-        if (lp.height != height || lp.leftMargin != bars.left || lp.rightMargin != bars.right
+        int left = wantW == maxW ? 0 : bars.left, right = wantW == maxW ? 0 : bars.right;
+        if (lp.height != height || lp.leftMargin != left || lp.rightMargin != right
                 || lp.topMargin != handlePx || lp.bottomMargin != bars.bottom) {
             lp.height = height;
-            lp.leftMargin = bars.left;
-            lp.rightMargin = bars.right;
+            lp.leftMargin = left;
+            lp.rightMargin = right;
             lp.topMargin = handlePx;
             lp.bottomMargin = bars.bottom;
             content.setLayoutParams(lp);

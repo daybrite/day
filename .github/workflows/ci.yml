@@ -594,6 +594,10 @@ jobs:
           if [ "$AVD_NAME" = day-ci-medium-tablet ]; then
             export SHOWCASE_SKIP_PHYSICS=1
             echo "::warning::Physics is skipped on medium_tablet because of the known emulator hang."
+          else
+            # The phone shows the pages in a navigation drawer, which the walkthrough opens
+            # for its list screenshots; the tablet docks them beside the page.
+            export SHOWCASE_MENU_DRAWER=1
           fi
         fi
       themes: light dark

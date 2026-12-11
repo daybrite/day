@@ -97,7 +97,10 @@ public final class DayDateTime {
         }
         // Compact: a value button that launches the modal MaterialDatePicker (the Material idiom
         // is a dialog, not a popover; same gesture contract, platform chrome).
-        final Button b = new Button(DayBridge.ctx);
+        // Material's filled tonal button holds the value, as a date or time does in Google's
+        // own editors; it is still a `Button` to everything that reads or writes it.
+        final Button b = new com.google.android.material.button.MaterialButton(DayBridge.ctx, null,
+                com.google.android.material.R.attr.materialButtonTonalStyle);
         b.setAllCaps(false);
         // One line, always: squeezed below its natural width the label wrapped mid-date
         // ("Dec 31,/2026") and the button's fixed height clipped the second line. Single-line
@@ -163,7 +166,10 @@ public final class DayDateTime {
                     (view, h, m) -> DayBridge.nativeOnEvent(id, 12, h * 3600L + m * 60L, null));
             return tp;
         }
-        final Button b = new Button(DayBridge.ctx);
+        // Material's filled tonal button holds the value, as a date or time does in Google's
+        // own editors; it is still a `Button` to everything that reads or writes it.
+        final Button b = new com.google.android.material.button.MaterialButton(DayBridge.ctx, null,
+                com.google.android.material.R.attr.materialButtonTonalStyle);
         b.setAllCaps(false);
         // Same single-line contract as the date button above.
         b.setSingleLine(true);

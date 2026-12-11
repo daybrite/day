@@ -1904,10 +1904,20 @@ impl<P: Piece> Decorated<P> {
         self.push(op_on_hover(f))
     }
     /// The platform's card: the grouped-content surface (`SurfaceRole::SectionCard`) with
-    /// rounded corners and a `Space::M` inset. Drawn by the toolkit, so it follows the
-    /// appearance and never steals hit testing from the content.
+    /// rounded corners and a `Space::L` inset, the 16-point margin both phone platforms keep
+    /// inside a grouped section. Drawn by the toolkit, so it follows the appearance and never
+    /// steals hit testing from the content. The corner is the platform's where it has one
+    /// (iOS's grouped section, Material's 12dp card); the radius here serves the rest.
     pub fn card(self) -> Self {
-        self.padding(crate::Space::M).push(op_surface(
+        self.padding(crate::Space::L).push(op_surface(
+            day_spec::SurfaceRole::SectionCard,
+            crate::Radius::M.points(),
+        ))
+    }
+    /// [`Self::card`]'s surface with no inset of its own: for a card of full-width rows that
+    /// carry their own height and side padding, the way a grouped list's rows do.
+    pub fn card_flush(self) -> Self {
+        self.push(op_surface(
             day_spec::SurfaceRole::SectionCard,
             crate::Radius::M.points(),
         ))
@@ -2602,11 +2612,17 @@ pub trait Decorate: Piece + Sized {
         Decorated::new(self).on_hover(f)
     }
 
-    /// The platform's card around this piece: the grouped-content surface with
-    /// [`Radius::M`](crate::Radius::M) corners and a `Space::M` inset. Drawn by the toolkit, so
-    /// it follows the appearance and never steals hit testing from the content.
+    /// The platform's card around this piece: the grouped-content surface with the platform's
+    /// corner and a `Space::L` inset. Drawn by the toolkit, so it follows the appearance and
+    /// never steals hit testing from the content.
     fn card(self) -> Decorated<Self> {
         Decorated::new(self).card()
+    }
+
+    /// [`Self::card`] with no inset, for a card of rows that carry their own height and side
+    /// padding.
+    fn card_flush(self) -> Decorated<Self> {
+        Decorated::new(self).card_flush()
     }
 
     /// Fill the piece's bounds with a [`Paint`] painted behind it: a message-bubble / card /

@@ -86,7 +86,7 @@ implement them, and this table proves it.
 | [`snapshot_origin`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.snapshot_origin) | · | · | · | · | · | ✓ | ✓ | · | · | · |
 | [`prepare_snapshot`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.prepare_snapshot) | · | · | · | ✓ | · | · | ✓ | ✓ | ✓ | · |
 | [`snapshot_window_chrome`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.snapshot_window_chrome) | · | ✓ | ✓ | ✓ | · | · | ✓ | · | · | · |
-| [`toggle_sidebar`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.toggle_sidebar) | · | ✓ | · | ✓ | ✓ | ✓ | · | · | ✓ | · |
+| [`toggle_sidebar`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.toggle_sidebar) | · | ✓ | · | ✓ | ✓ | ✓ | ✓ | · | ✓ | · |
 | [`native_back`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.native_back) | · | · | ✓ | · | · | · | ✓ | ✓ | · | ✓ |
 | [`set_system_back`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.set_system_back) | · | · | · | · | · | · | ✓ | ✓ | · | ✓ |
 | [`ui_idle`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.ui_idle) | · | ✓ | ✓ | ✓ | · | ✓ | ✓ | ✓ | ✓ | ✓ |

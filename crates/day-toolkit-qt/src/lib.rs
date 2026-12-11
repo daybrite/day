@@ -4617,7 +4617,12 @@ impl Toolkit for Qt {
                                 // Never arrives: the pane persists through every presentation
                                 // (`Cap::NavContentList` = Native), so the pieces layer never
                                 // asks for the merged-stack shape.
-                                NavPatch::ListInStack(_) => {}
+                                // `Cap::NavDrawer` is unsupported here, so the pieces layer never sends the
+                                // last three.
+                                NavPatch::ListInStack(_)
+                                | NavPatch::SectionBack(_)
+                                | NavPatch::SidebarYields(_)
+                                | NavPatch::RowActivated => {}
                             }
                         });
                         if let Some((pane, shown, place)) = list_apply {
@@ -4726,6 +4731,8 @@ impl Toolkit for Qt {
                             TextFieldPatch::Placeholder(t) => {
                                 ffi::day_qt_lineedit_set_placeholder(h.0, cstr(t).as_ptr());
                             }
+                            // Only a toolkit answering `Cap::FieldLabel` draws a field's own label.
+                            TextFieldPatch::Label(_) => {}
                             TextFieldPatch::Enabled(e) => {
                                 ffi::day_qt_set_enabled(h.0, c_int::from(*e));
                             }

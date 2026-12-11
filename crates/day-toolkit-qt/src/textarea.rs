@@ -30,6 +30,7 @@ unsafe extern "C" {
     fn day_textarea_set_attrs(w: *mut c_void, editable: i32, selectable: i32);
     fn day_textarea_set_read_only(w: *mut c_void, read_only: i32);
     fn day_textarea_set_selectable(w: *mut c_void, selectable: i32);
+    fn day_textarea_set_font(w: *mut c_void, pt: f64, weight: i32, italic: i32);
     fn day_textarea_measure(
         w: *mut c_void,
         avail_w: f64,
@@ -86,6 +87,10 @@ fn make(_backend: &mut Qt, p: &TextProps, id: NodeId) -> QtHandle {
         // note "Unsafe calls").
         unsafe { day_textarea_set_submit(ptr, id.0, on_submit) };
     }
+    // The app's style, at the size and weight a label in it has.
+    let font = crate::font_params(day_spec::FontSpec::new(p.font));
+    // SAFETY: `ptr` is the text area just created (crate note "Unsafe calls").
+    unsafe { day_textarea_set_font(ptr, font.pt, font.weight, font.italic) };
     DIMS.with(|m| m.insert(ptr as usize, (p.min_lines, p.max_lines)));
     QtHandle(ptr)
 }

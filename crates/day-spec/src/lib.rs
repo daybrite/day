@@ -802,6 +802,11 @@ pub const NAV_LIST_MAX_W: f64 = 560.0;
 /// Minimum usable width of a detail beside a navigation content list.
 pub const NAV_DETAIL_MIN_W: f64 = 200.0;
 
+/// The most destinations a navigation bar holds (Material's bottom bar takes three to five and
+/// has no overflow). A host with more takes the menu form where the toolkit has one
+/// ([`Cap::NavDrawer`], docs/navigation.md "The navigation menu").
+pub const NAV_BAR_MAX_DESTINATIONS: usize = 5;
+
 /// Reserved id for window-level events (resize, lifecycle): day-core routes it to the root.
 pub const WINDOW_NODE: NodeId = NodeId(u64::MAX);
 
@@ -1010,6 +1015,12 @@ pub mod bridge {
         /// subject when one came with it. Node id ignored and no `Event` is emitted; Rust calls
         /// `day_core::request_shared_text`, which sends a web link in it to `on_open_url`.
         SharedText = 37,
+        /// A fold's place or posture changed (docs/size-classes.md "Folds"): `text` = the fold
+        /// as `left,top,right,bottom,window_width,window_height,vertical,half_opened,separating`
+        /// in pixels against the window's content (the flags `0`/`1`), or empty when no fold
+        /// crosses the window. Node id 0 = the primary window, as for `WindowResized`. No
+        /// `Event` is emitted; Rust calls `day_core::set_window_fold`.
+        FoldChanged = 38,
     }
 
     /// The [`BridgeKind::Gesture`] codes above the tap and drag phases (0 to 3), mirrored by the
@@ -1037,7 +1048,7 @@ pub mod bridge {
 
     impl BridgeKind {
         /// Every variant, for uniqueness/parity tests and exhaustive dispatch.
-        pub const ALL: [BridgeKind; 38] = [
+        pub const ALL: [BridgeKind; 39] = [
             BridgeKind::Pressed,
             BridgeKind::TextChanged,
             BridgeKind::ToggleChanged,
@@ -1076,6 +1087,7 @@ pub mod bridge {
             BridgeKind::RefreshRequested,
             BridgeKind::Text,
             BridgeKind::SharedText,
+            BridgeKind::FoldChanged,
         ];
     }
 
@@ -3554,6 +3566,91 @@ pub enum HeightClass {
     Expanded,
 }
 
+/// A fold or hinge crossing a window (docs/size-classes.md "Folds"), reported by the backend
+/// and read by apps through `day::fold()`.
+///
+/// A foldable phone held open reports one while the hinge crosses the window: a book-style
+/// device's fold runs top to bottom, a flip phone's or a tabletop-held device's across. A
+/// window clear of any hinge, and a device without one, has none.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Fold {
+    /// Where the fold lies, in points in the window's content coordinates (top-left origin,
+    /// never mirrored for a right-to-left layout). A fold that hides nothing is a line, zero
+    /// points across; a hinge between two screens is as wide as the gap it covers.
+    pub bounds: day_geometry::Rect,
+    /// The size of the window content `bounds` is measured in, so a layout can tell where it
+    /// sits against the fold without knowing its own place in the window.
+    pub window: day_geometry::Size,
+    /// The fold runs top to bottom (a book), rather than across (a laptop or tabletop).
+    pub vertical: bool,
+    /// How far the device is open.
+    pub posture: FoldPosture,
+    /// The fold divides the window into two areas that content belongs in separately: always
+    /// while the device is half open, and whenever the hinge hides part of the window. A flat
+    /// device whose screen folds without a seam reports `false`, and content may run across.
+    pub separating: bool,
+}
+
+impl Fold {
+    /// The fold's span along the axis it divides, from the window's leading edge, as
+    /// `(start, end)` in points: across the width for a vertical fold, down the height for a
+    /// horizontal one. `rtl` measures a vertical fold from the right edge, as a layout written
+    /// leading-to-trailing sees it under a right-to-left locale.
+    #[must_use]
+    pub fn span(&self, rtl: bool) -> (f64, f64) {
+        let b = self.bounds;
+        if !self.vertical {
+            return (b.origin.y, b.origin.y + b.size.height);
+        }
+        if rtl {
+            let right = b.origin.x + b.size.width;
+            (self.window.width - right, self.window.width - b.origin.x)
+        } else {
+            (b.origin.x, b.origin.x + b.size.width)
+        }
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::{Fold, FoldPosture};
+
+    #[test]
+    fn span_measures_from_the_leading_edge() {
+        let fold = Fold {
+            bounds: day_geometry::Rect::new(580.0, 0.0, 40.0, 900.0),
+            window: day_geometry::Size::new(1200.0, 900.0),
+            vertical: true,
+            posture: FoldPosture::HalfOpened,
+            separating: true,
+        };
+        assert_eq!(fold.span(false), (580.0, 620.0));
+        assert_eq!(fold.span(true), (580.0, 620.0));
+        let off_center = Fold {
+            bounds: day_geometry::Rect::new(400.0, 0.0, 0.0, 900.0),
+            ..fold
+        };
+        assert_eq!(off_center.span(true), (800.0, 800.0));
+        let across = Fold {
+            bounds: day_geometry::Rect::new(0.0, 450.0, 1200.0, 0.0),
+            vertical: false,
+            ..fold
+        };
+        assert_eq!(across.span(true), (450.0, 450.0));
+    }
+}
+
+/// How far a foldable device is open (docs/size-classes.md "Folds").
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum FoldPosture {
+    /// Opened flat: the screen is one surface, the fold only a line on it.
+    #[default]
+    Flat,
+    /// Half open, the two halves at an angle: a book held in two hands, or a laptop or tabletop
+    /// pose with the lower half resting on a surface.
+    HalfOpened,
+}
+
 /// A window's size class (docs/size-classes.md), reported by the backend and read by apps
 /// through `day::size_class()`.
 ///
@@ -3573,6 +3670,11 @@ impl SizeClass {
     /// measure-time decision and this table agree by construction (docs/size-classes.md).
     pub const SPLIT_MIN_WIDTH: f64 = 600.0;
 
+    /// The narrowest window that is [`WidthClass::Expanded`]. A menu host
+    /// ([`Cap::NavDrawer`]) docks its rows beside the page from this width and shows them over
+    /// the page below it (docs/navigation.md "The navigation menu").
+    pub const EXPANDED_MIN_WIDTH: f64 = 840.0;
+
     /// Bucket a window's size in points. The one place the breakpoint numbers appear.
     #[must_use]
     pub fn from_size(width: f64, height: f64) -> Self {
@@ -3580,7 +3682,7 @@ impl SizeClass {
             width: match width {
                 w if w >= 1600.0 => WidthClass::ExtraLarge,
                 w if w >= 1200.0 => WidthClass::Large,
-                w if w >= 840.0 => WidthClass::Expanded,
+                w if w >= Self::EXPANDED_MIN_WIDTH => WidthClass::Expanded,
                 w if w >= Self::SPLIT_MIN_WIDTH => WidthClass::Medium,
                 _ => WidthClass::Compact,
             },
@@ -4119,12 +4221,42 @@ pub enum Cap {
     /// `Decorate::hit_slop` grows the piece's input area ([`Toolkit::set_hit_slop`],
     /// docs/gestures.md "Hit slop"). `Unsupported` ⇒ the piece is hit inside its own bounds.
     HitSlop,
+    /// The toolkit keeps a destination on screen at every width and shows a sidebar's rows as
+    /// a menu: docked beside the page where the window has room, behind a menu button and over
+    /// the page where it does not (docs/navigation.md "The navigation menu"). `Native` on
+    /// android-material, whose host is a `DrawerLayout`.
+    ///
+    /// What the pieces layer does with a `Native` answer:
+    ///
+    /// - a `NavStyle::Sidebar` host is [`props::NavPresentation::Split`] at every width, so a
+    ///   destination is always selected and the rows are never the root of a stack;
+    /// - a nested `nav_stack` merges into the host, whose page pane is the platform's push
+    ///   stack with one app bar;
+    /// - a back at the root of a destination returns to the home destination, and the
+    ///   toolkit is told whether there is one to return to
+    ///   ([`props::NavPatch::SectionBack`]);
+    /// - a host with more destinations than a navigation bar holds takes the menu form.
+    ///
+    /// `Unsupported`: a narrow sidebar host collapses to a stack whose root is the rows.
+    NavDrawer,
+    /// A form row puts its control at the row's trailing edge, the settings-list idiom of a
+    /// phone and a tablet (docs/forms.md "Rows by platform"): the label leads, a control that
+    /// hugs its content (a switch, a stepper, a menu, a button) ends the row, and a control
+    /// that stretches (a text field, a slider) fills what the label leaves. `Native` where
+    /// the platform's own settings screens read that way (UIKit, Material); elsewhere a
+    /// `labeled` row keeps the aligned label column of a desktop form.
+    FormTrailing,
+    /// A field shows its form row's label as part of itself: Material's floating label on a
+    /// text field. `Native`: `labeled` hands the label to a control that claims it
+    /// ([`props::TextFieldProps::label`]) and draws none beside it; the field takes the whole
+    /// row. Everywhere else the label stays beside the control.
+    FieldLabel,
 }
 
 impl Cap {
     /// Every capability, in declaration order: what a conformance run asks the toolkit about,
     /// so the evidence can be held against the declared coverage matrix (docs/testing.md).
-    pub const ALL: [Cap; 105] = [
+    pub const ALL: [Cap; 108] = [
         Cap::DragDrop,
         Cap::DragExternalImport,
         Cap::DragExternalExport,
@@ -4230,6 +4362,9 @@ impl Cap {
         Cap::LabelSelection,
         Cap::ListReaderScroll,
         Cap::DisclosureGroup,
+        Cap::NavDrawer,
+        Cap::FormTrailing,
+        Cap::FieldLabel,
     ];
 
     /// The capability's place in [`Cap::ALL`]. Exhaustive, so a new variant fails to compile
@@ -4342,6 +4477,9 @@ impl Cap {
             Cap::LabelSelection => 102,
             Cap::ListReaderScroll => 103,
             Cap::DisclosureGroup => 104,
+            Cap::NavDrawer => 105,
+            Cap::FormTrailing => 106,
+            Cap::FieldLabel => 107,
         }
     }
 }
@@ -8248,6 +8386,11 @@ pub mod props {
         /// button enabled, focusable and activatable, and tells assistive tech it is selected.
         /// A click never toggles it natively; only the app's next patch changes it.
         pub selected: bool,
+        /// The button removes or discards something: the platform's destructive rendering in
+        /// whatever [`style`](Self::style) the button has (`UIButton.role = .destructive`,
+        /// Material's error color, AppKit's `hasDestructiveAction`). A toolkit with no such
+        /// rendering draws its ordinary button.
+        pub destructive: bool,
     }
     #[derive(Clone, Debug, PartialEq)]
     pub enum ButtonPatch {
@@ -8323,6 +8466,10 @@ pub mod props {
         pub style: PickerStyle,
         /// Whether the picker takes input. Default `true`.
         pub enabled: bool,
+        /// The picker's own label, on a toolkit whose menu draws one as part of itself
+        /// ([`crate::Cap::FieldLabel`]: Material's exposed dropdown menu): the form row's
+        /// label, which then is not drawn beside it. Empty for none; fixed at realize.
+        pub label: String,
     }
     impl Default for PickerProps {
         fn default() -> Self {
@@ -8332,6 +8479,7 @@ pub mod props {
                 selected: 0,
                 style: PickerStyle::default(),
                 enabled: true,
+                label: String::new(),
             }
         }
     }
@@ -8370,6 +8518,9 @@ pub mod props {
         /// still inserts one where the platform can distinguish). Chat composers. Default
         /// `false`.
         pub submit_on_enter: bool,
+        /// The text's style (default `Body`): the editor's font, its placeholder's, and the
+        /// line height `min_lines`/`max_lines` count in. Build-only.
+        pub font: Font,
     }
 
     impl Default for TextAreaProps {
@@ -8383,6 +8534,7 @@ pub mod props {
                 selectable: true,
                 spellcheck: true,
                 submit_on_enter: false,
+                font: Font::Body,
             }
         }
     }
@@ -8402,6 +8554,11 @@ pub mod props {
         pub text: String,
         pub placeholder: String,
         pub enabled: bool,
+        /// The field's own label, on a toolkit that draws one as part of the field
+        /// ([`crate::Cap::FieldLabel`]): the form row's label, which then is not drawn beside
+        /// it (docs/forms.md "Rows by platform"). Empty for a field with none; every other
+        /// toolkit ignores it.
+        pub label: String,
     }
     #[derive(Clone, Debug, PartialEq)]
     pub enum TextFieldPatch {
@@ -8411,6 +8568,8 @@ pub mod props {
             from_native: bool,
         },
         Placeholder(String),
+        /// The field's own label changed ([`TextFieldProps::label`]).
+        Label(String),
         Enabled(bool),
         /// Select a range of the field's text, or place the caret when the range is empty
         /// (docs/textfield.md "Selection"). Sent after any [`TextFieldPatch::Text`] of the same
@@ -8863,6 +9022,23 @@ pub mod props {
         /// destroys the split's collapse bookkeeping). Never sent to `Native` backends (their
         /// pane persists through every presentation) nor while split.
         ListInStack(bool),
+        /// A toolkit answering [`crate::Cap::NavDrawer`] `Native` only: whether a back at the
+        /// root of the shown destination has somewhere to go inside this host. `true` while
+        /// the shown destination is not the home destination: the toolkit routes that back to
+        /// Day as `Event::NavBack { already_popped: false }` and the pieces layer selects the
+        /// home destination. `false` on the home destination, where the platform's own back
+        /// applies and leaves the app. A host starts at `false`.
+        SectionBack(bool),
+        /// A toolkit answering [`crate::Cap::NavDrawer`] `Native` only: the shown destination
+        /// fills the page area with panes of its own (a content list beside its detail), so a
+        /// sidebar docked beside it would be a third column. While `true` the toolkit keeps the
+        /// rows behind its menu button at every width; `false` returns them to where the width
+        /// puts them.
+        SidebarYields(bool),
+        /// A toolkit answering [`crate::Cap::NavDrawer`] `Native` only: a sidebar row was
+        /// activated, the selected row included. A menu shown over the page closes, as it does
+        /// after any pick; rows docked beside the page stay.
+        RowActivated,
     }
 
     /// Which pane of a navigation host a page belongs to (docs/navigation.md).

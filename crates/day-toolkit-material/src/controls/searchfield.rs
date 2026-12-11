@@ -44,7 +44,7 @@ fn update(_backend: &mut Material, h: &AHandle, patch: &SearchPatch) {
 
 fn measure(_backend: &mut Material, _h: &AHandle, p: Proposal) -> Size {
     // Fill the proposed width (grow_w leaf); natural single-line height.
-    Size::new(p.width.unwrap_or(180.0), p.height.unwrap_or(44.0))
+    Size::new(p.width.unwrap_or(180.0), p.height.unwrap_or(56.0))
 }
 
 day_spec::renderer!(crate::RENDERERS, Material,

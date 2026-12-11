@@ -58,7 +58,7 @@ row(cells)
 
 [`Radius`](https://docs.rs/day-pieces/latest/day_pieces/enum.Radius.html) is the corner scale
 beside `Space`: `XS`, `S`, `M`, `L` and `XL` resolve to 4, 6, 10, 14 and 20 points today on every
-platform, and [`.card()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.card) uses `Radius::M`. A radius can also follow the frame:
+platform, and [`.card()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.card) uses `Radius::M` where the platform has no card corner of its own. A radius can also follow the frame:
 `Corner::CAPSULE` rounds the ends of a pill whatever its length, and `Corner::Fraction(f)` is a
 fraction of half the shorter side. Day re-resolves a frame-relative radius each time layout
 resizes the view, in the same layout pass that sets the new frame, so the toolkit always
@@ -83,7 +83,12 @@ receives points and the first frame the surface is shown at already has its radi
 - **A fill is one paint.** A solid ink or a gradient, never both.
 
 For a semantic, theme-following surface use [`.card()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.card), which asks the toolkit for its own
-grouped-content material. A `Surface` is for the cases where the app owns the look.
+grouped-content material with the platform's corner (iOS's grouped section, Material's 12dp card)
+and a `Space::L` inset, the 16-point margin both phone platforms keep inside a grouped section.
+[`.card_flush()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.card_flush)
+is the same surface with no inset, for a card of full-width rows that carry their own height and
+side padding, the way a grouped list's rows do. A `Surface` is for the cases where the app owns
+the look.
 
 ## Continuous corners
 

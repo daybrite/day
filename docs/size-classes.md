@@ -139,7 +139,7 @@ back.
 | [linux-gtk](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") | ✅ | — | see below |
 | [windows-winui](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | ✅ | — | a [`NavigationView`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.navigationview) owns its own `PaneDisplayMode`; re-presenting means driving that rather than re-homing pages |
 | [ios-uikit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | ✅ | **observed** | [`UISplitViewController`](https://developer.apple.com/documentation/uikit/uisplitviewcontroller), both columns navigation controllers |
-| [android-material](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | ✅ | **observed** | `SlidingPaneLayout`, list pane beside a detail pane |
+| [android-material](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | ✅ | **observed** | a menu host, `DayNavHost` over a [`DrawerLayout`](https://developer.android.com/reference/androidx/drawerlayout/widget/DrawerLayout): a destination is always shown, and its rows dock beside the page from 840dp and are a modal drawer below that ([docs/navigation](navigation.md#the-navigation-menu)) |
 | [harmony-arkui](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") | ✅ | **observed** | [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") `Navigation` in `NavigationMode.Auto`: the nav bar (the rows) tiles beside the content where `navBarWidth` + `minContentWidth` fit, stacks otherwise; `onNavigationModeChange` reports which, through `navModeChanged`. A literal `Stack` host (a nested [`nav_stack`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav_stack.html)) runs `NavigationMode.Stack` |
 
 [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") is the odd one out among the desktops. Everywhere else both presentations are the same
@@ -157,7 +157,7 @@ when there is room again — the presentation stays `Split` throughout.
 > records that. Their platforms ship adaptive containers that already do this
 > morph natively, with the right animation and the right gesture: [`UISplitViewController`](https://developer.apple.com/documentation/uikit/uisplitviewcontroller) collapses
 > and expands on its own as a Pro Max iPhone rotates between compact and regular width, and
-> `SlidingPaneLayout` decides at measure time whether both panes fit. Day observes and reconciles;
+> Android's menu host docks or hides its rows as its own width crosses 840dp. Day observes and reconciles;
 > it never pushes a presentation at them, because that would be a second copy of the state racing
 > the platform's animation.
 
@@ -229,6 +229,44 @@ newer than the floor ([`UITabBarController.mode`](https://developer.apple.com/do
 `respondsToSelector:` rather than on a version number, which is the fact the call depends
 on. It responds on iOS 15.5 and 17.5 as well; gating it on the version instead made
 those releases *worse*, because the resolver's fallback lowers a different host shape.
+
+## Folds
+
+A foldable phone held open has a fold or hinge across its screen. [`day::fold()`](https://docs.rs/day-app/latest/day/fn.fold.html)
+says where it lies in the current window, or answers `None` where no fold crosses the window: a
+device without one, the outer screen of a foldable, a window beside the hinge in split screen. The
+read is tracked like [`size_class()`](https://docs.rs/day-app/latest/day/fn.size_class.html), so a piece that reads it lays out again as the device opens,
+folds, or changes posture.
+
+| [`Fold`](https://docs.rs/day-app/latest/day/struct.Fold.html) field | Meaning |
+| --- | --- |
+| `bounds` | Where the fold lies, in points in the window's content coordinates, never mirrored. A seamless fold is a line with no width; a hinge between two screens is as wide as the gap. |
+| `window` | The size of the window content `bounds` is measured in. |
+| `vertical` | The fold runs top to bottom, as on a book-style device held open, rather than across, as on a flip phone or a device held like a laptop. |
+| `posture` | `FoldPosture::Flat`, or `HalfOpened` while the device is part way open. |
+| `separating` | The fold divides the window into two areas that content belongs in separately: always while half open, and whenever a hinge hides part of the window. A flat, seamless screen reports `false`, and content may run across it. |
+
+[`Fold::span(rtl)`](https://docs.rs/day-spec/latest/day_spec/struct.Fold.html#method.span) gives the fold's start and end along the axis it divides, measured from the
+leading edge, so a layout written leading-to-trailing can use it under a right-to-left locale
+too.
+
+```rust
+// A two-pane layout that puts its divider on a separating fold.
+let split_at = day::fold()
+    .filter(|f| f.separating && f.vertical)
+    .map(|f| f.span(day::is_rtl()));
+```
+
+Day uses it in one place: a [content list](navigation.md#the-content-list-three-panes) composed
+from Day's own pieces (Android's) puts its edge on a vertical, separating fold that crosses it.
+The list ends where the fold starts and the page starts where the fold ends, so neither runs
+under the hinge. It does so only while both sides keep at least the 200-point minimum a detail
+needs; otherwise the list keeps its own width.
+
+| Toolkit | Source |
+| --- | --- |
+| [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | Jetpack WindowManager's `WindowInfoTracker`: its `FoldingFeature` while the activity is started, reported again after each resize. |
+| every other toolkit | none: [`day::fold()`](https://docs.rs/day-app/latest/day/fn.fold.html) answers `None` |
 
 ## Row fit policies
 

@@ -572,6 +572,7 @@ name = "day-toolkit-material"
 version = "0.7.21"
 dependencies = [
  "day-core",
+ "day-localization",
  "day-platform-android",
  "day-process",
  "day-reactive",

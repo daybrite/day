@@ -92,6 +92,19 @@ void day_textarea_set_attrs(void *ptr, int editable, int selectable) {
     applyTextAreaAttrs(static_cast<QPlainTextEdit *>(ptr), editable != 0, selectable != 0);
 }
 
+// The text's font (TextAreaProps::font): the point size and weight of the app's style, over the
+// widget's own family. The placeholder draws in it too, and `day_textarea_measure` counts lines
+// of it. `weight` is a QFont::Weight numeric value (Thin=100 … Black=900).
+void day_textarea_set_font(void *ptr, double pt, int weight, int italic) {
+    QPlainTextEdit *w = static_cast<QPlainTextEdit *>(ptr);
+    QFont f = w->font();
+    f.setPointSizeF(pt);
+    if (weight > 0)
+        f.setWeight(static_cast<QFont::Weight>(weight));
+    f.setItalic(italic != 0);
+    w->setFont(f);
+}
+
 void day_textarea_set_read_only(void *ptr, int read_only) {
     QPlainTextEdit *w = static_cast<QPlainTextEdit *>(ptr);
     bool selectable = (w->textInteractionFlags() &

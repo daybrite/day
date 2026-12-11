@@ -21,11 +21,9 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::NSString;
 use objc2_ui_kit::{
-    UIColor, UIEdgeInsets, UIFont, UILabel, UIScrollViewDelegate, UITextView, UITextViewDelegate,
-    UIView,
+    UIColor, UIEdgeInsets, UILabel, UIScrollViewDelegate, UITextView, UITextViewDelegate, UIView,
 };
 
-const FONT_SIZE: f64 = 16.0;
 const INSET_TOP: f64 = 8.0;
 const INSET_SIDE: f64 = 5.0;
 
@@ -152,7 +150,8 @@ fn apply_attrs(tv: &UITextView, editable: bool, selectable: bool, spell: bool) {
 
 fn make(_backend: &mut Uikit, p: &TextProps, id: NodeId) -> Retained<UIView> {
     let mtm = crate::mtm();
-    let font = UIFont::systemFontOfSize(FONT_SIZE);
+    // The app's style, Dynamic Type scaled like a label's.
+    let font = crate::imp::resolve_font(day_spec::FontSpec::new(p.font));
 
     let tv = UITextView::new(mtm);
     tv.setFont(Some(&font));
@@ -176,7 +175,7 @@ fn make(_backend: &mut Uikit, p: &TextProps, id: NodeId) -> Retained<UIView> {
     // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
     unsafe {
         ph.setFont(Some(&font));
-        ph.setTextColor(Some(&UIColor::lightGrayColor()));
+        ph.setTextColor(Some(&UIColor::placeholderTextColor()));
     }
     ph.setNumberOfLines(0);
     ph.setFrame(CGRect::new(

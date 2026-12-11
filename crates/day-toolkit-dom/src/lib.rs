@@ -1202,6 +1202,8 @@ thread_local! {
     // `content_lines` counts the day-driven text's hard line breaks (realize + SetText) — an
     // approximation that ignores soft wrapping, noted in `measure`.
     static AREA_HINTS: RefCell<HashMap<u32, (u32, u32, u32)>> = RefCell::new(HashMap::new());
+    /// Per text-area element: the font its lines are measured in (`TextAreaProps::font`).
+    static AREA_FONTS: RefCell<HashMap<u32, FontSpec>> = RefCell::new(HashMap::new());
     /// Per label element: the text it stands for and its paragraph attributes (docs/text.md).
     static LABELS: RefCell<HashMap<u32, LabelState>> = RefCell::new(HashMap::new());
     /// The recognizer bits already attached per element (`enable_gesture` is idempotent).
@@ -1458,7 +1460,11 @@ fn content_lines(t: &str) -> u32 {
 }
 
 fn measure_str(txt: &str) -> Size {
-    let css = format!("{} {SYSTEM_STACK}", scaled_rem(1.0));
+    measure_css(txt, &format!("{} {SYSTEM_STACK}", scaled_rem(1.0)))
+}
+
+/// The size `txt` draws at in the CSS `font` shorthand `css`, on one line.
+fn measure_css(txt: &str, css: &str) -> Size {
     let mut out = [0.0f64; 2];
     // SAFETY: `txt` and `css` are only read, and `out` has room for the 2 f64 written (crate note
     // "Unsafe calls").
@@ -2792,6 +2798,10 @@ impl Toolkit for Dom {
                 text(el, &p.text);
                 attr(el, "placeholder", &p.placeholder);
                 apply_area_attrs(el, p.editable, p.selectable, p.spellcheck);
+                // The app's style; the placeholder inherits it, and `measure` counts its lines.
+                let font = FontSpec::new(p.font);
+                apply_font(el, &font);
+                AREA_FONTS.with(|m| m.borrow_mut().insert(el, font));
                 AREA_HINTS.with(|m| {
                     m.borrow_mut()
                         .insert(el, (p.min_lines, p.max_lines, content_lines(&p.text)))
@@ -3328,6 +3338,8 @@ impl Toolkit for Dom {
                             }
                         }
                         TextFieldPatch::Placeholder(t) => attr(el, "placeholder", t),
+                        // Only a toolkit answering `Cap::FieldLabel` draws a field's own label.
+                        TextFieldPatch::Label(_) => {}
                         TextFieldPatch::Enabled(e) => set_enabled(el, *e),
                         TextFieldPatch::Select(sel) => {
                             let at = |n: usize| n.min(u32::MAX as usize) as u32;
@@ -3690,7 +3702,11 @@ impl Toolkit for Dom {
                 // is not simulated — the area scrolls where wrapping would have grown it).
                 let (min_l, max_l, lines) =
                     AREA_HINTS.with(|m| m.borrow().get(&el).copied().unwrap_or((1, 0, 1)));
-                let line_h = measure_str("x").height.max(16.0);
+                let line_h = AREA_FONTS
+                    .with(|m| m.borrow().get(&el).map(|f| measure_css("x", &font_css(f))))
+                    .unwrap_or_else(|| measure_str("x"))
+                    .height
+                    .max(16.0);
                 let pad = 14.0; // .day-area: 6px top/bottom padding + 1px borders (day.css)
                 let min_l = min_l.max(1);
                 let mut l = lines.max(min_l);
@@ -5287,7 +5303,12 @@ fn nav_patch(el: u32, p: &NavPatch) {
                 clippy::match_same_arms,
                 reason = "each group of no-op patches keeps its own arm and the comment saying why"
             )]
-            NavPatch::ListVisible(_) | NavPatch::ListInStack(_) => {}
+            // Nor do the last three: `Cap::NavDrawer` is unsupported here too.
+            NavPatch::ListVisible(_)
+            | NavPatch::ListInStack(_)
+            | NavPatch::SectionBack(_)
+            | NavPatch::SidebarYields(_)
+            | NavPatch::RowActivated => {}
             // Resident-page switch (docs/navigation.md): every page stays in the DOM and only
             // one is displayed, so a tab switch costs a `display` flip and keeps the other
             // tabs' scroll offsets and focused fields exactly as the user left them.

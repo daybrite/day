@@ -3391,17 +3391,32 @@ fn ensure_device_answers(serial: &str) -> Result<(), String> {
 /// what one [`INSTALL_TIMEOUT`] used to spend on a single silent wait.
 const INSTALL_ATTEMPT: Duration = Duration::from_secs(180);
 
+/// The API level whose streamed install is not used at all. Every hang [`INSTALL_ATTEMPT`]
+/// records came from the API 24 emulator, and in one CI run 21 of its 22 reinstalls spent the
+/// whole budget before the retry: 63 minutes, which ran the job out of its time. An install that
+/// pushes the APK first has finished in a few seconds on that image every time, on the first
+/// attempt and on the retry alike. Later levels stream reliably and skip the second copy.
+const PUSH_INSTALL_API: u32 = 24;
+
+/// Whether a device at this API level gets the APK pushed before the package manager runs,
+/// from the first attempt. An unreadable level streams, as every other level does.
+fn installs_by_push(sdk: Option<u32>) -> bool {
+    sdk == Some(PUSH_INSTALL_API)
+}
+
 /// Install the APK, once more without streaming after a reconnect if the first attempt hung.
 ///
 /// A wedged attempt is told from a failed one by its error: the deadline message names the
 /// timeout, and only that case gets the reconnect and the retry — a real `pm install` failure
 /// (a signature mismatch, say) is reported as it always was. A responsive shell does not
 /// prove the streaming package-install channel is healthy: API 24 has hung on both attempts
-/// even after `echo` succeeded. The retry pushes the APK before invoking the package manager.
+/// even after `echo` succeeded. The retry pushes the APK before invoking the package manager,
+/// and so does the first attempt on [`PUSH_INSTALL_API`].
 fn install_apk(serial: &str, apk: &Path) -> Result<(), String> {
+    let push = installs_by_push(android_sdk_level(serial));
     let attempt = |no_streaming| {
         run_quiet(
-            &mut apk_install_command(serial, apk, no_streaming),
+            &mut apk_install_command(serial, apk, push || no_streaming),
             &format!("adb install ({serial})"),
             INSTALL_ATTEMPT,
         )
@@ -3572,6 +3587,22 @@ mod abi_tests {
         )
         .unwrap();
         assert_eq!(*calls.borrow(), ["default", "reconnect", "push"]);
+    }
+
+    #[test]
+    fn api_24_pushes_the_apk_from_the_first_attempt() {
+        assert!(super::installs_by_push(Some(24)));
+        assert!(!super::installs_by_push(Some(25)));
+        assert!(!super::installs_by_push(Some(36)));
+        assert!(!super::installs_by_push(None));
+        let args = |no_streaming| {
+            super::apk_install_command("emulator-test", std::path::Path::new("a.apk"), no_streaming)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(args(true).iter().any(|a| a == "--no-streaming"));
+        assert!(!args(false).iter().any(|a| a == "--no-streaming"));
     }
 
     #[test]

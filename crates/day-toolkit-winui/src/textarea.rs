@@ -19,9 +19,10 @@ use std::os::raw::{c_char, c_int, c_void};
 use crate::{WinHandle, Xaml, cstr};
 use day_spec::{NodeId, Proposal, Size};
 
-// Approximate line height (device-independent px) for the min/max-lines clamp — XAML has no cheap exact
-// per-control line metric here, and this backend is best-effort.
-const LINE_H: f64 = 20.0;
+// Approximate line height, as a multiple of the font size, for the min/max-lines clamp — XAML has no
+// cheap exact per-control line metric here, and this backend is best-effort. 20 px for the 14 pt
+// body text, the measured default.
+const LINE_PER_PT: f64 = 20.0 / 14.0;
 const PAD: f64 = 12.0;
 
 unsafe extern "C" {
@@ -37,6 +38,7 @@ unsafe extern "C" {
     fn day_textarea_xaml_set_editable(w: *mut c_void, on: c_int);
     fn day_textarea_xaml_set_selectable(w: *mut c_void, on: c_int);
     fn day_textarea_xaml_set_spellcheck(w: *mut c_void, on: c_int);
+    fn day_textarea_xaml_set_font(w: *mut c_void, pt: f64, weight: c_int, italic: c_int);
     // Generic size hint from day-toolkit-xaml-sys (already linked), like the searchfield renderer.
     fn day_xaml_measure(
         w: *mut c_void,
@@ -48,9 +50,10 @@ unsafe extern "C" {
 }
 
 day_core::tls_group! {
-    // The line band per handle — `measure` gets no props, so remember min/max lines from `make`.
+    // The line band per handle (min and max lines, line height) — `measure` gets no props, so
+    // remember them from `make`.
     // A SideTable, so the backend's release sweep retires the entry with the control.
-    static DIMS: SideTable<(u32, u32)> = SideTable::new();
+    static DIMS: SideTable<(u32, u32, f64)> = SideTable::new();
 
 }
 
@@ -88,7 +91,11 @@ fn make(_backend: &mut Xaml, p: &TextProps, id: NodeId) -> WinHandle {
         day_textarea_xaml_set_selectable(ptr, c_int::from(p.selectable));
         day_textarea_xaml_set_spellcheck(ptr, c_int::from(p.spellcheck));
     }
-    DIMS.with(|m| m.insert(ptr as usize, (p.min_lines, p.max_lines)));
+    // The app's style, at the size, weight and slant a label in it has.
+    let (pt, weight, italic, _) = crate::font_params(day_spec::FontSpec::new(p.font));
+    // SAFETY: live shim handles on the UI thread (crate note "Unsafe calls").
+    unsafe { day_textarea_xaml_set_font(ptr, pt, weight, italic) };
+    DIMS.with(|m| m.insert(ptr as usize, (p.min_lines, p.max_lines, pt * LINE_PER_PT)));
     WinHandle(ptr)
 }
 
@@ -114,15 +121,15 @@ fn update(_backend: &mut Xaml, h: &WinHandle, patch: &TextPatch) {
 }
 
 fn measure(_backend: &mut Xaml, h: &WinHandle, p: Proposal) -> Size {
-    let (min_lines, max_lines) = DIMS.with(|m| m.get(h.0 as usize)).unwrap_or((1, 0));
+    let (min_lines, max_lines, line_h) = DIMS.with(|m| m.get(h.0 as usize)).unwrap_or((1, 0, 20.0));
     let avail_w = p.width.unwrap_or(300.0).max(160.0);
     let mut w = 0.0;
     let mut hh = 0.0;
     // SAFETY: live shim handles on the UI thread (crate note "Unsafe calls").
     unsafe { day_xaml_measure(h.0, avail_w, -1.0, &raw mut w, &raw mut hh) };
-    let min_h = f64::from(min_lines) * LINE_H + PAD;
+    let min_h = f64::from(min_lines) * line_h + PAD;
     let max_h = if max_lines > 0 {
-        f64::from(max_lines) * LINE_H + PAD
+        f64::from(max_lines) * line_h + PAD
     } else {
         f64::MAX
     };

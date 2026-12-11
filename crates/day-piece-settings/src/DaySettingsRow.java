@@ -7,13 +7,13 @@
 // pushes a page), the category header above a group of rows, the footnote under one, and the
 // large About header the root list starts with. Bundled here and folded into the app's Gradle
 // build via [package.metadata.day.android]. The row is a DayFixed, so the Day control the Rust
-// side mounts as its child (the real switch, spinner, slider or field, carrying the row's element
+// side mounts as its child (the real switch, slider or field, carrying the row's element
 // id) is placed by day's layout engine exactly like any other Day child; the texts and the icon
 // are the row's own, drawn from offscreen-measured TextViews and a Drawable so they never shift
 // the index of a Day child. A tappable row wears the theme's `selectableItemBackground` ripple;
 // day wires the click itself (`enableGesture`) when the Rust side attaches a tap, and a choice
-// row forwards its click to the spinner it hosts, so the whole row opens the choice the way a
-// ListPreference does. Uses only day-toolkit-material's public Java surface.
+// row opens Material's single-choice dialog, the way a ListPreference does. Uses only
+// day-toolkit-material's public Java surface.
 package dev.daybrite.day.piece.settings;
 
 import android.content.Context;
@@ -41,8 +41,8 @@ public final class DaySettingsRow extends DayFixed {
     /** Row styles (the Rust side's `Style`). */
     static final int STYLE_ITEM = 0, STYLE_CATEGORY = 1, STYLE_NOTE = 2, STYLE_HEADER = 3;
     /** Flag bits (the Rust side's `flags`). */
-    static final int F_CHEVRON = 1, F_DESTRUCTIVE = 2, F_RIPPLE = 4, F_FORWARD = 8,
-            F_TEMPLATE_ICON = 16, F_FIRST = 32, F_PICTURE = 64;
+    static final int F_CHEVRON = 1, F_DESTRUCTIVE = 2, F_RIPPLE = 4,
+            F_TEMPLATE_ICON = 16, F_FIRST = 32, F_PICTURE = 64, F_CHOICE = 128;
     /** M3 list-item metrics, in dp (lib-android.rs holds the same numbers). */
     static final float PAD_H = 16f, GAP = 16f, CHEVRON = 24f, TEXT_GAP = 2f, ICON = 24f,
             HEADER_ICON = 56f, HEADER_ICON_RADIUS = 12f, PICTURE = 40f, PICTURE_RADIUS = 9f;
@@ -57,12 +57,17 @@ public final class DaySettingsRow extends DayFixed {
     private final Paint chevronPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path chevronPath = new Path();
     private final float density;
+    /** The Day node a choice row reports its pick to (DayBridge.K_SELECTION_CHANGED). */
+    private final long node;
+    private String[] choices = new String[0];
+    private int selected = -1;
 
     private DaySettingsRow(Context c, String title, String caption, String iconName, int style,
-                           int flags, boolean enabled) {
+                           int flags, boolean enabled, long node) {
         super(c);
         this.style = style;
         this.flags = flags;
+        this.node = node;
         density = c.getResources().getDisplayMetrics().density;
         setWillNotDraw(false);
 
@@ -119,30 +124,65 @@ public final class DaySettingsRow extends DayFixed {
         chevronPaint.setStrokeJoin(Paint.Join.ROUND);
         chevronPaint.setColor(onSurfaceVariant);
 
-        if ((flags & (F_RIPPLE | F_FORWARD)) != 0) {
+        if ((flags & (F_RIPPLE | F_CHOICE)) != 0) {
             // The whole row is the tap target: the themed ripple says so. Day wires the click
-            // itself when the Rust side attaches a tap; a forwarding row clicks its child.
+            // itself when the Rust side attaches a tap; a choice row opens its dialog.
             TypedValue tv = new TypedValue();
             if (c.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
                 Drawable ripple = c.getDrawable(tv.resourceId);
                 if (ripple != null) setForeground(ripple);
             }
         }
-        if ((flags & F_FORWARD) != 0) {
+        if ((flags & F_CHOICE) != 0) {
+            // The list preference: the single-choice dialog, titled with the row, the current
+            // option checked. A pick closes it and reports; Cancel changes nothing.
             setClickable(true);
             setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
-                    for (int i = 0; i < getChildCount(); i++) {
-                        View child = getChildAt(i);
-                        if (child.getVisibility() != GONE && child.isEnabled()) {
-                            child.performClick();
-                            return;
-                        }
-                    }
+                    if (!isEnabled() || choices.length == 0) return;
+                    androidx.appcompat.app.AlertDialog shown =
+                            new com.google.android.material.dialog.MaterialAlertDialogBuilder(getContext())
+                            .setTitle(headline.getText())
+                            .setSingleChoiceItems(choices, selected, (dialog, which) -> {
+                                dialog.dismiss();
+                                if (which != selected) {
+                                    DayBridge.nativeOnEvent(DaySettingsRow.this.node,
+                                            DayBridge.K_SELECTION_CHANGED, which, null);
+                                }
+                            })
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .show();
+                    radios(shown.getListView());
                 }
             });
         }
         setRowEnabled(enabled);
+    }
+
+    /** The radio glyph on each row of a single-choice dialog. Material's row layout names it
+     *  through an AppCompat attribute that only an AppCompat inflater applies, and this host's
+     *  inflater leaves the rows plain CheckedTextViews: the list showed bare labels. Each row
+     *  takes the theme's own radio indicator, which follows the row's checked state. */
+    private static void radios(android.widget.ListView list) {
+        if (list == null) return;
+        for (int i = 0; i < list.getChildCount(); i++) radio(list.getChildAt(i));
+        list.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
+            public void onChildViewAdded(View parent, View child) { radio(child); }
+            public void onChildViewRemoved(View parent, View child) {}
+        });
+    }
+
+    private static void radio(View row) {
+        if (!(row instanceof android.widget.CheckedTextView)) return;
+        TextView t = (TextView) row;
+        if (t.getCompoundDrawablesRelative()[0] != null) return;
+        android.content.res.TypedArray a = row.getContext().obtainStyledAttributes(
+                new int[] { android.R.attr.listChoiceIndicatorSingle });
+        Drawable d = a.getDrawable(0);
+        a.recycle();
+        if (d == null) return;
+        t.setCompoundDrawablesRelativeWithIntrinsicBounds(d, null, null, null);
+        t.setCompoundDrawablePadding(Math.round(20 * row.getResources().getDisplayMetrics().density));
     }
 
     private static void applyAppearance(TextView t, int attr) {
@@ -155,8 +195,16 @@ public final class DaySettingsRow extends DayFixed {
     // --- the factory and commands the Rust arm calls (lib-android.rs) ---
 
     public static View makeRow(String title, String caption, String icon, int style, int flags,
-                               boolean enabled) {
-        return new DaySettingsRow(DayBridge.ctx, title, caption, icon, style, flags, enabled);
+                               boolean enabled, long node) {
+        return new DaySettingsRow(DayBridge.ctx, title, caption, icon, style, flags, enabled, node);
+    }
+
+    /** A choice row's options (newline-joined) and the selected one. */
+    public static void setRowChoice(View v, String joined, int selected) {
+        if (!(v instanceof DaySettingsRow)) return;
+        DaySettingsRow r = (DaySettingsRow) v;
+        r.choices = joined.isEmpty() ? new String[0] : joined.split("\n", -1);
+        r.selected = selected;
     }
 
     public static void setRowTexts(View v, String title, String caption) {

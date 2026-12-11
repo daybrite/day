@@ -120,6 +120,10 @@ name = "native_text_area_focus"
 harness = false
 
 [[test]]
+name = "native_text_area_edit"
+harness = false
+
+[[test]]
 name = "native_hit_testing"
 harness = false
 

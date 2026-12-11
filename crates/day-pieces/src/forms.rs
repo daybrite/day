@@ -30,6 +30,49 @@ const SECTION_RADIUS: f64 = 10.0;
 const LABELED_GAP: f64 = 12.0;
 /// The gap between a label and the control under it, once a row has stacked.
 const STACKED_GAP: f64 = 6.0;
+/// The least height of a row whose control ends it (`Cap::FormTrailing`): the touch target
+/// each platform asks of a settings row, 44 pt on iOS and 48 dp under Material.
+const TRAILING_ROW_MIN: f64 = 44.0;
+const TRAILING_ROW_MIN_MATERIAL: f64 = 48.0;
+
+/// A [`labeled`] row's label, offered to the control built in it on a toolkit whose fields
+/// draw their own label (`Cap::FieldLabel`, docs/forms.md "Rows by platform"). A control
+/// that shows the label as part of itself calls [`RowLabel::claim`], and the row then draws
+/// none beside it and gives the control its whole width.
+#[derive(Clone)]
+pub struct RowLabel {
+    text: Option<TextSource>,
+    claimed: Rc<Cell<bool>>,
+}
+
+impl RowLabel {
+    /// The label of the row being built, for a control that can show it as its own. `None`
+    /// outside a `labeled` row, on a toolkit whose fields draw no label, and once another
+    /// control of the row has taken it.
+    #[must_use]
+    pub fn offered() -> Option<RowLabel> {
+        environment::<RowLabel>().filter(|offer| offer.text.is_some() && !offer.claimed.get())
+    }
+
+    /// Take the label: the row draws none beside the control.
+    #[must_use]
+    pub fn claim(self) -> TextSource {
+        self.claimed.set(true);
+        self.text.unwrap_or(TextSource::Static(String::new()))
+    }
+
+    /// Keep `content` from taking the row's label: a composite whose inner field is one part
+    /// of several (a stepper's number between its two buttons) still wants the label beside it.
+    pub fn withheld<P: Piece>(content: P) -> impl Piece {
+        with_environment(
+            RowLabel {
+                text: None,
+                claimed: Rc::new(Cell::new(false)),
+            },
+            move || content,
+        )
+    }
+}
 
 /// A settings-style form: a vertical run of [`section`]s whose [`labeled`] rows share one
 /// label column across the whole form.
@@ -122,6 +165,36 @@ impl<C: PieceSeq + 'static> Piece for FormSection<C> {
                 },
                 Boundary::No,
             );
+            if list_rows() {
+                // A grouped list (docs/forms.md "Rows by platform"): each child is a row, with
+                // a hairline between neighbors.
+                cx.under(node, |cx| {
+                    let rows = Rc::new(Cell::new(0));
+                    let list = cx.layout_only(
+                        Rc::new(SectionRowsLayout { rows: rows.clone() }),
+                        Flex {
+                            grow_w: true,
+                            ..Default::default()
+                        },
+                        Boundary::No,
+                    );
+                    cx.under(list, |cx| {
+                        with_environment(InListRows, move || {
+                            day_core::piece_fn(move |cx| {
+                                children.build_each(cx);
+                                cx.parent()
+                            })
+                        })
+                        .build(cx);
+                        let count = with_tree(|t| t.child_count(list));
+                        rows.set(count);
+                        for _ in 1..count {
+                            let _ = divider().build(cx);
+                        }
+                    });
+                });
+                return node;
+            }
             let inner = column(children)
                 .spacing(10.0)
                 .align(HAlign::Leading)
@@ -154,6 +227,97 @@ impl<C: PieceSeq + 'static> Piece for FormSection<C> {
                     .align(HAlign::Leading)
                     .build(cx)
             }
+        }
+    }
+}
+
+/// Whether a [`section`] is a grouped list whose rows a hairline parts, the iOS settings
+/// idiom: a toolkit whose rows end in their control (`Cap::FormTrailing`) and whose fields
+/// draw no label of their own (`Cap::FieldLabel`, Material's, which sets no row dividers).
+fn list_rows() -> bool {
+    let native = |cap| day_core::capability(cap) == day_spec::Support::Native;
+    native(day_spec::Cap::FormTrailing) && !native(day_spec::Cap::FieldLabel)
+}
+
+/// Marks the rows of a grouped list ([`list_rows`]): the list gives each row its height and
+/// its insets, so a [`labeled`] row inside keeps to its content.
+#[derive(Clone)]
+struct InListRows;
+
+/// The rows of a grouped list, then the hairlines between them (one fewer). Each row is at
+/// least [`TRAILING_ROW_MIN`] tall with its content centered and inset from the card's
+/// edges; a hairline starts at the content's leading edge and runs to the card's trailing one.
+struct SectionRowsLayout {
+    rows: Rc<Cell<usize>>,
+}
+
+/// A grouped list's content inset from the card's edges, and the least air above and below
+/// a row's content.
+const LIST_ROW_INSET: f64 = 16.0;
+const LIST_ROW_PAD: f64 = 6.0;
+
+impl SectionRowsLayout {
+    fn row_height(content: f64) -> f64 {
+        if content <= 0.0 {
+            // A row with nothing in it (a `when` showing no arm) takes no place.
+            0.0
+        } else {
+            (content + 2.0 * LIST_ROW_PAD).max(TRAILING_ROW_MIN)
+        }
+    }
+}
+
+impl day_core::Layout for SectionRowsLayout {
+    fn measure(&self, cx: &mut dyn day_core::LayoutOps, children: &[RNode], p: Proposal) -> Size {
+        let rows = self.rows.get().min(children.len());
+        let inner = p.width.map(|w| (w - 2.0 * LIST_ROW_INSET).max(0.0));
+        let (mut width, mut height) = (0.0_f64, 0.0);
+        for &row in &children[..rows] {
+            let s = cx.measure_child(row, Proposal::new(inner, None));
+            width = width.max(s.width + 2.0 * LIST_ROW_INSET);
+            height += Self::row_height(s.height);
+        }
+        Size::new(p.width.unwrap_or(width).max(width), height)
+    }
+    fn place(&self, cx: &mut dyn day_core::LayoutOps, children: &[RNode], bounds: Rect) {
+        let rows = self.rows.get().min(children.len());
+        let w = bounds.size.width;
+        let inner = (w - 2.0 * LIST_ROW_INSET).max(0.0);
+        let mut y = 0.0;
+        let mut shown = 0;
+        for (i, &row) in children[..rows].iter().enumerate() {
+            let s = cx.measure_child(row, Proposal::new(Some(inner), None));
+            let h = Self::row_height(s.height);
+            // The hairline above this row, once a row above it has taken a place.
+            if let Some(&rule) = i.checked_sub(1).and_then(|d| children.get(rows + d)) {
+                if h > 0.0 && shown > 0 {
+                    let thickness = cx.measure_child(rule, Proposal::new(Some(w), None)).height;
+                    cx.place_child(
+                        rule,
+                        Rect::new(LIST_ROW_INSET, y, (w - LIST_ROW_INSET).max(0.0), thickness),
+                    );
+                } else {
+                    cx.place_child(rule, Rect::new(0.0, y, 0.0, 0.0));
+                }
+            }
+            let cw = if cx.flex_of(row).grow_w {
+                inner
+            } else {
+                s.width.min(inner)
+            };
+            cx.place_child(
+                row,
+                Rect::new(
+                    LIST_ROW_INSET,
+                    y + ((h - s.height) / 2.0).max(0.0),
+                    cw,
+                    s.height,
+                ),
+            );
+            if h > 0.0 {
+                shown += 1;
+            }
+            y += h;
         }
     }
 }
@@ -202,8 +366,31 @@ impl<P: Piece> Piece for Labeled<P> {
         let a11y_text = text.clone();
         // Read the enclosing form's shared column at build time (environment is scoped).
         let col = environment::<FormLabelColumn>();
+        let native = |cap| day_core::capability(cap) == day_spec::Support::Native;
+        let field_label = native(day_spec::Cap::FieldLabel);
+        let arrangement = match (native(day_spec::Cap::FormTrailing), field_label) {
+            (false, _) => RowArrangement::Aligned,
+            (true, false) => RowArrangement::Trailing {
+                stack_growing: false,
+                // A grouped list sets its rows' height itself.
+                min_height: if environment::<InListRows>().is_some() {
+                    0.0
+                } else {
+                    TRAILING_ROW_MIN
+                },
+            },
+            (true, true) => RowArrangement::Trailing {
+                stack_growing: true,
+                min_height: TRAILING_ROW_MIN_MATERIAL,
+            },
+        };
+        let shape = Rc::new(Cell::new(RowShape::LabelThenControl));
         let node = cx.layout_only(
-            Rc::new(LabeledLayout { col }),
+            Rc::new(LabeledLayout {
+                col,
+                arrangement,
+                shape: shape.clone(),
+            }),
             Flex {
                 grow_w: true,
                 ..Default::default()
@@ -211,10 +398,28 @@ impl<P: Piece> Piece for Labeled<P> {
             Boundary::No,
         );
         cx.under(node, |cx| {
-            let row_label = Label::from_source(text);
-            let _ = row_label.build(cx);
-            let ctl = control.build(cx);
-            name_control(ctl, &a11y_text);
+            if field_label {
+                // The control first: only once it is built is it known whether it took the
+                // label as its own. The row then holds the control alone, or the control
+                // followed by the label it left.
+                let offer = RowLabel {
+                    text: Some(text.clone()),
+                    claimed: Rc::new(Cell::new(false)),
+                };
+                let claimed = offer.claimed.clone();
+                let ctl = with_environment(offer, move || control).build(cx);
+                if claimed.get() {
+                    shape.set(RowShape::ControlAlone);
+                } else {
+                    shape.set(RowShape::ControlThenLabel);
+                    let _ = Label::from_source(text).build(cx);
+                }
+                name_control(ctl, &a11y_text);
+            } else {
+                let _ = Label::from_source(text).build(cx);
+                let ctl = control.build(cx);
+                name_control(ctl, &a11y_text);
+            }
         });
         node
     }
@@ -246,8 +451,89 @@ fn name_control(ctl: RNode, text: &TextSource) {
     }
 }
 
+/// How a [`labeled`] row arranges its label and control (docs/forms.md "Rows by platform").
+#[derive(Clone, Copy, PartialEq)]
+enum RowArrangement {
+    /// The desktop form: labels right-aligned in a form-wide column, controls after it.
+    Aligned,
+    /// The settings list of a phone or tablet (`Cap::FormTrailing`): the label leads and a
+    /// control that hugs its content ends the row. A control that stretches fills what the
+    /// form-wide label column leaves, or, with `stack_growing`, goes under its label across
+    /// the row, as Material sets a slider.
+    Trailing {
+        stack_growing: bool,
+        min_height: f64,
+    },
+}
+
+/// Which children a [`labeled`] row holds, in build order.
+#[derive(Clone, Copy, PartialEq)]
+enum RowShape {
+    LabelThenControl,
+    /// Built control first, on a toolkit whose fields may take the label (`Cap::FieldLabel`).
+    ControlThenLabel,
+    /// The control took the label as its own: it is the row.
+    ControlAlone,
+}
+
 struct LabeledLayout {
     col: Option<FormLabelColumn>,
+    arrangement: RowArrangement,
+    shape: Rc<Cell<RowShape>>,
+}
+
+impl LabeledLayout {
+    /// The row's label, when it draws one, and its control.
+    fn parts(&self, children: &[RNode]) -> Option<(Option<RNode>, RNode)> {
+        match self.shape.get() {
+            RowShape::LabelThenControl => Some((Some(*children.first()?), *children.get(1)?)),
+            RowShape::ControlThenLabel => Some((Some(*children.get(1)?), *children.first()?)),
+            RowShape::ControlAlone => Some((None, *children.first()?)),
+        }
+    }
+
+    /// The trailing arrangement of a control that hugs its content, when the row takes it:
+    /// the label's size (wrapped into what the control leaves), the control's size, and the
+    /// row's height. `None` for a control that stretches and for a pair too wide for one line.
+    fn trailing(
+        &self,
+        cx: &mut dyn day_core::LayoutOps,
+        lbl: RNode,
+        ctl: RNode,
+        width: f64,
+    ) -> Option<(Size, Size, f64)> {
+        let RowArrangement::Trailing { min_height, .. } = self.arrangement else {
+            return None;
+        };
+        if cx.flex_of(ctl).grow_w {
+            return None;
+        }
+        let cs = cx.measure_child(ctl, Proposal::new(Some(width), None));
+        let room = width - cs.width - LABELED_GAP;
+        let natural = cx.measure_child(lbl, Proposal::UNCONSTRAINED);
+        // A label gives way by wrapping, down to two fifths of the row; past that the pair
+        // stacks, as a long label and a wide control do in any settings list.
+        if natural.width > room && room < width * 0.4 {
+            return None;
+        }
+        let ls = if natural.width > room {
+            cx.measure_child(lbl, Proposal::new(Some(room), None))
+        } else {
+            natural
+        };
+        Some((ls, cs, ls.height.max(cs.height).max(min_height)))
+    }
+
+    /// Whether a control that stretches goes under its label whatever the width.
+    fn stacks_growing(&self, cx: &mut dyn day_core::LayoutOps, ctl: RNode) -> bool {
+        matches!(
+            self.arrangement,
+            RowArrangement::Trailing {
+                stack_growing: true,
+                ..
+            }
+        ) && cx.flex_of(ctl).grow_w
+    }
 }
 
 impl LabeledLayout {
@@ -312,12 +598,22 @@ impl LabeledLayout {
 
 impl day_core::Layout for LabeledLayout {
     fn measure(&self, cx: &mut dyn day_core::LayoutOps, children: &[RNode], p: Proposal) -> Size {
-        let (Some(&lbl), Some(&ctl)) = (children.first(), children.get(1)) else {
+        let Some((lbl, ctl)) = self.parts(children) else {
             return Size::ZERO;
         };
+        let Some(lbl) = lbl else {
+            // The control carries the label: it is the row.
+            let cs = cx.measure_child(ctl, Proposal::new(p.width, None));
+            return Size::new(p.width.unwrap_or(cs.width).max(cs.width), cs.height);
+        };
+        if let Some(w) = p.width
+            && let Some((_, _, height)) = self.trailing(cx, lbl, ctl, w)
+        {
+            return Size::new(w, height);
+        }
         let ls = cx.measure_child(lbl, Proposal::UNCONSTRAINED);
         if let Some(w) = p.width
-            && Self::stacks(cx, ctl, ls.width, w)
+            && (self.stacks_growing(cx, ctl) || Self::stacks(cx, ctl, ls.width, w))
         {
             let cs = cx.measure_child(ctl, Proposal::new(Some(w), None));
             return Size::new(w, ls.height + STACKED_GAP + cs.height);
@@ -345,11 +641,18 @@ impl day_core::Layout for LabeledLayout {
         children: &[RNode],
         size: Size,
     ) -> Option<f64> {
-        let (Some(&lbl), Some(&ctl)) = (children.first(), children.get(1)) else {
-            return None;
+        let (lbl, ctl) = self.parts(children)?;
+        let Some(lbl) = lbl else {
+            let cs = cx.measure_child(ctl, Proposal::new(Some(size.width), None));
+            return cx.baseline_of(ctl, cs);
         };
+        if let Some((ls, _, height)) = self.trailing(cx, lbl, ctl, size.width) {
+            // Centered in the row, so the label's line moves down by half the slack.
+            let lb = cx.baseline_of(lbl, ls)?;
+            return Some(((height - ls.height) / 2.0).max(0.0) + lb);
+        }
         let ls = cx.measure_child(lbl, Proposal::UNCONSTRAINED);
-        if Self::stacks(cx, ctl, ls.width, size.width) {
+        if self.stacks_growing(cx, ctl) || Self::stacks(cx, ctl, ls.width, size.width) {
             // Stacked: the label's own line is the row's.
             return cx.baseline_of(lbl, ls);
         }
@@ -361,11 +664,38 @@ impl day_core::Layout for LabeledLayout {
         Some(shift + lb)
     }
     fn place(&self, cx: &mut dyn day_core::LayoutOps, children: &[RNode], bounds: Rect) {
-        let (Some(&lbl), Some(&ctl)) = (children.first(), children.get(1)) else {
+        let Some((lbl, ctl)) = self.parts(children) else {
             return;
         };
+        let Some(lbl) = lbl else {
+            let w = bounds.size.width;
+            let cs = cx.measure_child(ctl, Proposal::new(Some(w), None));
+            let cw = if cx.flex_of(ctl).grow_w {
+                w
+            } else {
+                cs.width.min(w)
+            };
+            cx.place_child(ctl, Rect::new(0.0, 0.0, cw, cs.height));
+            return;
+        };
+        if let Some((ls, cs, _)) = self.trailing(cx, lbl, ctl, bounds.size.width) {
+            // The label leads and the control ends the row, each centered in its height.
+            let (w, h) = (bounds.size.width, bounds.size.height);
+            let center = |inner: f64| ((h - inner) / 2.0).max(0.0);
+            cx.place_child(lbl, Rect::new(0.0, center(ls.height), ls.width, ls.height));
+            cx.place_child(
+                ctl,
+                Rect::new(
+                    (w - cs.width).max(0.0),
+                    center(cs.height),
+                    cs.width,
+                    cs.height,
+                ),
+            );
+            return;
+        }
         let ls = cx.measure_child(lbl, Proposal::UNCONSTRAINED);
-        if Self::stacks(cx, ctl, ls.width, bounds.size.width) {
+        if self.stacks_growing(cx, ctl) || Self::stacks(cx, ctl, ls.width, bounds.size.width) {
             // Label at the leading edge, control under it across the whole row (a hugging
             // control keeps its own width; a `.grow(Dimension::Both)` one takes the row).
             let w = bounds.size.width;
@@ -400,10 +730,13 @@ impl day_core::Layout for LabeledLayout {
                 ((h - cs.height) / 2.0).max(0.0),
             ),
         };
-        cx.place_child(
-            lbl,
-            Rect::new((colw - ls.width).max(0.0), lbl_y, ls.width, ls.height),
-        );
+        // A desktop form ends its labels on the column's edge; a settings list starts them
+        // at the row's.
+        let lbl_x = match self.arrangement {
+            RowArrangement::Aligned => (colw - ls.width).max(0.0),
+            RowArrangement::Trailing { .. } => 0.0,
+        };
+        cx.place_child(lbl, Rect::new(lbl_x, lbl_y, ls.width, ls.height));
         // `.grow(Dimension::Both)` controls fill the remaining width (text fields, sliders); others hug.
         let cw = if cx.flex_of(ctl).grow_w {
             avail

@@ -186,7 +186,7 @@ switches; the user picking natively writes it back (origin-tagged, no echo).
 
 | Presentation | Native container |
 |---|---|
-| `Split` | a NavigationSplitView: [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") [`NSSplitViewController`](https://developer.apple.com/documentation/appkit/nssplitviewcontroller) with a sidebar [`NSSplitViewItem`](https://developer.apple.com/documentation/appkit/nssplitviewitem) (system material, source-list [`NSOutlineView`](https://developer.apple.com/documentation/appkit/nsoutlineview), full-height under the titlebar) + detail; [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") two nested [`GtkPaned`](https://docs.gtk.org/gtk4/class.Paned.html)s (sidebar | list | detail, every divider draggable); [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") [`QSplitter`](https://doc.qt.io/qt-6/qsplitter.html); [iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") [`UISplitViewController`](https://developer.apple.com/documentation/uikit/uisplitviewcontroller); [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") `SlidingPaneLayout`. |
+| `Split` | a NavigationSplitView: [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") [`NSSplitViewController`](https://developer.apple.com/documentation/appkit/nssplitviewcontroller) with a sidebar [`NSSplitViewItem`](https://developer.apple.com/documentation/appkit/nssplitviewitem) (system material, source-list [`NSOutlineView`](https://developer.apple.com/documentation/appkit/nsoutlineview), full-height under the titlebar) + detail; [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") two nested [`GtkPaned`](https://docs.gtk.org/gtk4/class.Paned.html)s (sidebar | list | detail, every divider draggable); [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") [`QSplitter`](https://doc.qt.io/qt-6/qsplitter.html); [iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") [`UISplitViewController`](https://developer.apple.com/documentation/uikit/uisplitviewcontroller); [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") a menu host, its rows docked beside the page in a wide window and a modal navigation drawer in a narrow one ([The navigation menu](#the-navigation-menu)). |
 | `Stack` | one page at a time, back-navigable: [`UINavigationController`](https://developer.apple.com/documentation/uikit/uinavigationcontroller), [`AdwNavigationView`](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/class.NavigationView.html), the [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") back stack, or a desktop back-header above the pages. |
 | `Tabs` | the rows drawn as a tab bar: [`UITabBarController`](https://developer.apple.com/documentation/uikit/uitabbarcontroller) / Material [`NavigationBarView`](https://developer.android.com/reference/com/google/android/material/navigation/NavigationBarView) / [`NavigationView.PaneDisplayMode = Top`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.navigationview) / an [`NSTabView`](https://developer.apple.com/documentation/appkit/nstabview) on [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") / an [`AdwViewSwitcher`](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/class.ViewSwitcher.html) on [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") / a [`QTabWidget`](https://doc.qt.io/qt-6/qtabwidget.html) on [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") / a composed bar on Web. |
 | `Rail` | the rows as a narrow strip: Material [`NavigationRailView`](https://developer.android.com/reference/com/google/android/material/navigationrail/NavigationRailView), `PaneDisplayMode = LeftCompact`, an [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") vertical `Tabs`; **roundable** where a toolkit has none. |
@@ -206,7 +206,7 @@ navigation existed.
 |---------|-------------------|----------|
 | [macos-appkit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | [`NSTabView`](https://developer.apple.com/documentation/appkit/nstabview) (top tabs on a bezel), the detail pages as its items; labels from the host's rows | no; a Mac narrows to a stack |
 | [ios-uikit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | [`UITabBarController`](https://developer.apple.com/documentation/uikit/uitabbarcontroller) in `.tabSidebar` mode, driven by [`UITab`](https://developer.apple.com/documentation/uikit/uitab) on [iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") 18+ and by `viewControllers` below it; see the iOS notes below | yes |
-| [android-material](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | navigation suite: `BottomNavigationView` → [`NavigationRailView`](https://developer.android.com/reference/com/google/android/material/navigationrail/NavigationRailView) → permanent [`NavigationView`](https://developer.android.com/reference/com/google/android/material/navigation/NavigationView) drawer, by width. A `NavStyle::Sidebar` pane is a [`NavigationView`](https://developer.android.com/reference/com/google/android/material/navigation/NavigationView) too; see the [iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") notes below | yes |
+| [android-material](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | navigation suite: a [`BottomNavigationView`](https://developer.android.com/reference/com/google/android/material/bottomnavigation/BottomNavigationView) below 600dp, a [`NavigationRailView`](https://developer.android.com/reference/com/google/android/material/navigationrail/NavigationRailView) from 600dp, and from 840dp the rail with its menu button, which expands it in place. Tabs inside another container's page are a Material [`TabLayout`](https://developer.android.com/reference/com/google/android/material/tabs/TabLayout) above their content at every width. More than five destinations take the [menu form](#the-navigation-menu) instead | yes |
 | [linux-gtk](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") | [`AdwViewSwitcher`](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/class.ViewSwitcher.html) over an [`AdwViewStack`](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/class.ViewStack.html) of resident pages, each in a filling `DayCell` | no |
 | [linux-qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | [`QTabWidget`](https://doc.qt.io/qt-6/qtabwidget.html) — [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt")'s own one-of-N container | no |
 | [web-dom](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom") | a composed tab bar (`.day-nav.tabs`) | yes |
@@ -220,6 +220,70 @@ desktop may pin one with `NavStyle::Tabs`, but narrowing hides its sidebar and p
 
 > [!NOTE]
 > **Renamed.** [`nav`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav.html)`(sel)`[`.style`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.style)`(Tabs)` was `tabs()`, and [`nav`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav.html)`(sel)`[`.style`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.style)`(Sidebar)` was [`nav()`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav.html).
+
+### The navigation menu
+
+Android keeps a destination on screen at every width, and a sidebar's rows are its navigation
+menu (`Cap::NavDrawer`). Day draws a `NavStyle::Sidebar` host there as a menu host:
+
+- **From 840dp wide** (`SizeClass::EXPANDED_MIN_WIDTH`) the rows sit docked beside the page in
+  Material's [`NavigationView`](https://developer.android.com/reference/com/google/android/material/navigation/NavigationView),
+  and the app bar spans the page alone. Its menu button hides and shows the docked rows;
+  [`.no_sidebar_toggle()`](https://docs.rs/day-pieces/latest/day_pieces/struct.Nav.html#method.no_sidebar_toggle)
+  removes it.
+- **Narrower**, the rows are a modal navigation drawer, a
+  [`DrawerLayout`](https://developer.android.com/reference/androidx/drawerlayout/widget/DrawerLayout)
+  opened by the app bar's menu button or an edge swipe. Picking a row closes it. The dividers
+  between groups take `colorOutlineVariant`.
+- **A pinned split**, a host the app gave
+  [`.presentation(NavPresentation::Split)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Nav.html#method.presentation),
+  keeps the rows docked at every width.
+- **A destination with panes of its own**, a [content list](#the-content-list-three-panes)
+  beside its detail, keeps the rows behind the menu button at every width, so the window never
+  shows three columns.
+- **On a pushed page** the drawer is locked and the app bar shows the up arrow: the menu belongs
+  to the destination's root.
+
+A [`nav_stack`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav_stack.html) inside a
+destination merges into the host, so a pushed page runs on Android's own back stack under the
+one app bar. A system back at a destination's root returns to the
+[home destination](#the-home-destination); on the home destination the back is the platform's
+and leaves the app.
+
+The same form applies to an adaptive or tab host with more than five destinations
+(`NAV_BAR_MAX_DESTINATIONS`), since Material's navigation bar holds three to five and has no
+overflow. [Document tabs](#document-tabs) keep their strip however many there are.
+
+**The app bar.** The app bar is `colorSurface` while the page sits at its top and lifts to
+`colorSurfaceContainer` once the page scrolls under it, a 150 ms tone change, as Material's top
+app bar does. The page's scrolling content decides it: a scroll view that starts below the bar
+lifts nothing. Every nav host claims its window's app bar once the window is visible, so an app
+that starts with the screen off shows its own bar when the screen comes on.
+
+On every other toolkit a narrow sidebar host collapses to a stack whose root is the rows.
+
+### The home destination
+
+[`.home(key)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Nav.html#method.home) names the
+destination a surface opens on when nothing else decides. The order is: a launch deep link, then
+the selection a [`.restore(key)`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.restore)
+brought back, then the home destination, then the first row. It applies wherever the presentation
+always shows a destination (a split, a tab bar, a rail); a stack whose root is the rows still
+opens on the rows. A key with no row falls back to the first row.
+
+```rust
+nav(section)
+    .home(Section::Inbox) // a typed nav over Option<Section> takes the bare key
+    .restore("main_section")
+    .items((
+        item(Section::Inbox, res::str::inbox()).page(inbox_page),
+        item(Section::Archive, res::str::archive()).page(archive_page),
+    ))
+```
+
+On Android the home destination is also where back goes: from any other destination, a back at
+its root selects home before a second back leaves the app, and the empty route resolves to it.
+Without [`.home(..)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Nav.html#method.home) the first row plays that part.
 
 ### Row size
 
@@ -322,6 +386,12 @@ tuple of them, an `Option<NavItem>` (an item a platform may not want, such as
 mix; the final list is the declaration order. [`.item(key, title, build)`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.item) stays as the shorthand
 for [`items`](https://docs.rs/day-pieces/latest/day_pieces/fn.items.html)`(`[`item`](https://docs.rs/day-pieces/latest/day_pieces/fn.item.html)`(key, title)`[`.page`](https://docs.rs/day-pieces/latest/day_pieces/struct.NavItem.html#method.page)`(build))`.
 
+The opened page's navigation bar shows the item's title. [`.page_title(..)`](https://docs.rs/day-pieces/latest/day_pieces/struct.NavItem.html#method.page_title) gives the bar a
+different one when the row needs more words than the bar has room for: a row reading
+"About Day Showcase" opens a page titled "About", the way the platforms' own apps title
+their About screens. It works on static items and on the rows of a `nav_items` block, and a
+localized page title follows a language switch like the row does.
+
 ```rust
 nav(section)
     .items((
@@ -392,6 +462,8 @@ first appeared on that toolkit. A nav host used as a self-contained widget insid
 page that already routes should call [`.local()`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.local) so it does not add a segment to [`current_route`](https://docs.rs/day-pieces/latest/day_pieces/fn.current_route.html) or
 intercept [`navigate`](https://docs.rs/day-pieces/latest/day_pieces/fn.navigate.html).
 
+### Items and sections
+
 **Section headers.** [`nav`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav.html)`(…)`[`.section`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.section)`(title, content)` puts a header over `content`, which is
 anything [`.items`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.items) takes: one item, a tuple, an `Option`, a [`nav_items`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav_items.html) block, or a mix. The header
 rides the first row of the content (the first row of a data-driven block, wherever the data
@@ -426,6 +498,22 @@ nav(section)
     .section(res::str::feeds(), nav_items(move || st.feeds.get(), |f| item(f.id, f.name)))
 ```
 
+**Sections without a heading.** [`.group(content)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Nav.html#method.group)
+opens a section with no title, for a short run of rows that belong together and need no name
+(Settings and Help at the foot of a menu, say). [`item(key, title).divider()`](https://docs.rs/day-pieces/latest/day_pieces/struct.NavItem.html#method.divider)
+does the same from inside a data-driven mapper. The rows part from the ones above in the
+platform's way: Android's `NavigationView` draws a divider where the group changes, and iOS starts
+a new list section with no heading, the gap between two grouped sections.
+
+```rust
+nav(section)
+    .items((inbox, archive))
+    .group((
+        item("settings", res::str::settings()).page(settings_page),
+        item("help", res::str::help()).page(help_page),
+    ))
+```
+
 **A data-driven item is a label + optional icon**: the native sidebar/tab row. It is not an
 arbitrary rich row (an avatar + preview + badge); a master list that needs those is a [`list`](https://docs.rs/day-pieces/latest/day_pieces/fn.list.html), and
 combining a rich master list with native master-detail push is a separate, not-yet-built feature.
@@ -458,8 +546,9 @@ navigation host.
 
 The sidebar uses Material's
 [`NavigationView`](https://developer.android.com/reference/com/google/android/material/navigation/NavigationView),
-including its row metrics, selected indicator, section headings, and scrolling behavior.
-Rows are recycled; row actions and context menus follow the current item.
+including its 56dp row metrics, selected indicator, section headings, and scrolling behavior.
+Rows are recycled; row actions and context menus follow the current item. Where the rows sit,
+docked or in a drawer, is described under [The navigation menu](#the-navigation-menu).
 
 ## Back interception ([`on_back`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavStackBuilder.html#tymethod.on_back))
 

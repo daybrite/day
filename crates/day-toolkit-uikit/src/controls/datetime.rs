@@ -93,6 +93,11 @@ fn make_picker(
     if let Some(cal) = NSCalendar::calendarWithIdentifier(unsafe { NSCalendarIdentifierGregorian })
     {
         cal.setTimeZone(&gmt);
+        // A calendar made from an identifier starts its weeks on Sunday whatever the region;
+        // the user's own calendar says where the week starts for them.
+        let own = NSCalendar::currentCalendar();
+        cal.setFirstWeekday(own.firstWeekday());
+        cal.setMinimumDaysInFirstWeek(own.minimumDaysInFirstWeek());
         p.setCalendar(Some(&cal));
     }
     let target = DateTimeTarget::new(mtm, node, time);
@@ -120,19 +125,40 @@ fn set_if_changed(p: &UIDatePicker, secs: i64) {
 }
 
 fn measure_picker(h: &Retained<UIView>, p: Proposal) -> Size {
-    // The probe must be the proposal, never an unbounded sentinel: the compact style echoes
-    // whatever width it is asked about (the compact view stretches to fill and right-aligns
-    // its pill inside), so probing at 1e6 measured every compact picker a million points wide
-    // and laid its pill that far offscreen, giving invisible pickers on every iPhone and iPad.
-    // Probed at the width the cell can actually give, the picker fills that cell and the
-    // trailing pill lands at its visible edge (the iOS Settings-row idiom). The inline
-    // calendar and wheels report their intrinsic size regardless of the probe.
-    let cap = p.width.unwrap_or(400.0).clamp(60.0, 400.0);
-    let s = h.sizeThatFits(CGSize::new(cap, 1.0e6));
-    Size::new(
-        s.width.ceil().clamp(60.0, cap.ceil()),
-        s.height.ceil().max(28.0),
-    )
+    let style = (**h)
+        .downcast_ref::<UIDatePicker>()
+        .map(UIDatePicker::datePickerStyle);
+    match style {
+        // The compact pill hugs its value. Asked what fits in no space at all, the picker
+        // answers with the pill's own size; asked about any real width it echoes that width
+        // back (the compact view stretches to fill and right-aligns its pill inside), which
+        // measured a row's two pickers as wide as the row and clipped the second. A pill that
+        // hugs sits at the row's trailing edge, where a settings row puts it, and two of them
+        // sit side by side.
+        Some(UIDatePickerStyle::Compact) => {
+            let s = h.sizeThatFits(CGSize::new(0.0, 0.0));
+            Size::new(s.width.ceil().max(44.0), s.height.ceil().max(28.0))
+        }
+        // The inline calendar spans the row it is given, as it does in a Settings cell: its
+        // own width is only the least it draws at, and left there it stood in the leading
+        // three quarters of a card with its month arrows mid-row.
+        Some(UIDatePickerStyle::Inline) => {
+            let s = h.sizeThatFits(CGSize::new(p.width.unwrap_or(0.0), 1.0e6));
+            Size::new(
+                p.width.map_or(s.width, |w| w.max(s.width)).ceil(),
+                s.height.ceil(),
+            )
+        }
+        // Wheels report their intrinsic size whatever the probe.
+        _ => {
+            let cap = p.width.unwrap_or(400.0).clamp(60.0, 400.0);
+            let s = h.sizeThatFits(CGSize::new(cap, 1.0e6));
+            Size::new(
+                s.width.ceil().clamp(60.0, cap.ceil()),
+                s.height.ceil().max(28.0),
+            )
+        }
+    }
 }
 
 /// Drop the retained target when the picker goes away (shared by both renderers, as the map is).

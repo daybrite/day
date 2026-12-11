@@ -114,6 +114,12 @@ The piece uses a native tree when `Cap::Tree` is `Native`. Otherwise it flattens
 branches into list rows while retaining the same expansion and selection API. A two-level
 [`section_headers()`](https://docs.rs/day-pieces/latest/day_pieces/trait.TreeBuilder.html#tymethod.section_headers) tree can use `Cap::TreeSections`; multi-selection uses the full-tree path.
 
+On [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")
+an `Automatic` tree gives each row 48dp, Material's minimum touch target. The composed tree draws
+its disclosure glyphs as Material Symbols' `chevron_right` and `expand_more` outlines, tinted like
+template images, in a 24-point column, so they look the same on every platform rather than
+depending on which triangle characters a system font has.
+
 Use [lists](list.md) for flat rows and [navigation](navigation.md) for destinations.
 
 ## Platform guidance

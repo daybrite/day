@@ -20,6 +20,8 @@ day-reactive = { workspace = true }
 # The realized tree, events and window policy. The ext module (docs/tweaks.md) reads the tree
 # to hand a tweak the native widget; the backend needs no widget builders for that.
 day-core = { workspace = true }
+# The navigation menu button's accessibility label (docs/navigation.md).
+day-localization = { workspace = true }
 day-platform-android.workspace = true
 jni = "0.22"
 
@@ -32,7 +34,7 @@ jni = "0.22"
 # android-material leg failed exactly this way when SlidingPaneLayout arrived).
 [package.metadata.day.android]
 manifest-components = ["components.xml"]
-gradle-dependencies = ["androidx.slidingpanelayout:slidingpanelayout:1.2.0", "com.google.android.material:material:1.14.0", "androidx.swiperefreshlayout:swiperefreshlayout:1.1.0", "androidx.viewpager:viewpager:1.1.0"]
+gradle-dependencies = ["com.google.android.material:material:1.14.0", "androidx.swiperefreshlayout:swiperefreshlayout:1.1.0", "androidx.viewpager:viewpager:1.1.0", "androidx.window:window:1.5.1", "androidx.window:window-java:1.5.1"]
 # The toolkit's own glyph set for `Symbol` (res/drawable/day_symbol_*.xml, docs/toolbars.md):
 # a Material Symbols vector per variant, so a symbol-only toolbar item has an icon to show in
 # the app bar the way an SF Symbol gives it one on Apple.

@@ -62,6 +62,41 @@ form((
   The label also becomes the control's accessible name (a live text follows its source), unless
   the control names itself with [`.a11y`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.a11y)`(|a| a`[`.label`](https://docs.rs/day-pieces/latest/day_pieces/struct.A11yBuilder.html#method.label)`(..))`, so a form needs no repeated label.
 
+## Rows by platform
+
+A [`labeled`](https://docs.rs/day-pieces/latest/day_pieces/fn.labeled.html) row takes the shape
+of a settings row on the platform it runs on. Two capabilities decide it:
+
+| Capability | Toolkits | What the row does |
+| --- | --- | --- |
+| `Cap::FormTrailing` | [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit"), [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | The label leads and a control that hugs its content (a switch, a stepper, a menu, a button) ends the row. A control that stretches (a text field, a slider) fills what the label leaves. Each row is at least a touch target tall: 44 points on iOS, 48dp on Android. |
+| `Cap::FieldLabel` | [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | A field draws the row's label as part of itself, as Material's floating label, and takes the whole row. A stretching control that keeps its label beside it (a slider) goes under the label across the row. |
+
+Everywhere else the row keeps the aligned label column of a desktop form, described above.
+
+On iOS a [`section`](https://docs.rs/day-pieces/latest/day_pieces/fn.section.html) is a grouped
+list, as in the Settings app: each child is a row inset 16 points from the card's edges, and a
+hairline parts neighboring rows, starting at the content's leading edge. A text field in the
+card loses its rounded box and reads as the row's own text, and a menu picker shows its value in
+the secondary label color. Material sets no row dividers, so an Android section stays a card of
+padded rows.
+
+The label reaches a field through [`RowLabel`](https://docs.rs/day-pieces/latest/day_pieces/struct.RowLabel.html).
+While a `labeled` row builds its control on a `Cap::FieldLabel` toolkit, the control calls
+[`RowLabel::offered()`](https://docs.rs/day-pieces/latest/day_pieces/struct.RowLabel.html#method.offered). A control that shows the label itself (a
+[`text_field`](https://docs.rs/day-pieces/latest/day_pieces/fn.text_field.html), a menu
+[`picker`](https://docs.rs/day-pieces/latest/day_pieces/fn.picker.html)) calls [`claim()`](https://docs.rs/day-pieces/latest/day_pieces/struct.RowLabel.html#method.claim), and
+the row then draws no label beside it. A composite whose field is one part of several wraps that
+part in [`RowLabel::withheld`](https://docs.rs/day-pieces/latest/day_pieces/struct.RowLabel.html#method.withheld), so the label stays beside the whole control: a composed stepper's
+number sits between its two buttons and does not take the label for itself. A custom piece can
+claim the label the same way.
+
+```rust
+// On Android the field shows "Name" as its floating label; on iOS the label leads the row and
+// the field fills the rest of it.
+labeled(res::str::name(), text_field(name))
+```
+
 ## Disclose optional settings
 
 A [`disclosure_group`](https://docs.rs/day-pieces/latest/day_pieces/fn.disclosure_group.html)

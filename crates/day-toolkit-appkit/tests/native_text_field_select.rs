@@ -56,6 +56,7 @@ fn main() {
     day_spec::keys::mark(BAR);
     for (node, y) in [(BAR, 0.0), (PLAIN, 40.0)] {
         let props = TextFieldProps {
+            label: String::new(),
             text: String::new(),
             placeholder: String::new(),
             enabled: true,

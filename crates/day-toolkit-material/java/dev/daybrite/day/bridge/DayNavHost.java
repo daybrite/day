@@ -48,11 +48,18 @@ import com.google.android.material.transition.MaterialSharedAxis;
  * Native pops (gesture, back button, toolbar up) happen first and are then REPORTED to Rust
  * as NavBack with already_popped=1. An answering Popped patch, when the owner sends one, is
  * absorbed by {@link #nativePoppedPages} instead of popping again; removing that same page
- * also consumes its acknowledgement. Adaptive hosts keep their selected section outside
- * fragment history: compact back clears the section and closes the pane, while wide back
- * leaves the current section selected. Rust-initiated pops (dayscript, signal writes) run
+ * also consumes its acknowledgement. Rust-initiated pops (dayscript, signal writes) run
  * through {@link #pop} → popBackStack, tagged in {@link #pendingPops} so the back-stack
  * listener does not re-report them.
+ *
+ * A host with a sidebar is a MENU HOST (docs/navigation.md "The navigation menu"): a
+ * destination stays on screen at every width and the sidebar's rows are its navigation menu.
+ * From {@link #dockMinDp} wide the rows sit docked beside the page, with the app bar over the
+ * page alone; narrower, and wherever the shown destination brings panes of its own, they are a
+ * modal navigation drawer ({@link androidx.drawerlayout.widget.DrawerLayout}) that the app
+ * bar's menu button opens over the page. The selected destination stays outside fragment
+ * history: a system back at its root goes to Rust, which returns to the home destination, and
+ * on the home destination the back is the platform's and leaves the app.
  */
 public class DayNavHost extends LinearLayout {
 
@@ -95,6 +102,7 @@ public class DayNavHost extends LinearLayout {
         DayNavHost h = visibleHost(activity);
         if (h != null && DayActivity.edgeToEdge && h.appBar.getPaddingTop() != px) {
             h.appBar.setPadding(0, px, 0, 0);
+            if (h.listColumn != null) h.listColumn.setPadding(0, px, 0, 0);
         }
     }
     /** page view → its host, for removePage routing even after the view is detached. */
@@ -136,26 +144,51 @@ public class DayNavHost extends LinearLayout {
     private int chromeOffset;
     private boolean scrollingSearchShown;
     final FrameLayout pages;
-    /// The adaptive host (docs/size-classes.md). SlidingPaneLayout decides at MEASURE time
-    /// whether both panes fit: side by side on a tablet, one-at-a-time on a phone, with no size
-    /// class computed by Day. `isSlideable` is the answer, and Day OBSERVES it.
-    ///
-    /// NULL for a host whose presentation is a permanent Stack (a nested `stack()` under a
-    /// split host): that host is a stack at every size, and nesting a SlidingPaneLayout inside
-    /// a pane would re-run the whole tiling decision at pane width.
-    final androidx.slidingpanelayout.widget.SlidingPaneLayout split;
-    /// The list pane — the Pane::Sidebar page's permanent fragment container. Permanent because a
-    /// Fragment cannot change containers without its view being destroyed and rebuilt, which is
-    /// exactly what a re-presentation must not do. NULL alongside `split`.
+    /// The menu host's frame (see the class comment): the page column as its content and
+    /// {@link #sheet} as its start drawer. NULL for a host that is a stack at every size (a
+    /// `nav_stack()`, a nav pinned to one): pages only, with no rows to place.
+    final androidx.drawerlayout.widget.DrawerLayout drawer;
+    /// The drawer's sheet. Material's NavigationView with an empty menu, used as a container:
+    /// it brings the M3 drawer surface and shape, the 360dp width limit, and the predictive
+    /// back that shrinks the sheet under the gesture. NULL alongside `drawer`.
+    final com.google.android.material.navigation.NavigationView sheet;
+    /// Where the rows sit while docked, beside the page column. NULL alongside `drawer`.
+    final FrameLayout dockSlot;
+    /// The rows' container: the Pane::Sidebar page's permanent home. The page is a plain child
+    /// here, not a fragment, so the container is free to move between the sheet and the dock.
+    /// NULL alongside `drawer`.
     final FrameLayout listPane;
-    /// The list pane's column: the inline search field over {@link #listPane}. It is the pane the
-    /// SlidingPaneLayout sizes and slides, so the field travels with the list it filters instead
-    /// of spanning the whole host — tiled, a full-width field above both panes reads as searching
-    /// the detail page. NULL alongside `split`, where the list is the whole width anyway.
+    /// What moves between {@link #sheet} and {@link #dockSlot}: the inline search field over
+    /// {@link #listPane}, so the field travels with the rows it filters. NULL alongside `drawer`.
     final LinearLayout listColumn;
-    private final int listContainerId;
-    /// The last presentation reported to Rust, so only real changes are emitted.
-    private boolean lastSlideable;
+    /// The column that carries the app bar, the pages and a bottom bar: this host itself, or a
+    /// menu host's page column, so the bar sits over the page and never over docked rows.
+    private final LinearLayout chrome;
+    /// The app pinned a split: the rows stay docked at every width.
+    private final boolean pinnedDock;
+    /// The host width, dp, from which the rows dock (`SizeClass::EXPANDED_MIN_WIDTH`).
+    private final float dockMinDp;
+    /// Docked rows get a button that hides them (`NavProps::sidebar_toggle`). The drawer's
+    /// menu button does not ask: it is the only way to the rows.
+    private final boolean dockButton;
+    /// The menu button's accessibility label.
+    private final String menuLabel;
+    /// The rows are in the dock, not the sheet.
+    private boolean docked;
+    /// Docked, and hidden with the menu button.
+    private boolean dockHidden;
+    /// The shown destination fills the page area with panes of its own
+    /// (`NavPatch::SidebarYields`): the rows stay behind the menu button at every width.
+    private boolean yields;
+    /// A back at the shown destination's root returns to the home destination
+    /// (`NavPatch::SectionBack`); false on the home destination itself.
+    private boolean sectionBack;
+    /// A destination has been shown, so the next one arrives with a transition.
+    private boolean sectionShown;
+    /// System Back while the drawer is open closes it. Added when the drawer opens, so it
+    /// sits above every callback added before, and removed when it closes.
+    private OnBackPressedCallback drawerBackCallback;
+    private boolean dockPosted;
     final long hostNode;
     String rootTitle; // not final: NavPatch::Title retitles the root live
     private final FragmentManager owners;
@@ -195,13 +228,19 @@ public class DayNavHost extends LinearLayout {
     /** Pops we initiated via popBackStack — the listener must not re-report them. */
     private int pendingPops;
 
-    public DayNavHost(Context ctx, long hostNode, String title, boolean adaptive,
-            float tileMinDp) {
+    /** `form`: 0 a stack at every size, 1 a menu host whose rows dock from `dockMinDp`, 2 a
+     *  menu host whose rows stay docked (the app pinned a split). */
+    public DayNavHost(Context ctx, long hostNode, String title, int form, float dockMinDp,
+            boolean dockButton, String menuLabel) {
         super(ctx);
         setOrientation(VERTICAL);
         this.hostNode = hostNode;
         this.rootTitle = title;
         this.prefix = "day-nav-" + hostNode + "-";
+        this.pinnedDock = form == 2;
+        this.dockMinDp = dockMinDp;
+        this.dockButton = dockButton;
+        this.menuLabel = menuLabel;
 
         toolbar = new MaterialToolbar(ctx);
         windowBar = new WindowBar(toolbar);
@@ -209,11 +248,14 @@ public class DayNavHost extends LinearLayout {
         toolbar.setTitle(title);
         toolbar.setNavigationOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
+                // At a destination's root the icon is the menu button, not a back.
+                if (drawer != null && titles.size() <= 1) {
+                    toggleMenu();
+                    return;
+                }
                 if (titles.isEmpty()) return;
                 if (guarded) {
                     // Route through Rust's guard instead of popping (docs/navigation.md).
-                    DayBridge.nativeOnEvent(hostNode, DayBridge.K_NAV_BACK, 0.0, null);
-                } else if (split != null && titles.size() == 1) {
                     DayBridge.nativeOnEvent(hostNode, DayBridge.K_NAV_BACK, 0.0, null);
                 } else {
                     // Pop natively (animated); the back-stack listener reports it to Rust.
@@ -240,78 +282,83 @@ public class DayNavHost extends LinearLayout {
 
         pages = new FrameLayout(ctx);
         pages.setId(containerId);
-        listContainerId = View.generateViewId();
-        View content;
-        if (adaptive) {
-            listPane = new FrameLayout(ctx);
-            listPane.setId(listContainerId);
-            // The pane is a column so an inline search field can sit above the list inside it
-            // (see setSearch); the list itself takes the remaining height.
-            listColumn = new LinearLayout(ctx);
-            listColumn.setOrientation(VERTICAL);
-            listColumn.addView(listPane, new LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            split = new androidx.slidingpanelayout.widget.SlidingPaneLayout(ctx) {
-                @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
-                    super.onLayout(changed, l, t, r, b);
-                    // A child's remeasure can change isSlideable without changing this
-                    // view's bounds. OnLayoutChangeListener misses that pass, leaving a
-                    // compact destination with tiled chrome (and no Up button).
-                    syncPresentation();
-                    syncPane(depth());
-                    syncSectionBack();
-                }
-            };
-            // The navigation model owns which pane is visible. A free pane drag can
-            // otherwise reveal the feed list without popping its logical destination.
-            split.setLockMode(androidx.slidingpanelayout.widget.SlidingPaneLayout.LOCK_MODE_LOCKED);
-            // A fixed-width list beside a weighted detail. SlidingPaneLayout tiles them when
-            // both minimum widths fit and overlaps them when they do not — the whole adaptive
-            // decision, made by the platform at measure time (docs/size-classes.md).
-            float density = ctx.getResources().getDisplayMetrics().density;
-            androidx.slidingpanelayout.widget.SlidingPaneLayout.LayoutParams lp =
-                    new androidx.slidingpanelayout.widget.SlidingPaneLayout.LayoutParams(
-                            Math.round(NAV_SIDEBAR_DP * density),
-                            ViewGroup.LayoutParams.MATCH_PARENT);
-            split.addView(listColumn, lp);
-            // The detail pane carries a REAL width, not `0dp + weight`. SlidingPaneLayout
-            // decides whether it can tile by measuring children at their LayoutParams width
-            // Before weights are distributed, so a zero-width detail always "fits" — a portrait
-            // handset tiled a 280dp list beside a sliver of detail instead of stacking.
-            // (`setMinimumWidth` does not help either; the layout reads the params, not the
-            // view's minimum.) The weight still does its job once tiling is chosen, expanding
-            // the detail to fill the rest.
-            //
-            // The two widths sum to `tileMinDp` — Day's own Compact/Medium boundary, passed in
-            // from the day-spec breakpoint table — so the platform's measure-time answer and
-            // Day's table agree on where a phone stops being a phone by construction
-            // (docs/size-classes.md).
-            androidx.slidingpanelayout.widget.SlidingPaneLayout.LayoutParams dp =
-                    new androidx.slidingpanelayout.widget.SlidingPaneLayout.LayoutParams(
-                            Math.round((tileMinDp - NAV_SIDEBAR_DP) * density),
-                            ViewGroup.LayoutParams.MATCH_PARENT);
-            dp.weight = 1f;
-            split.addView(pages, dp);
-            content = split;
-        } else {
-            // A permanent stack: pages only, no list pane, no tiling decision to observe.
-            listPane = null;
-            listColumn = null;
-            split = null;
-            content = pages;
-        }
         // Day owns the outer host view. AndroidX owns this inner container and all its
         // page transactions, including their removal when the complete host is released.
         ownerSlot = new FrameLayout(ctx);
         ownerSlot.setId(View.generateViewId());
         owner = new StackFragment();
         owner.host = this;
-        owner.content = content;
+        owner.content = pages;
         owners = ((FragmentActivity) ctx).getSupportFragmentManager();
         owners.beginTransaction().setReorderingAllowed(true).add(ownerSlot, owner, null)
                 .commitAllowingStateLoss();
-        content = ownerSlot;
-        lastSlideable = true;
+        final float density = ctx.getResources().getDisplayMetrics().density;
+        if (form != 0) {
+            listPane = new FrameLayout(ctx);
+            // A column, so an inline search field can sit above the rows (see setSearch).
+            listColumn = new LinearLayout(ctx);
+            listColumn.setOrientation(VERTICAL);
+            listColumn.addView(listPane, new LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            if (DayActivity.edgeToEdge) listColumn.setPadding(0, DayActivity.statusInsetPx, 0, 0);
+            chrome = new LinearLayout(ctx);
+            chrome.setOrientation(VERTICAL);
+            dockSlot = new FrameLayout(ctx);
+            LinearLayout body = new LinearLayout(ctx);
+            body.setOrientation(HORIZONTAL);
+            body.addView(dockSlot, new LayoutParams(
+                    Math.round(DOCK_MIN_DP * density), ViewGroup.LayoutParams.MATCH_PARENT));
+            body.addView(chrome, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            drawer = new androidx.drawerlayout.widget.DrawerLayout(ctx) {
+                @Override protected void onMeasure(int w, int h) {
+                    // DrawerLayout refuses anything but exact sizes, and a host can be asked
+                    // what it would like before Day places it.
+                    super.onMeasure(
+                            MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(w), MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(h), MeasureSpec.EXACTLY));
+                }
+                @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+                    super.onLayout(changed, l, t, r, b);
+                    // The host's width decides where the rows go. Moving them is a change to
+                    // the hierarchy, so it waits for this pass to finish.
+                    if (wantsDock() != docked || dockWidthPx() != dockSlot.getLayoutParams().width) {
+                        postDock();
+                    }
+                }
+            };
+            // Material 3's scrim: 32% of the scrim role, where the framework's own is 60% black.
+            drawer.setScrimColor(0x52000000);
+            drawer.addView(body, new androidx.drawerlayout.widget.DrawerLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            sheet = new com.google.android.material.navigation.NavigationView(ctx);
+            androidx.drawerlayout.widget.DrawerLayout.LayoutParams sp =
+                    new androidx.drawerlayout.widget.DrawerLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            sp.gravity = android.view.Gravity.START;
+            drawer.addView(sheet, sp);
+            drawer.addDrawerListener(new androidx.drawerlayout.widget.DrawerLayout.SimpleDrawerListener() {
+                @Override public void onDrawerOpened(View v) {
+                    syncDrawerBack();
+                }
+                @Override public void onDrawerClosed(View v) {
+                    syncDrawerBack();
+                    // The rows keep the keyboard no longer than they are on screen.
+                    DayKeyboard.endEditing(listColumn);
+                }
+                @Override public void onDrawerStateChanged(int state) {
+                    syncDrawerBack();
+                }
+            });
+            addView(drawer, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        } else {
+            // A permanent stack: pages only, no rows to place.
+            listPane = null;
+            listColumn = null;
+            dockSlot = null;
+            sheet = null;
+            drawer = null;
+            chrome = this;
+        }
 
         if (DayActivity.edgeToEdge) {
             // Immersive (docs/layout.md): the page container fills the host and the app bar
@@ -328,17 +375,17 @@ public class DayNavHost extends LinearLayout {
                 }
             });
             FrameLayout overlay = new FrameLayout(ctx);
-            overlay.addView(content, new FrameLayout.LayoutParams(
+            overlay.addView(ownerSlot, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             overlay.addView(appBar, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            addView(overlay, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            chrome.addView(overlay, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         } else {
-            addView(appBar, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            chrome.addView(appBar, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
-            addView(content, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            chrome.addView(ownerSlot, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         }
-        if (split != null) {
+        if (drawer != null) {
             sectionBackCallback = new OnBackPressedCallback(false) {
                 @Override public void handleOnBackPressed() {
                     DayBridge.nativeOnEvent(hostNode, DayBridge.K_NAV_BACK, 0.0, null);
@@ -346,6 +393,9 @@ public class DayNavHost extends LinearLayout {
             };
             ((FragmentActivity) ctx).getOnBackPressedDispatcher()
                     .addCallback(sectionBackCallback);
+            // Where the rows start: the window's width stands in for the host's until the
+            // first layout, so a tablet never opens on a drawer it then has to dock.
+            applyDock();
         }
         syncChrome();
     }
@@ -451,6 +501,10 @@ public class DayNavHost extends LinearLayout {
         if (sectionBackCallback != null) sectionBackCallback.remove();
         if (guardCallback != null) guardCallback.remove();
         if (searchBackCallback != null) searchBackCallback.remove();
+        if (drawerBackCallback != null) {
+            drawerBackCallback.remove();
+            drawerBackCallback = null;
+        }
         frags.clear();
         pendingPages.clear();
         queuedMoves = 0;
@@ -484,13 +538,10 @@ public class DayNavHost extends LinearLayout {
      * `resync`, the one place the stack depth is reconciled, so every route in — push, pop,
      * predictive-back — obeys the same rule.
      */
-    /** Stacked (one pane at a time)? A plain stack host always is; an adaptive host asks its
-     *  SlidingPaneLayout, whose measure pass owns the answer (docs/size-classes.md). */
+    /** A stack whose root page is its list? A menu host never is: its rows live in the menu
+     *  and a destination is always on screen. */
     private boolean stacked() {
-        // Before the first measure, isSlideable is false even on a phone. Use the
-        // same conservative stacked default as the model until onLayout reports
-        // the actual presentation, then keep all chrome on that settled answer.
-        return split == null || lastSlideable;
+        return drawer == null;
     }
 
     /** Navigation controls must not inherit the root search area's scroll offset.
@@ -561,25 +612,6 @@ public class DayNavHost extends LinearLayout {
         if (searchShowing()) searchView.hide();
     }
 
-    /**
-     * Slide back to the list once the stack is empty.
-     *
-     * `push` opens the detail pane. Every return to the root explicitly closes it,
-     * including model-driven navigation and layout changes. Free pane dragging is locked:
-     * revealing the sidebar must also update the application's selected section.
-     *
-     * Tiled, both panes are on screen and there is nothing to slide.
-     */
-    private void syncPane(int depth) {
-        // Unconditional, not `if (isOpen())`: `push` opens the pane with an ANIMATION, and a pop
-        // that lands while it is still sliding sees `isOpen() == false` and would skip — leaving
-        // the slide to finish afterwards, ending open over an emptied detail container. `close`
-        // on an already-closed pane does nothing, so asking every time is the cheap correct rule.
-        if (depth == 0 && split != null && split.isSlideable()) {
-            split.close();
-        }
-    }
-
     private void resync() {
         if (released) return;
         int now = myEntries();
@@ -591,7 +623,7 @@ public class DayNavHost extends LinearLayout {
         }
         while (knownEntries > now) {
             knownEntries--;
-            int index = knownEntries + 1 + (split != null ? 1 : 0);
+            int index = knownEntries + 1 + (drawer != null ? 1 : 0);
             final PageFragment popped = index < frags.size() ? frags.get(index) : null;
             if (!titles.isEmpty()) titles.remove(titles.size() - 1);
             if (!immersives.isEmpty()) immersives.remove(immersives.size() - 1);
@@ -610,7 +642,6 @@ public class DayNavHost extends LinearLayout {
             }
         }
         knownEntries = now;
-        syncPane(depth());
         syncChrome();
     }
 
@@ -621,14 +652,132 @@ public class DayNavHost extends LinearLayout {
     /** Whether a system back would do something here — pop a page, or ask an armed guard —
      *  rather than fall through to the activity (DayBridge.nativeBack). */
     boolean canBack() {
-        return guarded || myEntries() > 0 || (stacked() && depth() > 0);
+        if (guarded || myEntries() > 0) return true;
+        if (drawer == null) return depth() > 0;
+        return menuOpen() || (sectionBack && depth() == 1);
     }
 
     private void syncSectionBack() {
         if (sectionBackCallback != null) {
-            sectionBackCallback.setEnabled(isShown() && stacked() && !guarded
+            sectionBackCallback.setEnabled(isShown() && sectionBack && !guarded
                     && titles.size() == 1 && myEntries() == 0);
         }
+    }
+
+    /** `NavPatch::SectionBack`: whether a back at the shown destination's root returns to the
+     *  home destination (Rust decides which one that is). */
+    void setSectionBack(boolean on) {
+        sectionBack = on;
+        syncSectionBack();
+    }
+
+    /** `NavPatch::SidebarYields`: the shown destination brings panes of its own, so the rows
+     *  stay behind the menu button at every width. */
+    void setSidebarYields(boolean on) {
+        if (yields == on) return;
+        yields = on;
+        postDock();
+    }
+
+    /** `NavPatch::RowActivated`: a row was picked, so a menu over the page closes. */
+    void rowActivated() {
+        if (drawer != null && !docked) drawer.closeDrawer(sheet);
+    }
+
+    /** The menu button, and dayscript's `toolbar: day::sidebar_toggle`: open or close the
+     *  drawer, or show or hide the docked rows. False on a host with no menu. */
+    boolean toggleMenu() {
+        if (drawer == null) return false;
+        if (docked) {
+            dockHidden = !dockHidden;
+            dockSlot.setVisibility(dockHidden ? GONE : VISIBLE);
+            syncChrome();
+        } else if (drawer.isDrawerOpen(sheet)) {
+            drawer.closeDrawer(sheet);
+        } else {
+            DayKeyboard.endEditing(pages);
+            drawer.openDrawer(sheet);
+        }
+        return true;
+    }
+
+    /** The drawer is open over the page, or on its way there. */
+    private boolean menuOpen() {
+        return drawer != null && !docked && drawer.isDrawerVisible(sheet);
+    }
+
+    private void syncDrawerBack() {
+        boolean open = menuOpen() && isShown() && !released;
+        if (open == (drawerBackCallback != null)) return;
+        if (!open) {
+            drawerBackCallback.remove();
+            drawerBackCallback = null;
+            return;
+        }
+        drawerBackCallback = new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                drawer.closeDrawer(sheet);
+            }
+        };
+        ((FragmentActivity) getContext()).getOnBackPressedDispatcher()
+                .addCallback(drawerBackCallback);
+    }
+
+    /** Should the rows be docked beside the page now? */
+    private boolean wantsDock() {
+        if (yields) return false;
+        if (pinnedDock) return true;
+        return hostWidthDp() >= dockMinDp;
+    }
+
+    /** The host's width, dp; the window's until the first layout. */
+    private float hostWidthDp() {
+        return getWidth() > 0
+                ? getWidth() / getResources().getDisplayMetrics().density
+                : getResources().getConfiguration().screenWidthDp;
+    }
+
+    /** The docked rows' width: three tenths of the host, held between Material's compact
+     *  drawer and its 360dp container. */
+    private int dockWidthPx() {
+        float dp = Math.max(DOCK_MIN_DP, Math.min(DOCK_MAX_DP, hostWidthDp() * 0.3f));
+        return Math.round(dp * getResources().getDisplayMetrics().density);
+    }
+
+    private void postDock() {
+        if (dockPosted || released) return;
+        dockPosted = true;
+        post(() -> {
+            dockPosted = false;
+            applyDock();
+        });
+    }
+
+    /** Put the rows where the width says: in the dock beside the page, or in the drawer's
+     *  sheet. One view moves; the rows inside it are the same views either way. */
+    private void applyDock() {
+        if (drawer == null || released) return;
+        boolean dock = wantsDock();
+        ViewGroup home = dock ? dockSlot : sheet;
+        if (listColumn.getParent() != home) {
+            if (dock) drawer.closeDrawer(sheet, false);
+            ViewGroup from = (ViewGroup) listColumn.getParent();
+            if (from != null) from.removeView(listColumn);
+            home.addView(listColumn, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        if (dock != docked) {
+            docked = dock;
+            dockHidden = false;
+        }
+        int width = dockWidthPx();
+        ViewGroup.LayoutParams lp = dockSlot.getLayoutParams();
+        if (lp.width != width) {
+            lp.width = width;
+            dockSlot.setLayoutParams(lp);
+        }
+        dockSlot.setVisibility(docked && !dockHidden ? VISIBLE : GONE);
+        syncChrome();
     }
 
     private final Runnable updateBack = this::syncBack;
@@ -636,6 +785,7 @@ public class DayNavHost extends LinearLayout {
     private void syncBack() {
         if (released || owners.isDestroyed()) return;
         syncSectionBack();
+        if (drawer != null) syncDrawerBack();
         if (guardCallback != null) guardCallback.setEnabled(guarded && isShown());
         if (searchBackCallback != null) searchBackCallback.setEnabled(searchShowing() && isShown());
         refreshBackOwner();
@@ -661,6 +811,15 @@ public class DayNavHost extends LinearLayout {
         syncSectionBack();
         updateBackAfterLayout();
         DayBridge.navHostAttached(this);
+    }
+
+    /** A host that attached while its window was not visible (the app started with the screen
+     *  off) is not shown, so it left the window's docked bar in place; it claims the bar once
+     *  the window shows. navHostAttached keeps every rule it has: an owner already in place
+     *  stays, and a host on a hidden tab page is still not shown and still declines. */
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (visibility == VISIBLE && toolbarRoot == null) DayBridge.navHostAttached(this);
     }
 
     @Override protected void onDetachedFromWindow() {
@@ -719,7 +878,9 @@ public class DayNavHost extends LinearLayout {
         if (searchField != null) {
             return; // already installed
         }
-        if (hidesOnScroll && !DayActivity.edgeToEdge) {
+        // A menu host's rows are a menu, not a page under the app bar: its field stays pinned
+        // over them, in the drawer and in the dock.
+        if (hidesOnScroll && !DayActivity.edgeToEdge && drawer == null) {
             installScrollingSearch(id, prompt, text);
             syncSearchVisibility(depth());
             if (initiallyHidden) {
@@ -730,13 +891,8 @@ public class DayNavHost extends LinearLayout {
             }
             return;
         }
-        TextInputLayout box = new TextInputLayout(getContext(), null,
-                com.google.android.material.R.attr.textInputOutlinedStyle);
-        box.setHint(prompt == null ? "" : prompt);
-        box.setEndIconMode(TextInputLayout.END_ICON_CLEAR_TEXT);
-        box.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
-        TextInputEditText edit = new TextInputEditText(box.getContext());
-        edit.setSingleLine(true);
+        TextInputLayout box = DayBridge.makeSearchBox(getContext(), prompt);
+        EditText edit = box.getEditText();
         edit.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
         if (text != null && !text.isEmpty()) {
@@ -769,14 +925,12 @@ public class DayNavHost extends LinearLayout {
             if (keyboard != null) keyboard.hideSoftInputFromWindow(v.getWindowToken(), 0);
             return true;
         });
-        box.addView(edit, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
         int pad = (int) TypedValue.applyDimension(
                 TypedValue.COMPLEX_UNIT_DIP, 12f, getResources().getDisplayMetrics());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(pad, pad / 2, pad, pad / 2);
+        // Over a menu's rows the field starts where their indicator does, 12dp in and down.
+        lp.setMargins(pad, listColumn != null ? pad : pad / 2, pad, pad / 2);
         box.setLayoutParams(lp);
         searchLayout = box;
         searchField = box;
@@ -927,7 +1081,7 @@ public class DayNavHost extends LinearLayout {
         searchEdit = edit;
     }
 
-    /** The root list the search filters: the list pane of an adaptive host, else the pages. */
+    /** The root list the search filters: a menu host's rows, else the pages. */
     private View rootList() {
         return listPane != null ? listPane : pages;
     }
@@ -1700,7 +1854,8 @@ public class DayNavHost extends LinearLayout {
         /** A toggle's state, drawn as the glyph's opacity: full when on, dimmed when off. */
         static void paintToggle(MenuItem it) {
             android.graphics.drawable.Drawable d = it.getIcon();
-            if (d != null) d.setAlpha(it.isChecked() ? 255 : 110);
+            // 60%, not the 43% it was: at that the glyph read as a disabled action.
+            if (d != null) d.setAlpha(it.isChecked() ? 255 : 153);
         }
 
         private static void checkSegment(List<MenuItem> segments, int idx) {
@@ -1907,37 +2062,101 @@ public class DayNavHost extends LinearLayout {
         return fallback;
     }
 
-    /** The list pane's width, dp (docs/size-classes.md). */
+    /** The docked rows' narrowest and widest, dp: Material's compact drawer and its
+     *  navigation-drawer container width. */
+    private static final float DOCK_MIN_DP = 280f;
+    private static final float DOCK_MAX_DP = 360f;
+    /** The search field's width beside tiled chrome, dp. */
     private static final float NAV_SIDEBAR_DP = 280f;
 
+    /** Whether the app bar shows its scrolled tone (liftFor). */
+    private boolean barLifted;
+
     /**
-     * Report the platform's own presentation decision to Rust (docs/size-classes.md).
-     *
-     * `isSlideable` is SlidingPaneLayout's answer to "did both panes fit?", settled during
-     * measure. Day does not compute it and must not override it — it reconciles the model to what
-     * the platform already did, which for a selector means the split-with-nothing-selected rule.
-     * Only real changes are emitted; layout runs constantly.
+     * A page's own scroll view moved (DayBridge.makeScroll): tone the app bar over it.
+     * `AppBarLayout` lifts for a scrolling child of its coordinator, and a Day page scrolls
+     * inside a view of its own further down, so the bar never left its resting color.
      */
-    private void syncPresentation() {
-        if (split == null) return; // a permanent stack has nothing to observe or report
-        boolean slideable = split.isSlideable();
-        if (slideable == lastSlideable) return;
-        lastSlideable = slideable;
-        // Chrome differs: a visible list needs no up-arrow to get back to it, and the inline
-        // search field filters a list that is now always on screen.
-        syncChrome();
-        // num 1.0 = split (both panes), 0.0 = stacked.
-        DayBridge.nativeOnEvent(hostNode, DayBridge.K_NAV_PRESENTATION, slideable ? 0.0 : 1.0, null);
+    static void pageScrolled(View scroller, int y) {
+        for (android.view.ViewParent p = scroller.getParent(); p != null; p = p.getParent()) {
+            if (p instanceof DayNavHost) {
+                ((DayNavHost) p).liftFor(scroller, y);
+                return;
+            }
+        }
+    }
+
+    /** Material's top app bar: surface at rest, surfaceContainer once content has scrolled
+     *  under it. Only the scroller that reaches the bar decides; one further down the page
+     *  (a list inside a card) leaves the bar alone. */
+    private void liftFor(View scroller, int y) {
+        if (appBar == null || appBar.getHeight() == 0 || (DayActivity.edgeToEdge && topImmersive())) return;
+        int[] at = new int[2], bar = new int[2];
+        scroller.getLocationInWindow(at);
+        appBar.getLocationInWindow(bar);
+        float slop = 8 * getResources().getDisplayMetrics().density;
+        if (at[1] > bar[1] + appBar.getHeight() + slop) return;
+        setBarLifted(y > 0);
+    }
+
+    private void setBarLifted(boolean lifted) {
+        if (barLifted == lifted || appBar == null) return;
+        barLifted = lifted;
+        int from = themeColor(com.google.android.material.R.attr.colorSurface, 0xFFFFFFFF);
+        int to = themeColor(com.google.android.material.R.attr.colorSurfaceContainer, 0xFFF3EDF7);
+        android.animation.ValueAnimator tone = android.animation.ValueAnimator.ofObject(
+                new android.animation.ArgbEvaluator(), lifted ? from : to, lifted ? to : from);
+        tone.setDuration(150);
+        tone.addUpdateListener(a -> appBar.setBackgroundColor((Integer) a.getAnimatedValue()));
+        tone.start();
+    }
+
+    /** After the page on screen changed: the bar's tone follows the scroll position of the
+     *  page now under it. */
+    private void refreshLift() {
+        post(() -> {
+            if (pages == null) return;
+            View scroller = firstScroller(pages, 6);
+            setBarLifted(scroller != null && scroller.isShown() && scroller.getScrollY() > 0);
+        });
+    }
+
+    private static View firstScroller(View v, int depth) {
+        if (v instanceof android.widget.ScrollView && v.isShown()) return v;
+        if (depth == 0 || !(v instanceof ViewGroup)) return null;
+        ViewGroup g = (ViewGroup) v;
+        for (int i = g.getChildCount() - 1; i >= 0; i--) {
+            View found = firstScroller(g.getChildAt(i), depth - 1);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private void syncChrome() {
         // Selection-only transactions intentionally do not enter FragmentManager history.
         // Reconcile search/scrolling here too, on EVERY navigation path, not just resync().
         syncSearchVisibility(depth());
+        refreshLift();
         toolbar.setTitle(titles.isEmpty() ? rootTitle : titles.get(titles.size() - 1));
-        // The tiled base section has its list alongside it. Nested pages still need Up
-        // to return to that section; compact pages always need it to reach the root.
-        showUpArrow(!titles.isEmpty() && (stacked() || titles.size() > 1));
+        if (drawer == null) {
+            showUpArrow(!titles.isEmpty());
+        } else if (titles.size() > 1) {
+            // A page pushed inside a destination goes back up to it.
+            showUpArrow(true);
+        } else {
+            // A destination's root wears the menu button (docs/navigation.md "The navigation
+            // menu"): it opens the drawer, or hides and shows the docked rows where the app
+            // left that button on.
+            showMenuButton(!docked || dockButton);
+        }
+        if (drawer != null) {
+            // The drawer opens from a destination's root only: its edge swipe on a pushed page
+            // would compete with the page's own back gesture, and docked rows have no sheet.
+            int lock = docked || titles.size() > 1
+                    ? androidx.drawerlayout.widget.DrawerLayout.LOCK_MODE_LOCKED_CLOSED
+                    : androidx.drawerlayout.widget.DrawerLayout.LOCK_MODE_UNLOCKED;
+            if (drawer.getDrawerLockMode(sheet) != lock) drawer.setDrawerLockMode(lock, sheet);
+        }
         // Edge-to-edge mode: per-page chrome (docs/navigation.md). An immersive page keeps the
         // floating scrim bar over full-bleed content; unmarked pages get a solid surface bar,
         // which also backs the status-bar area (the app bar carries the status inset as padding).
@@ -1986,14 +2205,19 @@ public class DayNavHost extends LinearLayout {
         PageFragment f = new PageFragment(page);
         frags.add(f);
         if (frags.size() == 1) {
+            if (drawer != null) {
+                // A menu host's first page is the Pane::Sidebar page, the rows. A plain child
+                // of the list pane, never a fragment: the pane moves between the drawer and the
+                // dock, and no transaction ever replaces what is in it.
+                clearMenuInset(page);
+                listPane.addView(page);
+                return;
+            }
             rootImmersive = page instanceof DayFixed && ((DayFixed) page).immersivePage;
             syncChrome();
-            // The first page. Adaptive host: the Pane::Sidebar page, the list pane's permanent
-            // occupant in both presentations. Plain stack host: its root page, which lives in
-            // the pages container — there is no list pane at all.
-            int container = split != null ? listContainerId : containerId;
+            // A plain stack host's root page, which lives in the pages container.
             fm.beginTransaction().setReorderingAllowed(true)
-                    .add(container, f).commitNowAllowingStateLoss();
+                    .add(containerId, f).commitNowAllowingStateLoss();
         } else {
             page.setVisibility(View.GONE);
             pages.addView(page);
@@ -2025,17 +2249,31 @@ public class DayNavHost extends LinearLayout {
         // A push another move follows lands at once (movePage). Its pop, which comes later
         // and by itself, still plays.
         boolean forward = !skip && queuedMoves == 0;
-        top.setEnterTransition(forward ? new MaterialSharedAxis(MaterialSharedAxis.X, true) : null);
-        top.setReturnTransition(skip ? null : new MaterialSharedAxis(MaterialSharedAxis.X, false));
-        prev.setExitTransition(forward ? new MaterialSharedAxis(MaterialSharedAxis.X, true) : null);
-        prev.setReenterTransition(skip ? null : new MaterialSharedAxis(MaterialSharedAxis.X, false));
+        // A menu host's first level is its selected destination, not a push: a peer of the one
+        // it replaces. Material moves between peers with a fade through, and the first
+        // destination of all simply appears with the window.
+        boolean destination = drawer != null && titles.isEmpty();
+        if (destination) {
+            boolean fade = forward && sectionShown;
+            sectionShown = true;
+            top.setEnterTransition(fade
+                    ? new com.google.android.material.transition.MaterialFadeThrough() : null);
+            top.setReturnTransition(null);
+            prev.setExitTransition(null);
+            rootImmersive = immersive;
+        } else {
+            top.setEnterTransition(forward ? new MaterialSharedAxis(MaterialSharedAxis.X, true) : null);
+            top.setReturnTransition(skip ? null : new MaterialSharedAxis(MaterialSharedAxis.X, false));
+            prev.setExitTransition(forward ? new MaterialSharedAxis(MaterialSharedAxis.X, true) : null);
+            prev.setReenterTransition(skip ? null : new MaterialSharedAxis(MaterialSharedAxis.X, false));
+        }
         titles.add(title);
         immersives.add(immersive);
         androidx.fragment.app.FragmentTransaction transaction = fm.beginTransaction()
                 .setReorderingAllowed(true).replace(containerId, top);
-        // A selector's first destination is the currently selected section. Only
-        // nested pages (article reader, editor, etc.) belong to FragmentManager history.
-        if (split == null || titles.size() > 1) {
+        // The selected destination stays out of FragmentManager history. Only the pages
+        // pushed inside it (an article, an editor) are entries a back pops.
+        if (!destination) {
             owner.pushOrder.add(order);
             updateBackAfterLayout();
             transaction.addToBackStack(prefix + titles.size());
@@ -2044,9 +2282,6 @@ public class DayNavHost extends LinearLayout {
         // Execute now (commitNow can't take a back stack): the entry must be registered
         // before the next resync(), or the count mismatch reads as a phantom pop.
         fm.executePendingTransactions();
-        // Bring the detail forward. Tiled, this is a no-op — both panes are already visible.
-        // A plain stack host has no panes at all; its pages container is the only surface.
-        if (split != null) split.open();
         syncChrome();
     }
 
@@ -2064,10 +2299,10 @@ public class DayNavHost extends LinearLayout {
             nativePoppedPages.remove(0);
             return;
         }
-        if (split != null && titles.size() == 1 && myEntries() == 0) {
+        if (drawer != null && titles.size() == 1 && myEntries() == 0) {
+            // The selected destination is leaving for another one, which the next push shows.
             titles.clear();
             immersives.clear();
-            syncPane(0);
             syncChrome();
             return;
         }
@@ -2106,9 +2341,39 @@ public class DayNavHost extends LinearLayout {
                             .remove(f).commitNowAllowingStateLoss();
                 } else if (page.getParent() == pages) {
                     pages.removeView(page);
+                } else if (listPane != null && page.getParent() == listPane) {
+                    listPane.removeView(page);
                 }
                 break;
             }
+        }
+    }
+
+    /** A menu host's navigation icon at a destination's root: the menu button, which wears
+     *  Material's "menu open" glyph while it would hide docked rows. */
+    private void showMenuButton(boolean show) {
+        if (!show) {
+            showUpArrow(false);
+            return;
+        }
+        String glyph = docked && !dockHidden ? "day_nav_menu_open" : "day_nav_menu";
+        android.graphics.drawable.Drawable icon = DayBridge.drawableByName(getContext(), glyph);
+        if (icon != null) {
+            icon = icon.mutate();
+            icon.setTint(barGlyphColor());
+        }
+        toolbar.setNavigationIcon(icon);
+        toolbar.setNavigationContentDescription(menuLabel);
+    }
+
+    /** `makeNavMenu` pads its rows to clear an app bar floating over them (edge to edge). A
+     *  menu host's bar sits over the page column alone, so its rows start at the top. */
+    private static void clearMenuInset(View v) {
+        if (v instanceof com.google.android.material.navigation.NavigationView) {
+            v.setPadding(0, 0, 0, 0);
+        } else if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) clearMenuInset(g.getChildAt(i));
         }
     }
 

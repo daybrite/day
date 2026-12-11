@@ -58,6 +58,7 @@ mod bridge_kinds_parity {
             ("K_DEEPLINK", BridgeKind::Deeplink),
             ("K_DOCUMENT_OPENED", BridgeKind::DocumentOpened),
             ("K_SHARED_TEXT", BridgeKind::SharedText),
+            ("K_FOLD_CHANGED", BridgeKind::FoldChanged),
             ("K_PRESENT_BUTTON", BridgeKind::PresentButton),
             ("K_PRESENT_TEXT", BridgeKind::PresentText),
             ("K_PRESENT_DISMISSED", BridgeKind::PresentDismissed),
@@ -2460,7 +2461,7 @@ mod imp {
         static fn listSetSections(v: android.view.View, on: jboolean),
         static fn listPinnedCell(v: android.view.View) -> android.view.View,
         static fn localeTags() -> JString,
-        static fn makeButton(id: jlong, title: JString) -> android.view.View,
+        static fn makeButton(id: jlong, title: JString, kind: jint, icon_only: jboolean, destructive: jboolean) -> android.view.View,
         static fn makeCanvas(id: jlong) -> android.view.View,
         static fn makeContainer() -> android.view.View,
         static fn makeCover(node: jlong, half: jboolean, outside: jboolean) -> android.view.View,
@@ -2470,19 +2471,21 @@ mod imp {
         static fn makeImageBytes(bytes: jbyte[], mode: jint) -> android.view.View,
         static fn makeLabel(text: JString) -> android.view.View,
         static fn makeList(host_id: jlong, row_height_px: jint, selectable: jboolean, reorderable: jboolean, deletable: jboolean, delete_label: JString) -> android.view.View,
-        static fn makeNavHost(id: jlong, title: JString, adaptive: jboolean, tile_min_dp: jfloat) -> android.view.View,
+        static fn makeNavHost(id: jlong, title: JString, form: jint, dock_min_dp: jfloat, menu_button: jboolean, menu_label: JString) -> android.view.View,
         static fn makeNavMenu(id: jlong, joined_items: JString, joined_icons: JString, joined_sections: JString) -> android.view.View,
         static fn makeNavPage(id: jlong, immersive: jboolean) -> android.view.View,
-        static fn makeNavSuite(id: jlong, initial: jint) -> android.view.View,
+        static fn makeNavSuite(id: jlong, initial: jint, menu_label: JString) -> android.view.View,
         static fn makeProgress(determinate: jboolean, fraction: jdouble) -> android.view.View,
         static fn makeScroll(horizontal: jboolean, flags: jint, snap_px: jfloat, node: jlong) -> android.view.View,
         static fn makeSlider(id: jlong, value: jdouble, min: jdouble, max: jdouble) -> android.view.View,
-        static fn makeTextField(id: jlong, value: JString, placeholder: JString) -> android.view.View,
+        static fn makeTextField(id: jlong, value: JString, placeholder: JString, label: JString) -> android.view.View,
+        static fn setTextFieldLabel(v: android.view.View, label: JString),
         static fn makeToggle(id: jlong, value: jboolean, enabled: jboolean) -> android.view.View,
         static fn makeTree(id: jlong, height: jint, selectable: jboolean) -> android.view.View,
         static fn markNavChromePage(page: android.view.View),
         static fn measureHeight(v: android.view.View) -> jint,
         static fn measureHeightForWidth(v: android.view.View, w_px: jint) -> jint,
+        static fn measureWidthForWidth(v: android.view.View, w_px: jint) -> jint,
         static fn measureText(text: JString, size: jdouble, weight: jint, italic: jboolean, family: JString) -> JString,
         static fn measureWidth(v: android.view.View) -> jint,
         static fn mountSettled(),
@@ -2492,7 +2495,11 @@ mod imp {
         static fn navPop(host: android.view.View),
         static fn navPush(host: android.view.View, title: JString, immersive: jboolean),
         static fn navSave(key: JString, value: JString),
+        static fn navRowActivated(host: android.view.View),
         static fn navSetGuard(host: android.view.View, on: jboolean),
+        static fn navSetSectionBack(host: android.view.View, on: jboolean),
+        static fn navSetSidebarYields(host: android.view.View, on: jboolean),
+        static fn navToggleMenu(host: android.view.View) -> jboolean,
         static fn navSetTitle(host: android.view.View, title: JString),
         static fn navTake(key: JString) -> JString,
         static fn openUrl(url: JString),
@@ -2550,6 +2557,7 @@ mod imp {
         static fn setLabelSecondary(v: android.view.View, on: jboolean),
         static fn setLabelSingleLine(view: android.view.View),
         static fn setLabelParagraph(view: android.view.View, max_lines: jint, truncation: jint, letter_spacing: jfloat, line_height: jfloat),
+        static fn setLabelRole(view: android.view.View, line_height: jfloat, letter_spacing: jfloat),
         static fn setLabelReportsSelection(view: android.view.View, node: jlong),
         static fn setLabelFeatures(view: android.view.View, features: JString),
         static fn setLauncherShortcuts(packed: JString),
@@ -3182,19 +3190,27 @@ mod imp {
         });
     }
 
-    /// Style a button in place through the bridge. The view stays a `MaterialButton`, so its
-    /// ripple, state overlays, focus and accessibility role are Material's, not ours.
-    pub fn apply_button_style(env: &mut Env, v: &Gref, style: day_spec::props::ButtonStyleSpec) {
+    /// `DayBridge.setButtonStyle`'s `kind` for a style, and the fill a tinted one carries
+    /// (docs/buttons.md "Emphasis on Android"): automatic is Material's filled tonal button,
+    /// bordered its outlined one, prominent its filled one, plain its text button.
+    fn button_kind(style: day_spec::props::ButtonStyleSpec) -> (i32, day_spec::Color) {
         use day_spec::props::ButtonStyleSpec as S;
-        let (kind, fill) = match style {
+        match style {
             S::Automatic => (0, day_spec::Color::CLEAR),
             S::Bordered => (1, day_spec::Color::CLEAR),
             S::Prominent => (2, day_spec::Color::CLEAR),
             S::Tinted(c) => (3, c.resolved()),
-            // Kind 4 drops Material's 88 dp minimum width and its wide insets (docs/buttons.md).
+            // Kind 4 drops Material's minimum width and its wide insets (docs/buttons.md).
             S::Compact => (4, day_spec::Color::CLEAR),
             S::Plain => (5, day_spec::Color::CLEAR),
-        };
+        }
+    }
+
+    /// Style a button in place through the bridge. The view stays a `MaterialButton`, so its
+    /// ripple, state overlays, focus and accessibility role are Material's, not ours.
+    pub fn apply_button_style(env: &mut Env, v: &Gref, style: day_spec::props::ButtonStyleSpec) {
+        use day_spec::props::ButtonStyleSpec as S;
+        let (kind, fill) = button_kind(style);
         let _ = java_in(env, |env| {
             DayBridge::setButtonStyle(env, v.as_obj(), kind, argb(fill), argb(S::on_tint(fill)))
         });
@@ -3529,6 +3545,41 @@ mod imp {
         })
     }
 
+    /// A `K_FOLD_CHANGED` payload (`left,top,right,bottom,width,height,vertical,half,separating`,
+    /// px against the day root) as a [`day_spec::Fold`] in points, `None` when empty or malformed.
+    fn parse_fold(text: &str, density: f64) -> Option<day_spec::Fold> {
+        let p: Vec<f64> = text
+            .split(',')
+            .filter_map(|s| s.trim().parse().ok())
+            .collect();
+        let [
+            left,
+            top,
+            right,
+            bottom,
+            width,
+            height,
+            vertical,
+            half,
+            separating,
+        ] = p[..]
+        else {
+            return None;
+        };
+        let d = if density > 0.0 { density } else { 1.0 };
+        Some(day_spec::Fold {
+            bounds: day_spec::Rect::new(left / d, top / d, (right - left) / d, (bottom - top) / d),
+            window: Size::new(width / d, height / d),
+            vertical: vertical != 0.0,
+            posture: if half == 0.0 {
+                day_spec::FoldPosture::Flat
+            } else {
+                day_spec::FoldPosture::HalfOpened
+            },
+            separating: separating != 0.0,
+        })
+    }
+
     // The wire table (day_spec::bridge) as const match patterns; the Java side's K_* constants
     // mirror these, and day-toolkit-material's parity test holds the two files together.
     const K_PRESSED: i32 = bridge::BridgeKind::Pressed as i32;
@@ -3559,6 +3610,7 @@ mod imp {
     const K_WINDOW_FOCUSED: i32 = bridge::BridgeKind::WindowFocused as i32;
     const K_APPEARANCE_CHANGED: i32 = bridge::BridgeKind::AppearanceChanged as i32;
     const K_REDUCE_MOTION_CHANGED: i32 = bridge::BridgeKind::ReduceMotionChanged as i32;
+    const K_FOLD_CHANGED: i32 = bridge::BridgeKind::FoldChanged as i32;
     const K_COVER_HIDDEN: i32 = bridge::BridgeKind::CoverHidden as i32;
     const K_LINK_ACTIVATED: i32 = bridge::BridgeKind::LinkActivated as i32;
     const K_TOOLBAR_CHANGED: i32 = bridge::BridgeKind::ToolbarChanged as i32;
@@ -3702,7 +3754,7 @@ mod imp {
                     Event::SearchChanged(text)
                 }
             }
-            // SlidingPaneLayout settled on a presentation; Day reconciles rather than drives.
+            // A nav host settled on a presentation; Day reconciles rather than drives.
             K_NAV_PRESENTATION => Event::NavPresentationChanged(if num >= 0.5 {
                 day_spec::props::NavPresentation::Split
             } else {
@@ -3889,6 +3941,14 @@ mod imp {
             // (docs/accessibility.md).
             K_REDUCE_MOTION_CHANGED => {
                 day_core::note_motion_changed();
+                return;
+            }
+            // The hinge crossing the window (docs/size-classes.md "Folds"), from Jetpack
+            // WindowManager; empty once none does.
+            K_FOLD_CHANGED => {
+                let text: String = string_of(env, jstr).ok().unwrap_or_default();
+                let d = DENSITY.with(std::cell::Cell::get);
+                day_core::set_window_fold(day_spec::WINDOW_NODE, parse_fold(&text, d));
                 return;
             }
             K_WINDOW_RESIZED => {
@@ -4282,26 +4342,52 @@ mod imp {
         }
     }
 
+    /// A semantic [`Font`]'s role in Material's type scale (docs/fonts.md "Android"): the
+    /// size in **sp**, the role's weight, its line height in sp and its tracking in sp.
+    /// `None` for a font with a size of its own.
+    ///
+    /// | Day | Material role | sp / line | weight |
+    /// |---|---|---|---|
+    /// | `LargeTitle` | headlineLarge | 32 / 40 | 400 |
+    /// | `Title` | headlineMedium | 28 / 36 | 400 |
+    /// | `Title2`, `Title3` | titleLarge | 22 / 28 | 400 |
+    /// | `Headline` | titleMedium | 16 / 24 | 500 |
+    /// | `Body`, `Callout` | bodyLarge | 16 / 24 | 400 |
+    /// | `Subheadline`, `Footnote` | bodyMedium | 14 / 20 | 400 |
+    /// | `Caption` | bodySmall | 12 / 16 | 400 |
+    /// | `Caption2` | labelSmall | 11 / 16 | 500 |
+    ///
+    /// Material has eight sizes where the semantic set names eleven, so neighbors share a
+    /// role: the two that differ by a point on Apple's scale land on the same step here.
+    #[must_use]
+    pub fn font_role(f: Font) -> Option<(f32, day_spec::FontWeight, f32, f32)> {
+        use day_spec::FontWeight::{Medium, Regular};
+        Some(match f {
+            Font::LargeTitle => (32.0, Regular, 40.0, 0.0),
+            Font::Title => (28.0, Regular, 36.0, 0.0),
+            Font::Title2 | Font::Title3 => (22.0, Regular, 28.0, 0.0),
+            Font::Headline => (16.0, Medium, 24.0, 0.15),
+            Font::Body | Font::Callout => (16.0, Regular, 24.0, 0.5),
+            Font::Subheadline | Font::Footnote => (14.0, Regular, 20.0, 0.25),
+            Font::Caption => (12.0, Regular, 16.0, 0.4),
+            Font::Caption2 => (11.0, Medium, 16.0, 0.5),
+            Font::System(_) | Font::Custom(..) => return None,
+        })
+    }
+
     /// Size (in **sp**, which scales with Settings ▸ Display ▸ Font size, the Android
-    /// accessibility text scale) + the style's inherent weight for a logical [`Font`]. Mobile
-    /// scale, aligned with iOS. Public for standalone pieces (docs/extending.md), which resolve
-    /// the same scale.
+    /// accessibility text scale) + the style's inherent weight for a logical [`Font`]:
+    /// Material's type scale ([`font_role`]). Public for standalone pieces
+    /// (docs/extending.md), which resolve the same scale.
     #[must_use]
     pub fn font_style(f: Font) -> (f32, day_spec::FontWeight) {
-        use day_spec::FontWeight::{Regular, Semibold};
-        match f {
-            Font::LargeTitle => (34.0, Regular),
-            Font::Title => (28.0, Regular),
-            Font::Title2 => (22.0, Regular),
-            Font::Title3 => (20.0, Regular),
-            Font::Headline => (17.0, Semibold),
-            Font::Subheadline => (15.0, Regular),
-            Font::Body => (17.0, Regular),
-            Font::Callout => (16.0, Regular),
-            Font::Footnote => (13.0, Regular),
-            Font::Caption => (12.0, Regular),
-            Font::Caption2 => (11.0, Regular),
-            Font::System(pt) | Font::Custom(_, pt) => (pt as f32, Regular),
+        match (font_role(f), f) {
+            (Some((sp, weight, ..)), _) => (sp, weight),
+            (None, Font::System(pt) | Font::Custom(_, pt)) => {
+                (pt as f32, day_spec::FontWeight::Regular)
+            }
+            // `font_role` answers every semantic font; this arm keeps the match total.
+            (None, _) => (16.0, day_spec::FontWeight::Regular),
         }
     }
 
@@ -4341,10 +4427,11 @@ mod imp {
         (sp, weight, spec.italic, spec.tabular)
     }
 
-    /// A label's whole font (`LabelProps::font`, `LabelPatch::Font`): size, weight, slant, the
+    /// A label's whole font (`LabelProps::font`, `LabelPatch::Font`), and a text area's
+    /// (`TextAreaProps::font`), since an `EditText` is a `TextView`: size, weight, slant, the
     /// family (a bundled one, or Android's `monospace` alias for `FontSpec::monospace`) and
     /// the OpenType features (`tnum`, `smcp`, `onum`).
-    fn apply_label_font(env: &mut Env, view: &Gref, spec: day_spec::FontSpec) {
+    pub(crate) fn apply_label_font(env: &mut Env, view: &Gref, spec: day_spec::FontSpec) {
         let (sp, weight, italic, tabular) = font_params(spec);
         // A whole-label monospace ask rides the family parameter: "monospace" is Android's own
         // alias for the system fixed-pitch face, so this is the same request
@@ -4356,6 +4443,15 @@ mod imp {
         };
         let _ = java_in(env, |env| {
             DayBridge::setLabelFont(env, view.as_obj(), sp, weight, italic, &fam, tabular)
+        });
+        // The role's line height and tracking travel as ratios of its size, so a scaled
+        // semantic font (`FontSpec::scale`) keeps the role's proportions.
+        let (line, tracking) = font_role(spec.style)
+            .map_or((0.0, 0.0), |(size, _, line, tracking)| {
+                (line / size, tracking / size)
+            });
+        let _ = java_in(env, |env| {
+            DayBridge::setLabelRole(env, view.as_obj(), line, tracking)
         });
         // `setLabelFont` asks for tabular figures alone; small capitals or oldstyle figures
         // replace that with the whole list.
@@ -4416,6 +4512,21 @@ mod imp {
             })
             .collect::<Vec<_>>()
             .join("\u{1e}")
+    }
+
+    /// The sidebar's section headings, index-aligned with its rows and joined by U+001F: a
+    /// heading's text, "" for a row that continues its group, and U+001E alone for a section
+    /// with no heading, which the menu draws as a divider (`DayBridge.fillNavMenu`).
+    fn nav_sections_joined(sections: &[Option<String>]) -> String {
+        sections
+            .iter()
+            .map(|section| match section.as_deref() {
+                None => "",
+                Some("") => "\u{1e}",
+                Some(title) => title,
+            })
+            .collect::<Vec<_>>()
+            .join("\u{1f}")
     }
 
     fn argb_i32(c: day_spec::Color) -> i32 {
@@ -4850,10 +4961,19 @@ mod imp {
                 // menu items shown as actions: one bar per window, at every width, with what
                 // the bar cannot fit folding into its overflow.
                 | Cap::Toolbar
-                // A SlidingPaneLayout hosts every `nav(Sidebar)`, so two panes are
-                // available wherever they fit: a tablet, a foldable open, a phone in landscape
-                // if the widths allow (docs/size-classes.md).
+                // The menu host (DayNavHost) keeps a destination on screen and shows the rows
+                // docked beside it from 840dp, so two panes are available on a tablet and on a
+                // foldable open flat (docs/size-classes.md).
                 | Cap::NavSplit
+                // Narrower than that, and wherever a destination brings panes of its own, the
+                // rows are a modal navigation drawer behind the app bar's menu button
+                // (docs/navigation.md "The navigation menu").
+                | Cap::NavDrawer
+                // Settings rows as Material sets them (docs/forms.md "Rows by platform"): a
+                // control ends its row, and a text field carries the row's label as its own
+                // floating label.
+                | Cap::FormTrailing
+                | Cap::FieldLabel
                 | Cap::TextEditable
                 | Cap::TextSelectable
                 | Cap::TextSpellCheck
@@ -4892,10 +5012,9 @@ mod imp {
                 // place would lose NavigationView's rows and take the long press from
                 // their menus.
                 Cap::NavReorder => Support::Native,
-                // `Emulated`: SlidingPaneLayout decides at measure time whether both panes fit, so
-                // the platform owns the presentation and Day observes it through
-                // `Event::NavPresentationChanged` rather than pushing one in
-                // (docs/size-classes.md).
+                // `Emulated`: the host's own container decides how its rows show at each
+                // width, so Day never pushes a presentation in (docs/size-classes.md). A menu
+                // host is a split at every width and a navigation suite reports `Tabs` once.
                 Cap::NavRepresent => Support::Emulated,
                 // The display the primary window is on: one, however many are attached
                 // (docs/windows.md).
@@ -5093,7 +5212,8 @@ mod imp {
                     };
                     let height = match p.row_height {
                         RowHeight::Uniform(h) => h,
-                        RowHeight::Automatic => 36.0,
+                        // A touch target's height (Material's 48dp minimum).
+                        RowHeight::Automatic => 48.0,
                     };
                     let handle = with_env(|env| {
                         AHandle(bridge_view(env, "makeTree", |env| {
@@ -5118,7 +5238,8 @@ mod imp {
                     let d = DENSITY.with(std::cell::Cell::get);
                     let rowh = match p.row_height {
                         RowHeight::Uniform(h) => h,
-                        RowHeight::Automatic => 44.0,
+                        // Material's one-line list item.
+                        RowHeight::Automatic => 56.0,
                     };
                     let handle = with_env(|env| {
                         let del_label = jstr(env, &p.delete_label);
@@ -5159,9 +5280,12 @@ mod imp {
                     // holds the pages and drives them with `Select` instead of push/pop, the
                     // same contract `.tabSidebar` gives on iOS.
                     if p.presentation.rows_are_chrome() {
+                        let menu_label =
+                            day_localization::t(day_localization::key::day_navigation_menu);
                         let host = with_env(|env| {
+                            let label = jstr(env, &menu_label);
                             AHandle(bridge_view(env, "makeNavSuite", |env| {
-                                DayBridge::makeNavSuite(env, idj, 0)
+                                DayBridge::makeNavSuite(env, idj, 0, &label)
                             }))
                         });
                         if let Some(config) = &p.documents {
@@ -5190,17 +5314,34 @@ mod imp {
                         return host;
                     }
                     // `Stack` in props is literal, a host that is a stack at every size (a
-                    // nested `nav_stack()` under a split host, docs/size-classes.md), so it gets a
-                    // plain single-pane host. Only an adaptive host builds a SlidingPaneLayout;
-                    // nesting one inside a pane re-runs the whole tiling decision at pane width.
-                    let adaptive = p.presentation != day_spec::props::NavPresentation::Stack;
+                    // `nav_stack()`, or a nav pinned to one), so it gets a plain single-pane
+                    // host. Anything else is a menu host (docs/navigation.md "The navigation
+                    // menu"): its rows dock beside the page where the window has room and sit
+                    // behind the menu button where it does not, or stay docked at every width
+                    // when the app pinned a split.
+                    let form = match (p.presentation, p.adaptive) {
+                        (day_spec::props::NavPresentation::Stack, _) => 0,
+                        (_, true) => 1,
+                        (_, false) => 2,
+                    };
+                    let menu_label =
+                        day_localization::t(day_localization::key::day_navigation_menu);
                     let host = with_env(|env| {
                         let s = jstr(env, &p.title);
-                        // The tiling threshold comes from Day's breakpoint table, so the platform's
-                        // measure-time answer agrees with it.
-                        let split = day_spec::SizeClass::SPLIT_MIN_WIDTH as f32;
+                        let label = jstr(env, &menu_label);
+                        // The docking width comes from Day's breakpoint table, so the host and
+                        // the size class the app reads agree on where a tablet starts.
+                        let dock = day_spec::SizeClass::EXPANDED_MIN_WIDTH as f32;
                         AHandle(bridge_view(env, "makeNavHost", |env| {
-                            DayBridge::makeNavHost(env, idj, &s, adaptive, split)
+                            DayBridge::makeNavHost(
+                                env,
+                                idj,
+                                &s,
+                                form,
+                                dock,
+                                p.sidebar_toggle,
+                                &label,
+                            )
                         }))
                     });
                     // Inline search (docs/search.md): the field above the navigation list. The app
@@ -5302,12 +5443,7 @@ mod imp {
                     // Headings, index-aligned with the rows ("" continues the current group).
                     // NavigationView draws them as M3 subheaders; the flat list this replaced
                     // dropped them, so the showcase's eight groups arrived as twenty bare rows.
-                    let joined_sections = p
-                        .sections
-                        .iter()
-                        .map(|o| o.clone().unwrap_or_default())
-                        .collect::<Vec<_>>()
-                        .join("\u{1f}");
+                    let joined_sections = nav_sections_joined(&p.sections);
                     with_env(|env| {
                         let s = jstr(env, &joined);
                         let si = jstr(env, &joined_icons);
@@ -5438,8 +5574,16 @@ mod imp {
                     };
                     with_env(|env| {
                         let s = jstr(env, &p.title);
+                        let icon_only = p.icon_only && p.icon.is_some();
                         let v = bridge_view(env, "makeButton", |env| {
-                            DayBridge::makeButton(env, idj, &s)
+                            DayBridge::makeButton(
+                                env,
+                                idj,
+                                &s,
+                                button_kind(p.style).0,
+                                icon_only,
+                                p.destructive,
+                            )
                         });
                         let _ =
                             java_in(env, |env| DayBridge::setEnabled(env, v.as_obj(), p.enabled));
@@ -5483,8 +5627,9 @@ mod imp {
                     with_env(|env| {
                         let v = jstr(env, &p.text);
                         let ph = jstr(env, &p.placeholder);
+                        let label = jstr(env, &p.label);
                         AHandle(bridge_view(env, "makeTextField", |env| {
-                            DayBridge::makeTextField(env, idj, &v, &ph)
+                            DayBridge::makeTextField(env, idj, &v, &ph, &label)
                         }))
                     })
                 }
@@ -5766,11 +5911,7 @@ mod imp {
                                     .collect::<Vec<_>>(),
                             );
                             let joined_menus = nav_menus_joined(menus);
-                            let joined_sections = sections
-                                .iter()
-                                .map(|o| o.clone().unwrap_or_default())
-                                .collect::<Vec<_>>()
-                                .join("\u{1f}");
+                            let joined_sections = nav_sections_joined(sections);
                             with_env(|env| {
                                 let s = jstr(env, &joined);
                                 let si = jstr(env, &joined_icons);
@@ -5917,8 +6058,8 @@ mod imp {
                                 });
                             }),
                             // Unreachable: this backend answers `Cap::NavRepresent =
-                            // Unsupported`, so the pieces layer never sends it. The plan for
-                            // Android is `SlidingPaneLayout`, which decides at measure time and
+                            // Unsupported`, so the pieces layer never sends it: the nav host
+                            // decides its presentation from its own width at measure time and
                             // is OBSERVED rather than told (docs/size-classes.md).
                             #[expect(
                                 clippy::match_same_arms,
@@ -5950,6 +6091,22 @@ mod imp {
                             // Unsupported, so the pieces layer composes the pane itself
                             // (docs/navigation.md).
                             NavPatch::ListVisible(_) | NavPatch::ListInStack(_) => {}
+                            // The menu host's hints (docs/navigation.md "The navigation menu").
+                            NavPatch::SectionBack(on) => with_env(|env| {
+                                let _ = java_in(env, |env| {
+                                    DayBridge::navSetSectionBack(env, h.0.as_obj(), *on)
+                                });
+                            }),
+                            NavPatch::SidebarYields(on) => with_env(|env| {
+                                let _ = java_in(env, |env| {
+                                    DayBridge::navSetSidebarYields(env, h.0.as_obj(), *on)
+                                });
+                            }),
+                            NavPatch::RowActivated => with_env(|env| {
+                                let _ = java_in(env, |env| {
+                                    DayBridge::navRowActivated(env, h.0.as_obj())
+                                });
+                            }),
                         }
                     }
                 }
@@ -6098,6 +6255,12 @@ mod imp {
                                 let s = jstr(env, t);
                                 let _ = java_in(env, |env| {
                                     DayBridge::setPlaceholder(env, h.0.as_obj(), &s)
+                                });
+                            }),
+                            TextFieldPatch::Label(t) => with_env(|env| {
+                                let s = jstr(env, t);
+                                let _ = java_in(env, |env| {
+                                    DayBridge::setTextFieldLabel(env, h.0.as_obj(), &s)
                                 });
                             }),
                             TextFieldPatch::Enabled(e) => {
@@ -6323,7 +6486,20 @@ mod imp {
                     p.width.unwrap_or(180.0),
                     (measure_call(h, |env, v| DayBridge::measureHeight(env, v)) / d).max(24.0),
                 ),
-                // `PICKER` falls to the native measureWidth/measureHeight default below.
+                // Under a bound, never unbounded: Material's menu field measures to its
+                // widest option only when its width is at most something.
+                kinds::PICKER => {
+                    let bound = (p.width.unwrap_or(4096.0) * d).round() as i32;
+                    let w = with_env(|env| {
+                        f64::from(
+                            DayBridge::measureWidthForWidth(env, h.0.as_obj(), bound).unwrap_or(0),
+                        )
+                    });
+                    Size::new(
+                        w / d,
+                        measure_call(h, |env, v| DayBridge::measureHeight(env, v)) / d,
+                    )
+                }
                 kinds::TEXT_AREA => crate::textarea::measure_any(self, h, p),
                 kinds::TEXT_FIELD => Size::new(
                     p.width.unwrap_or(180.0),
@@ -7502,6 +7678,13 @@ mod imp {
         /// when nothing would pop, since the dispatcher would finish the activity instead.
         fn native_back(&mut self) -> bool {
             with_env(|env| DayBridge::nativeBack(env).unwrap_or(false))
+        }
+
+        /// Open or close a menu host's navigation menu, as its menu button does: the drawer
+        /// over the page, or the rows docked beside it (docs/navigation.md "The navigation
+        /// menu"). `false` on a host with no menu.
+        fn toggle_sidebar(&mut self, host: &Self::Handle) -> bool {
+            with_env(|env| DayBridge::navToggleMenu(env, host.0.as_obj()).unwrap_or(false))
         }
 
         /// The app's own `OnBackPressedCallback`, beneath every other (DayBridge.appBack):

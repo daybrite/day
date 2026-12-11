@@ -7,7 +7,7 @@
 // a preference row with a headline, supporting text, an optional leading icon and a trailing
 // chevron; the category header above a group of rows; the footnote under one; the large About
 // header the root list starts with. Every tappable row (a group, About, navigate, link, action,
-// a toggle, a copyable value, a choice that opens its spinner) carries the theme's
+// a toggle, a copyable value, a choice that opens its dialog) carries the theme's
 // `selectableItemBackground` ripple. Each row is a container piece (docs/extending.md §5): the
 // Day control the composed row would build (the same `toggle`, `picker`, `slider`, `text_field`,
 // carrying the row's element id and `enabled`) is mounted as the row's child and placed by
@@ -29,7 +29,8 @@ day_toolkit_material::java_class! {
     DaySettingsRow => dev.daybrite.day.piece.settings.DaySettingsRow,
     methods {
         static fn makeRow(title: JString, caption: JString, icon: JString, style: jint,
-            flags: jint, enabled: jboolean) -> android.view.View,
+            flags: jint, enabled: jboolean, node: jlong) -> android.view.View,
+        static fn setRowChoice(view: android.view.View, choices: JString, selected: jint),
         static fn setRowTexts(view: android.view.View, title: JString, caption: JString),
         static fn setRowEnabled(view: android.view.View, on: jboolean),
         static fn setRowPicture(view: android.view.View, bytes: jbyte[]),
@@ -73,10 +74,10 @@ const HERO_PAD: f64 = 24.0;
 const F_CHEVRON: i32 = 1;
 const F_DESTRUCTIVE: i32 = 2;
 const F_RIPPLE: i32 = 4;
-const F_FORWARD: i32 = 8;
 const F_TEMPLATE_ICON: i32 = 16;
 const F_FIRST: i32 = 32;
 const F_PICTURE: i32 = 64;
+const F_CHOICE: i32 = 128;
 
 /// What a line of the page is (`DaySettingsRow.STYLE_*`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +104,9 @@ struct RowProps {
     style: Style,
     flags: i32,
     enabled: bool,
+    /// A choice row's option labels, newline-joined, and the selected one (`F_CHOICE`).
+    choices: String,
+    selected: i32,
 }
 
 /// A picture's encoded bytes. Debug prints the length, so a logged row does not print them.
@@ -120,13 +124,15 @@ impl std::fmt::Debug for Picture {
 enum RowPatch {
     Texts { title: String, caption: String },
     Enabled(bool),
+    /// A choice row's options (relocalized) and selection.
+    Choice { choices: String, selected: i32 },
 }
 
 // ---------------------------------------------------------------------------
 // Renderer
 // ---------------------------------------------------------------------------
 
-fn make(_backend: &mut Material, p: &RowProps, _id: NodeId) -> AHandle {
+fn make(_backend: &mut Material, p: &RowProps, id: NodeId) -> AHandle {
     day_toolkit_material::realize("settings_row", |env| {
         let title = JString::from_str(env, &p.title)?;
         let caption = JString::from_str(env, &p.caption)?;
@@ -139,7 +145,12 @@ fn make(_backend: &mut Material, p: &RowProps, _id: NodeId) -> AHandle {
             p.style as i32,
             p.flags,
             p.enabled,
+            id.0 as i64,
         )?;
+        if p.flags & F_CHOICE != 0 {
+            let choices = JString::from_str(env, &p.choices)?;
+            DaySettingsRow::setRowChoice(env, &row, &choices, p.selected)?;
+        }
         if let Some(Picture(bytes)) = &p.picture {
             let bytes = env.byte_array_from_slice(bytes)?;
             DaySettingsRow::setRowPicture(env, &row, &bytes)?;
@@ -159,6 +170,12 @@ fn update(_backend: &mut Material, h: &AHandle, patch: &RowPatch) {
         }
         RowPatch::Enabled(on) => {
             java(|env| DaySettingsRow::setRowEnabled(env, h.0.as_obj(), *on));
+        }
+        RowPatch::Choice { choices, selected } => {
+            java(|env| {
+                let choices = JString::from_str(env, choices)?;
+                DaySettingsRow::setRowChoice(env, h.0.as_obj(), &choices, *selected)
+            });
         }
     }
 }
@@ -339,13 +356,14 @@ struct NativeRow {
     chevron: bool,
     destructive: bool,
     ripple: bool,
-    forward_click: bool,
     stack: bool,
     /// The leading image is a picture tile (40 dp, rounded) rather than a 24 dp glyph.
     tile: bool,
     /// Tracked condition under which the row is enabled (`None` = always).
     enabled: Option<Enabled>,
     control: Option<AnyPiece>,
+    /// A list preference: the options and the selection a tap on the row chooses between.
+    choice: Option<(Vec<TextSource>, Signal<usize>)>,
 }
 
 impl NativeRow {
@@ -361,11 +379,11 @@ impl NativeRow {
             chevron: false,
             destructive: false,
             ripple: false,
-            forward_click: false,
             stack: false,
             tile: false,
             enabled: None,
             control: None,
+            choice: None,
         }
     }
     /// A preference row for `r`: its title, caption and `enabled` condition.
@@ -375,9 +393,10 @@ impl NativeRow {
         if let Some(e) = r.enabled.clone() {
             row.enabled = Some(Rc::new(move || e.get()));
         }
-        match &r.image {
-            Some(source) => row.picture(source),
-            None => row,
+        match (&r.image, &r.icon) {
+            (Some(source), _) => row.picture(source),
+            (None, Some(icon)) => row.icon(icon_drawable(icon), true),
+            (None, None) => row,
         }
     }
     /// The leading picture, a rounded tile drawn untinted ([`Row::image`],
@@ -433,11 +452,6 @@ impl NativeRow {
         self.ripple = true;
         self
     }
-    /// A tap on the row clicks its Day child (a choice row opens its spinner).
-    fn forward_click(mut self) -> Self {
-        self.forward_click = true;
-        self
-    }
     fn destructive(mut self, on: bool) -> Self {
         self.destructive = on;
         self
@@ -445,6 +459,17 @@ impl NativeRow {
     /// The control goes under the texts whatever the room beside them (a slider).
     fn stack(mut self) -> Self {
         self.stack = true;
+        self
+    }
+    /// Material's list preference: the current option as the supporting text, and a tap on
+    /// the row opens the single-choice dialog.
+    fn choice(mut self, labels: Vec<TextSource>, index: Signal<usize>) -> Self {
+        let shown = labels.clone();
+        self.caption = Some(TextSource::Dyn(Rc::new(move || {
+            shown.get(index.get()).map_or_else(String::new, tracked)
+        })));
+        self.ripple = true;
+        self.choice = Some((labels, index));
         self
     }
     fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
@@ -462,10 +487,10 @@ impl Piece for NativeRow {
             (self.chevron, F_CHEVRON),
             (self.destructive, F_DESTRUCTIVE),
             (self.ripple, F_RIPPLE),
-            (self.forward_click, F_FORWARD),
             (self.template_icon, F_TEMPLATE_ICON),
             (self.first, F_FIRST),
             (self.tile, F_PICTURE),
+            (self.choice.is_some(), F_CHOICE),
         ] {
             if on {
                 flags |= bit;
@@ -474,6 +499,21 @@ impl Piece for NativeRow {
         let caption_initial = caption_src
             .as_ref()
             .map_or_default(TextSource::initial);
+        let choice_now = |labels: &[TextSource], index: Signal<usize>, track: bool| {
+            let joined = labels
+                .iter()
+                .map(|l| if track { tracked(l) } else { l.initial() })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let at = if track { index.get() } else { index.get_untracked() };
+            (joined, i32::try_from(at).unwrap_or(-1))
+        };
+        let (choices, selected) = self
+            .choice
+            .as_ref()
+            .map_or_else(Default::default, |(labels, index)| {
+                choice_now(labels, *index, false)
+            });
         let props = RowProps {
             title: title_src.initial(),
             caption: caption_initial.clone(),
@@ -485,6 +525,8 @@ impl Piece for NativeRow {
                 .enabled
                 .as_ref()
                 .is_none_or(|e| day_reactive::untrack(|| e())),
+            choices,
+            selected,
         };
         let node = cx.native(
             ROW_KIND,
@@ -508,6 +550,34 @@ impl Piece for NativeRow {
             cx.under(node, |cx| {
                 let _ = control.build(cx);
             });
+        }
+        if let Some((labels, index)) = self.choice {
+            // The dialog's pick, and dayscript's `select` on the row's id, arrive as the
+            // row's selection.
+            let count = labels.len();
+            cx.on(node, move |ev| {
+                if let day_spec::Event::SelectionChanged(i) = ev
+                    && let Ok(i) = usize::try_from(*i)
+                    && i < count
+                {
+                    index.set(i);
+                }
+            });
+            watch(
+                move || choice_now(&labels, index, true),
+                move |(choices, selected), _| {
+                    with_tree(|t| {
+                        t.patch(
+                            node,
+                            Box::new(RowPatch::Choice {
+                                choices: choices.clone(),
+                                selected: *selected,
+                            }),
+                            false,
+                        );
+                    });
+                },
+            );
         }
         // A relocalized title or caption (a `Dyn` source re-resolves under the locale signal),
         // or a live value: patch the texts and let the row re-measure.
@@ -595,21 +665,10 @@ pub(super) fn row_piece(inst: Rc<Installed>, r: &Row, _desktop: bool) -> Option<
                 })
                 .any()
         }
-        RowKind::Choice {
-            labels,
-            index,
-            style,
-        } => {
-            let segmented = *style == ChoiceStyle::Segmented;
-            let p = choice_picker(labels, *index, segmented, enabled_fn);
-            let row = NativeRow::of(r);
-            let row = if segmented {
-                row
-            } else {
-                // The ListPreference: a tap anywhere on the row opens the choice.
-                row.forward_click()
-            };
-            row.control(with_id(p.any())).any()
+        RowKind::Choice { labels, index, .. } => {
+            // Material's list preference, whatever style the row asked for elsewhere: the
+            // current option under the title, and a tap opens the single-choice dialog.
+            with_id(NativeRow::of(r).choice(labels.clone(), *index).any())
         }
         RowKind::Slider {
             value,
@@ -974,13 +1033,25 @@ pub(super) fn about_page(inst: Rc<Installed>) -> Option<AnyPiece> {
         ));
     }
     for (title, url, id) in links {
+        // The address under the title, as a Material list item's supporting text: what the
+        // row opens, and the cue that it opens anything at all.
+        let shown = url
+            .split_once("://")
+            .map_or(url.as_str(), |(_, rest)| rest)
+            .trim_end_matches('/')
+            .to_string();
         lines.push(
             NativeRow::new(Resolved(title))
+                .caption(&TextSource::Static(shown))
                 .ripple()
                 .on_tap(move || day_core::open_url(&url))
                 .id(id)
                 .any(),
         );
+    }
+    // The app's own sections: a category header over Material list items, as in a group.
+    for s in about.sections() {
+        section_lines(&inst, s, false, &mut lines);
     }
     if let Some(c) = about.credits_text() {
         let credits = c.clone();

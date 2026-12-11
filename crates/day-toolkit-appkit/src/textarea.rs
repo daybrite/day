@@ -12,6 +12,12 @@
 // subclass that reports gaining and losing the keyboard, so a focus binding follows it
 // (docs/focus.md); a focus request goes to the text view, since the piece's handle is the scroll
 // view around it.
+//
+// Each editor has an undo manager of its own (`undoManagerForTextView:`), so Edit ▸ Undo, which
+// asks the focused view first, undoes typing in it and never reaches the app's model stack; a
+// text the app sets clears it. The view stays on TextKit 2: nothing here asks for its
+// `layoutManager`, which would switch it to TextKit 1 for good and leave Writing Tools only its
+// panel. `measure` sizes the text with the string-drawing measure instead.
 // ---------------------------------------------------------------------------
 
 use day_spec::Event;
@@ -25,14 +31,14 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSFont, NSScrollView, NSTextDelegate, NSTextField,
-    NSTextView, NSTextViewDelegate, NSView,
+    NSAutoresizingMaskOptions, NSColor, NSFont, NSLayoutManager, NSScrollView,
+    NSStringDrawingOptions, NSTextDelegate, NSTextField, NSTextView, NSTextViewDelegate, NSView,
 };
-use objc2_foundation::{NSNotification, NSObject, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSNotification, NSObject, NSPoint, NSRect, NSSize, NSString, NSUndoManager,
+};
 
-// The editor's font size and container inset, fixed so `measure`'s line-height math is
-// deterministic.
-const FONT_SIZE: f64 = 13.0;
+// The container inset, fixed so `measure`'s line-height math is deterministic.
 const INSET: f64 = 6.0;
 
 struct TAIvars {
@@ -41,6 +47,8 @@ struct TAIvars {
     placeholder: Retained<NSTextField>,
     // Plain Enter emits `Event::Submitted` instead of a newline (Shift+Enter still breaks).
     submit_on_enter: bool,
+    // The editor's own typing history (see the header).
+    undo: Retained<NSUndoManager>,
 }
 
 define_class!(
@@ -71,6 +79,13 @@ define_class!(
     }
 
     impl TATarget {
+        // The editor's own undo manager, which `NSTextView.undoManager` asks its delegate for
+        // before the window: typing undo stays in the editor.
+        #[unsafe(method_id(undoManagerForTextView:))]
+        fn undo_manager_for(&self, _tv: &NSTextView) -> Option<Retained<NSUndoManager>> {
+            Some(self.ivars().undo.clone())
+        }
+
         // Submit-on-enter: claim `insertNewline:` (plain Return) as a submit; Shift+Return
         // falls through to the standard line break. Runs after `textDidChange:` for the
         // preceding keystrokes, so the app's bound text signal is already current.
@@ -168,6 +183,7 @@ impl TATarget {
             node,
             placeholder,
             submit_on_enter,
+            undo: NSUndoManager::new(mtm),
         });
         // SAFETY: NSObject's `init` on a fresh TATarget allocation with its ivars set; returns it
         // +1.
@@ -181,6 +197,7 @@ struct TAState {
     // Keep the delegate alive for the view's lifetime (the text view holds it weakly).
     #[allow(dead_code)]
     target: Retained<TATarget>,
+    font: Retained<NSFont>,
     line_h: f64,
     min_lines: u32,
     max_lines: u32,
@@ -215,9 +232,32 @@ fn apply_attrs(tv: &NSTextView, editable: bool, selectable: bool, spell: bool) {
     }
 }
 
+/// Offer Writing Tools in full, rewriting in place, where the system has them (macOS 15 and
+/// later): the text view is editable and on `TextKit` 2, which is what the inline experience
+/// needs, and its results are plain text like the editor's.
+fn offer_writing_tools(tv: &NSTextView) {
+    // NSWritingToolsBehaviorComplete and NSWritingToolsResultPlainText.
+    const COMPLETE: isize = 1;
+    const PLAIN_TEXT: usize = 1;
+    // SAFETY: `respondsToSelector:` guards each setter, which takes one NSInteger or
+    // NSUInteger; `tv` is live, on the main thread.
+    unsafe {
+        let behavior: bool =
+            msg_send![tv, respondsToSelector: objc2::sel!(setWritingToolsBehavior:)];
+        if behavior {
+            let _: () = msg_send![tv, setWritingToolsBehavior: COMPLETE];
+        }
+        let results: bool =
+            msg_send![tv, respondsToSelector: objc2::sel!(setAllowedWritingToolsResultOptions:)];
+        if results {
+            let _: () = msg_send![tv, setAllowedWritingToolsResultOptions: PLAIN_TEXT];
+        }
+    }
+}
+
 fn make(backend: &mut AppKit, p: &TextProps, id: NodeId) -> Retained<NSView> {
     let mtm = backend.mtm();
-    let font = NSFont::systemFontOfSize(FONT_SIZE);
+    let font = crate::nsfont(day_spec::FontSpec::new(p.font));
 
     let scroll = NSScrollView::new(mtm);
     scroll.setDrawsBackground(false);
@@ -232,6 +272,8 @@ fn make(backend: &mut AppKit, p: &TextProps, id: NodeId) -> Retained<NSView> {
     tv.setRichText(false);
     apply_attrs(&tv, p.editable, p.selectable, p.spellcheck);
     tv.setUsesFontPanel(false);
+    tv.setAllowsUndo(true);
+    offer_writing_tools(&tv);
     tv.setTextContainerInset(NSSize::new(INSET, INSET));
     tv.setVerticallyResizable(true);
     tv.setHorizontallyResizable(false);
@@ -245,9 +287,9 @@ fn make(backend: &mut AppKit, p: &TextProps, id: NodeId) -> Retained<NSView> {
     if !p.text.is_empty() {
         tv.setString(&NSString::from_str(&p.text));
     }
-    // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
-    let line_h = unsafe { tv.layoutManager() }
-        .map_or(FONT_SIZE * 1.3, |lm| lm.defaultLineHeightForFont(&font));
+    // The line height from a layout manager of its own: the text view's would move it to
+    // TextKit 1 (see the header).
+    let line_h = NSLayoutManager::new().defaultLineHeightForFont(&font);
 
     // Placeholder overlay (NSTextView has no native placeholder): a faint label pinned top-left, in the
     // text view's flipped coordinates, hidden while the editor has text.
@@ -273,6 +315,7 @@ fn make(backend: &mut AppKit, p: &TextProps, id: NodeId) -> Retained<NSView> {
                 tv,
                 placeholder: ph,
                 target,
+                font,
                 line_h,
                 min_lines: p.min_lines,
                 max_lines: p.max_lines,
@@ -289,6 +332,9 @@ fn update(_backend: &mut AppKit, h: &Retained<NSView>, patch: &TextPatch) {
                 if st.tv.string().to_string() != *t {
                     st.tv.setString(&NSString::from_str(t));
                     st.placeholder.setHidden(!t.is_empty());
+                    // The history was of a text that is gone; undoing it here would edit the
+                    // new one at stale ranges.
+                    st.target.ivars().undo.removeAllActions();
                 }
             }
             TextPatch::SetEditable(v) => st.tv.setEditable(*v),
@@ -315,24 +361,45 @@ fn measure(_backend: &mut AppKit, h: &Retained<NSView>, p: Proposal) -> Size {
             } else {
                 f64::MAX
             };
-            // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
-            let (Some(tc), Some(lm)) = (unsafe { st.tv.textContainer() }, unsafe {
-                st.tv.layoutManager()
-            }) else {
-                return Size::new(avail_w, min_h.ceil());
-            };
-            // Measure wrapped content height at the proposed inner width: fix the container width
-            // (temporarily detaching width-tracking) so the query is independent of the
-            // not-yet-set frame, then restore it.
-            let lfp = tc.lineFragmentPadding();
+            // The wrapped height at the proposed width, measured on the text itself: the
+            // container's own width is the view's, which is not set yet.
+            // SAFETY: unaudited Apple API; live operands on the main thread (crate note
+            // "Unsafe calls").
+            let lfp = unsafe { st.tv.textContainer() }.map_or(5.0, |tc| tc.lineFragmentPadding());
             let inner_w = (avail_w - 2.0 * INSET - 2.0 * lfp).max(1.0);
-            tc.setWidthTracksTextView(false);
-            tc.setContainerSize(NSSize::new(inner_w, 1.0e7));
-            let _ = lm.glyphRangeForTextContainer(&tc);
-            let used = lm.usedRectForTextContainer(&tc);
-            tc.setWidthTracksTextView(true);
-            let content_h = used.size.height + pad;
-            let hgt = content_h.clamp(min_h, max_h);
+            let text = st.tv.string();
+            let mut content_h = if text.length() == 0 {
+                st.line_h
+            } else {
+                use objc2_app_kit::NSAttributedStringNSExtendedStringDrawing;
+                use objc2_foundation::{NSMutableAttributedString, NSRange};
+                let drawn = NSMutableAttributedString::initWithString(
+                    <NSMutableAttributedString as objc2::AnyThread>::alloc(),
+                    &text,
+                );
+                // SAFETY: an NSFont under NSFontAttributeName, the type AppKit documents for
+                // that key; live operands on the main thread.
+                unsafe {
+                    drawn.addAttribute_value_range(
+                        objc2_app_kit::NSFontAttributeName,
+                        &st.font,
+                        NSRange::new(0, text.length()),
+                    );
+                }
+                let used = drawn.boundingRectWithSize_options_context(
+                    NSSize::new(inner_w, 1.0e7),
+                    NSStringDrawingOptions::UsesLineFragmentOrigin
+                        | NSStringDrawingOptions::UsesFontLeading,
+                    None,
+                );
+                used.size.height
+            };
+            // A text that ends in a line break has an empty last line the caret sits on, which
+            // the drawing measure leaves out.
+            if text.to_string().ends_with('\n') {
+                content_h += st.line_h;
+            }
+            let hgt = (content_h + pad).clamp(min_h, max_h);
             Size::new(avail_w, hgt.ceil())
         })
         .unwrap_or(Size::new(avail_w, 44.0))

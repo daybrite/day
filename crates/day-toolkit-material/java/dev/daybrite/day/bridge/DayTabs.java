@@ -17,16 +17,16 @@ import java.util.ArrayList;
 
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.google.android.material.navigation.NavigationBarView;
-import com.google.android.material.navigation.NavigationView;
 import com.google.android.material.navigationrail.NavigationRailView;
 
 /**
  * The navigation suite (docs/navigation.md): resident pages in a {@link FrameLayout}, with the
  * destination chrome drawn in whichever form Material asks for at the current width: a
- * {@link BottomNavigationView} when compact, a {@link NavigationRailView} at medium, a permanent
- * {@link NavigationView} drawer when expanded. It is the View-system equivalent of Compose's
- * {@code NavigationSuiteScaffold}, and the counterpart of what UIKit's
- * {@code UITabBarController.Mode.tabSidebar} does on iOS.
+ * {@link BottomNavigationView} when compact, a {@link NavigationRailView} at medium, and the
+ * rail with its menu button, which expands it in place, when expanded. Tabs inside another
+ * container's page are Material's tab row above their content at every width. It is the
+ * View-system equivalent of Compose's {@code NavigationSuiteScaffold}, and the counterpart of
+ * what UIKit's {@code UITabBarController.Mode.tabSidebar} does on iOS.
  *
  * <p>Two things follow from being one container rather than three. The host reports {@code Tabs}
  * once and keeps it at every width (the chrome changes, the presentation does not), which is why
@@ -37,11 +37,13 @@ import com.google.android.material.navigationrail.NavigationRailView;
  */
 public class DayTabs extends LinearLayout {
     /** Chrome forms, in window-size-class order (M3: compact &lt; 600dp &lt;= medium &lt; 840dp). */
-    private static final int FORM_BAR = 0, FORM_RAIL = 1, FORM_DRAWER = 2;
+    private static final int FORM_BAR = 0, FORM_RAIL = 1, FORM_RAIL_MENU = 2;
+    /** Tabs that belong to one page, not to the app: Material's tab row above their content. */
+    private static final int FORM_TABS = 3;
     /** M3 window size class breakpoints, in dp. */
     private static final int MEDIUM_MIN_DP = 600, EXPANDED_MIN_DP = 840;
-    /** The permanent drawer's width (M3's standard navigation drawer). */
-    private static final int DRAWER_WIDTH_DP = 280;
+    /** A tab row this short gives each tab an equal share; a longer one scrolls. */
+    private static final int FIXED_TABS_MAX = 4;
 
     final long hostNode;
     /** Who a tap reports against: the nav menu's node once {@link #setRows} has run. */
@@ -80,9 +82,16 @@ public class DayTabs extends LinearLayout {
         }
     }
 
-    public DayTabs(Context ctx, long hostNode, int initial) {
+    /** The expanding rail's menu button, named for assistive technology. */
+    private final String menuLabel;
+    /** Whether these tabs sit inside another navigation container's page (see onMeasure). */
+    private boolean nested;
+    private boolean placed;
+
+    public DayTabs(Context ctx, long hostNode, int initial, String menuLabel) {
         super(ctx);
         this.hostNode = hostNode;
+        this.menuLabel = menuLabel;
         this.menuNode = hostNode;
         this.selected = Math.max(0, initial);
         pages = new FrameLayout(ctx);
@@ -150,7 +159,6 @@ public class DayTabs extends LinearLayout {
     void updateRows(int[] rows, String joinedTitles) {
         String[] next = joinedTitles.isEmpty() ? new String[0] : joinedTitles.split("\u001f", -1);
         Menu menu = chrome instanceof NavigationBarView ? ((NavigationBarView) chrome).getMenu()
-                : chrome instanceof NavigationView ? ((NavigationView) chrome).getMenu()
                 : null;
         for (int i : rows) {
             if (i < 0 || i >= titles.size() || i >= next.length) continue;
@@ -177,9 +185,9 @@ public class DayTabs extends LinearLayout {
     }
 
     /**
-     * Put the badges on whichever chrome is showing: a Material badge on a bar or rail item, the
-     * drawer's trailing count otherwise. A count that reads as a number uses the badge's number
-     * form, which Material abbreviates past its maximum.
+     * Put the badges on whichever chrome is showing: a Material badge on a bar or rail item or
+     * on a tab. A count that reads as a number uses the badge's number form, which Material
+     * abbreviates past its maximum.
      */
     private void applyBadges() {
         if (chrome instanceof NavigationBarView) {
@@ -200,8 +208,25 @@ public class DayTabs extends LinearLayout {
                 }
                 badge.setContentDescriptionForText(text);
             }
-        } else if (chrome instanceof NavigationView) {
-            DayBridge.setNavMenuBadges(chrome, "", "", String.join("\u001f", badges));
+        } else if (chrome instanceof com.google.android.material.tabs.TabLayout && !documentMode) {
+            com.google.android.material.tabs.TabLayout bar =
+                    (com.google.android.material.tabs.TabLayout) chrome;
+            for (int i = 0; i < bar.getTabCount(); i++) {
+                com.google.android.material.tabs.TabLayout.Tab tab = bar.getTabAt(i);
+                String text = i < badges.size() ? badges.get(i) : "";
+                if (tab == null) continue;
+                if (text.isEmpty()) {
+                    tab.removeBadge();
+                    continue;
+                }
+                com.google.android.material.badge.BadgeDrawable badge = tab.getOrCreateBadge();
+                try {
+                    badge.setNumber(Integer.parseInt(text.trim()));
+                } catch (NumberFormatException e) {
+                    badge.setText(text);
+                }
+                badge.setContentDescriptionForText(text);
+            }
         }
     }
 
@@ -252,10 +277,6 @@ public class DayTabs extends LinearLayout {
                         (com.google.android.material.tabs.TabLayout) chrome;
                 if (index < tab.getTabCount())
                     tab.selectTab(tab.getTabAt(index));
-            } else if (chrome instanceof NavigationView) {
-                Menu m = ((NavigationView) chrome).getMenu();
-                MenuItem item = m.findItem(itemIds.get(index));
-                if (item != null) ((NavigationView) chrome).setCheckedItem(item);
             }
         } finally {
             syncing = false;
@@ -267,8 +288,59 @@ public class DayTabs extends LinearLayout {
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
         super.onSizeChanged(w, h, ow, oh);
-        int dp = (int) (w / getResources().getDisplayMetrics().density);
-        applyForm(dp >= EXPANDED_MIN_DP ? FORM_DRAWER : dp >= MEDIUM_MIN_DP ? FORM_RAIL : FORM_BAR);
+        applyForm(formFor(w));
+    }
+
+    /**
+     * The chrome a width calls for. Tabs inside another container's page are that page's own
+     * and take Material's tab row at every width; the app's top-level destinations take the
+     * navigation bar, the rail, and from an expanded window the rail with its menu button.
+     */
+    private int formFor(int widthPx) {
+        if (nested) return FORM_TABS;
+        int dp = (int) (widthPx / getResources().getDisplayMetrics().density);
+        return dp >= EXPANDED_MIN_DP ? FORM_RAIL_MENU : dp >= MEDIUM_MIN_DP ? FORM_RAIL : FORM_BAR;
+    }
+
+    /**
+     * Where these tabs sit is known once they are attached, and the first measure is the
+     * first moment after that: early enough that no frame shows the wrong chrome.
+     */
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        if (!placed && isAttachedToWindow()) {
+            placed = true;
+            boolean inside = false;
+            for (android.view.ViewParent p = getParent(); p != null; p = p.getParent()) {
+                if (p instanceof DayNavHost || p instanceof DayTabs) {
+                    inside = true;
+                    break;
+                }
+            }
+            if (inside != nested) {
+                nested = inside;
+                applyForm(formFor(MeasureSpec.getSize(widthSpec)));
+            }
+        }
+        super.onMeasure(widthSpec, heightSpec);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        placed = false;
+    }
+
+    private com.google.android.material.tabs.TabLayout newTabStrip(Context ctx) {
+        com.google.android.material.tabs.TabLayout tabs =
+                new com.google.android.material.tabs.TabLayout(ctx);
+        tabs.addOnTabSelectedListener(
+                new com.google.android.material.tabs.TabLayout.OnTabSelectedListener() {
+                    public void onTabSelected(com.google.android.material.tabs.TabLayout.Tab tab) {
+                        if (!syncing) pick(tab.getPosition());
+                    }
+                    public void onTabUnselected(com.google.android.material.tabs.TabLayout.Tab tab) {}
+                    public void onTabReselected(com.google.android.material.tabs.TabLayout.Tab tab) {}
+                });
+        return tabs;
     }
 
     /** Swap the chrome for the form this width calls for, carrying the rows and selection over. */
@@ -280,21 +352,8 @@ public class DayTabs extends LinearLayout {
         removeAllViews();
         Context ctx = getContext();
         if (documentMode) {
-            com.google.android.material.tabs.TabLayout tabs =
-                    new com.google.android.material.tabs.TabLayout(ctx);
+            com.google.android.material.tabs.TabLayout tabs = newTabStrip(ctx);
             tabs.setTabMode(com.google.android.material.tabs.TabLayout.MODE_SCROLLABLE);
-            tabs.addOnTabSelectedListener(
-                    new com.google.android.material.tabs.TabLayout.OnTabSelectedListener() {
-                        public void onTabSelected(
-                                com.google.android.material.tabs.TabLayout.Tab tab) {
-                            if (!syncing)
-                                pick(tab.getPosition());
-                        }
-                        public void onTabUnselected(
-                                com.google.android.material.tabs.TabLayout.Tab tab) {}
-                        public void onTabReselected(
-                                com.google.android.material.tabs.TabLayout.Tab tab) {}
-                    });
             chrome = tabs;
             setOrientation(VERTICAL);
             LinearLayout strip = new LinearLayout(ctx);
@@ -318,9 +377,35 @@ public class DayTabs extends LinearLayout {
             fillChrome();
             return;
         }
+        if (next == FORM_TABS) {
+            chrome = newTabStrip(ctx);
+            setOrientation(VERTICAL);
+            addView(chrome, new LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            addView(pages, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            fillChrome();
+            return;
+        }
         switch (next) {
             case FORM_RAIL: chrome = new NavigationRailView(ctx); break;
-            case FORM_DRAWER: chrome = new NavigationView(ctx); break;
+            case FORM_RAIL_MENU: {
+                // Material's expanding rail: collapsed until its menu button opens it, and
+                // beside the page either way (the rail is not modal).
+                final NavigationRailView rail = new NavigationRailView(ctx);
+                com.google.android.material.button.MaterialButton menu =
+                        new com.google.android.material.button.MaterialButton(ctx, null,
+                                com.google.android.material.R.attr.materialIconButtonStyle);
+                menu.setIcon(DayBridge.drawableByName(ctx, "day_nav_menu"));
+                menu.setContentDescription(menuLabel);
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(menu, menuLabel);
+                menu.setOnClickListener(v -> {
+                    if (rail.isExpanded()) rail.collapse();
+                    else rail.expand();
+                });
+                rail.addHeaderView(menu);
+                chrome = rail;
+                break;
+            }
             default: {
                 BottomNavigationView bar = new BottomNavigationView(ctx);
                 bar.setLabelVisibilityMode(NavigationBarView.LABEL_VISIBILITY_LABELED);
@@ -328,33 +413,23 @@ public class DayTabs extends LinearLayout {
                 break;
             }
         }
-        if (chrome instanceof NavigationBarView) {
-            ((NavigationBarView) chrome).setOnItemSelectedListener(
-                    new NavigationBarView.OnItemSelectedListener() {
-                        @Override public boolean onNavigationItemSelected(MenuItem item) {
-                            pick(itemIds.indexOf(item.getItemId()));
-                            return true;
-                        }
-                    });
-        } else {
-            ((NavigationView) chrome).setNavigationItemSelectedListener(
-                    new NavigationView.OnNavigationItemSelectedListener() {
-                        @Override public boolean onNavigationItemSelected(MenuItem item) {
-                            pick(itemIds.indexOf(item.getItemId()));
-                            return true;
-                        }
-                    });
-        }
-        // The bar sits under the content; the rail and the drawer sit beside it, on the leading
-        // edge, the arrangement each form is drawn for.
+        ((NavigationBarView) chrome).setOnItemSelectedListener(
+                new NavigationBarView.OnItemSelectedListener() {
+                    @Override public boolean onNavigationItemSelected(MenuItem item) {
+                        pick(itemIds.indexOf(item.getItemId()));
+                        return true;
+                    }
+                });
+        // The bar sits under the content; the rail sits beside it, on the leading edge, the
+        // arrangement each form is drawn for.
         setOrientation(next == FORM_BAR ? VERTICAL : HORIZONTAL);
         if (next == FORM_BAR) {
             addView(pages, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
             addView(chrome, new LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         } else {
-            int w = next == FORM_DRAWER ? dp(DRAWER_WIDTH_DP) : ViewGroup.LayoutParams.WRAP_CONTENT;
-            addView(chrome, new LayoutParams(w, ViewGroup.LayoutParams.MATCH_PARENT));
+            addView(chrome, new LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
             addView(pages, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         }
         fillChrome();
@@ -368,10 +443,22 @@ public class DayTabs extends LinearLayout {
                     (com.google.android.material.tabs.TabLayout) chrome;
             syncing = true;
             bar.removeAllTabs();
+            if (!documentMode) {
+                // A few tabs share the row's width; more than that scroll, each at its own.
+                boolean fixed = titles.size() <= FIXED_TABS_MAX;
+                bar.setTabMode(fixed ? com.google.android.material.tabs.TabLayout.MODE_FIXED
+                        : com.google.android.material.tabs.TabLayout.MODE_SCROLLABLE);
+                bar.setTabGravity(fixed ? com.google.android.material.tabs.TabLayout.GRAVITY_FILL
+                        : com.google.android.material.tabs.TabLayout.GRAVITY_START);
+            }
             for (int i = 0; i < titles.size(); i++) {
                 final int at = i;
                 final String title = titles.get(i);
                 com.google.android.material.tabs.TabLayout.Tab tab = bar.newTab().setText(title);
+                if (!documentMode && i < iconNames.size()) {
+                    Drawable glyph = DayBridge.drawableByName(getContext(), iconNames.get(i));
+                    if (glyph != null) tab.setIcon(glyph);
+                }
                 if (i < documentKeys.size()) {
                     final String key = documentKeys.get(i);
                     LinearLayout row = new LinearLayout(getContext());
@@ -411,19 +498,15 @@ public class DayTabs extends LinearLayout {
                 bar.addTab(tab, false);
             }
             syncing = false;
+            applyBadges();
             reselect();
             return;
         }
-        Menu menu = chrome instanceof NavigationBarView
-                ? ((NavigationBarView) chrome).getMenu()
-                : ((NavigationView) chrome).getMenu();
+        Menu menu = ((NavigationBarView) chrome).getMenu();
         menu.clear();
-        // Only the bottom bar caps its item count (5, like the iOS tab bar). Extra destinations
-        // stay resident and reachable by route or deep link; they get no bar item, and the rail
-        // and drawer forms show them all.
-        int max = chrome instanceof NavigationBarView
-                ? ((NavigationBarView) chrome).getMaxItemCount()
-                : titles.size();
+        // Only the bottom bar caps its item count. Extra destinations stay resident and
+        // reachable by route or deep link; they get no bar item, and the rail shows them all.
+        int max = ((NavigationBarView) chrome).getMaxItemCount();
         for (int i = 0; i < titles.size() && i < max; i++) {
             MenuItem item = menu.add(0, itemIds.get(i), i, titles.get(i));
             Drawable icon = i < iconNames.size()
@@ -431,7 +514,7 @@ public class DayTabs extends LinearLayout {
                     : null;
             if (icon != null) {
                 item.setIcon(icon);
-            } else if (chrome instanceof NavigationBarView) {
+            } else {
                 // The navigation bar reserves icon space whether or not there is a glyph, so a
                 // title-only destination gets a small dot rather than a ragged gap.
                 ShapeDrawable dot = new ShapeDrawable(new OvalShape());
@@ -439,7 +522,6 @@ public class DayTabs extends LinearLayout {
                 dot.setIntrinsicHeight(dp(10));
                 item.setIcon(dot);
             }
-            if (chrome instanceof NavigationView) item.setCheckable(true);
         }
         if (titles.size() > max) {
             android.util.Log.w("Day", "nav suite: " + (titles.size() - max) + " destination(s) "
