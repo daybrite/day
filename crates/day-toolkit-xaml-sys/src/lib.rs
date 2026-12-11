@@ -572,7 +572,8 @@ unsafe extern "C" {
     pub fn day_xaml_label_set_color(w: *mut c_void, argb: u32);
     /// The platform's secondary text color (`TextRole::Secondary`), theme-tracking.
     pub fn day_xaml_label_set_secondary(w: *mut c_void);
-    /// Wrapped lines' alignment within the label's width: 0 leading, 1 center, 2 trailing.
+    /// Wrapped lines' alignment within the label's width: 0 left, 1 center, 2 right, 3
+    /// justified. A `TextBox` takes it too, for its one line (`TextField::align`).
     pub fn day_xaml_label_set_align(w: *mut c_void, mode: c_int);
 
     pub fn day_xaml_button_new(

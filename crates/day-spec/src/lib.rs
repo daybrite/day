@@ -8309,6 +8309,18 @@ pub mod props {
         Justified,
     }
 
+    impl TextAlign {
+        /// The alignment a single line of text takes: `Justified`, which stretches every line
+        /// but the last, reads as `Leading`. A text field's line is that last line.
+        #[must_use]
+        pub fn single_line(self) -> Self {
+            match self {
+                TextAlign::Justified => TextAlign::Leading,
+                other => other,
+            }
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq)]
     pub enum LabelPatch {
         Text(String),
@@ -8559,6 +8571,10 @@ pub mod props {
         /// it (docs/forms.md "Rows by platform"). Empty for a field with none; every other
         /// toolkit ignores it.
         pub label: String,
+        /// Where the text sits across the field: `Leading` by default, `Center` for a short
+        /// number between a stepper's buttons (docs/textfield.md "Alignment"). A field reads
+        /// `Justified` as `Leading`.
+        pub align: TextAlign,
     }
     #[derive(Clone, Debug, PartialEq)]
     pub enum TextFieldPatch {
@@ -10710,6 +10726,16 @@ pub trait Toolkit: Sized + 'static {
     /// (a phone, Wayland's positions). Read when the app asks for it and when day-core saves a
     /// remembered frame (`WindowOptions::remember_frame`).
     fn window_frame(&self, _host: &Self::Handle) -> Option<Rect> {
+        None
+    }
+
+    /// Where `view`'s top-left corner sits in its window's content, in points, in the
+    /// coordinates [`Fold::bounds`] uses (top-left origin, never mirrored), or `None` where the
+    /// backend does not say. A layout that places content against a fold reads it to learn its
+    /// own place in the window (docs/size-classes.md "Folds"). Backends that report a fold
+    /// answer; the default answers `None`, and such a layout assumes it runs to the window's
+    /// trailing edge.
+    fn origin_in_window(&self, _view: &Self::Handle) -> Option<Point> {
         None
     }
 

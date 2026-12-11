@@ -1338,6 +1338,7 @@ pub struct TextField<S: Binding<String>> {
     max_length: Option<u32>,
     enabled: Reactive<bool>,
     select: Option<(day_reactive::Trigger, Rc<dyn Fn() -> TextSelection>)>,
+    align: day_spec::props::TextAlign,
 }
 
 pub fn text_field<S: Binding<String>>(value: S) -> TextField<S> {
@@ -1352,6 +1353,7 @@ pub fn text_field<S: Binding<String>>(value: S) -> TextField<S> {
         max_length: None,
         enabled: Reactive::Const(true),
         select: None,
+        align: day_spec::props::TextAlign::Leading,
     }
 }
 
@@ -1377,6 +1379,16 @@ impl<S: Binding<String>> TextField<S> {
     }
     pub fn placeholder<M>(mut self, t: impl IntoText<M>) -> Self {
         self.placeholder = Some(t.into_text());
+        self
+    }
+    /// Where the text sits across the field (default [`TextAlign::Leading`]): `Center` for a
+    /// short number between a stepper's buttons, `Trailing` for an amount that lines up with
+    /// others (docs/textfield.md "Alignment"). `Leading` and `Trailing` follow the reading
+    /// direction; `Justified` reads as `Leading`.
+    ///
+    /// [`TextAlign::Leading`]: day_spec::props::TextAlign::Leading
+    pub fn align(mut self, align: day_spec::props::TextAlign) -> Self {
+        self.align = align;
         self
     }
     /// Fire when the user submits the field (Return / the keyboard's action key). Field
@@ -1482,6 +1494,7 @@ impl<S: Binding<String>> Piece for TextField<S> {
                 label: label
                     .as_ref()
                     .map_or_default(super::sources::TextSource::initial),
+                align: self.align,
             },
             Flex {
                 grow_w: true,

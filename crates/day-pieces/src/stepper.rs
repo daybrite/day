@@ -340,7 +340,10 @@ fn build_composed<V: Binding<f64>>(stepper: Stepper<V>, cx: &mut BuildCx) -> RNo
     let target = Rc::new(std::cell::Cell::new(None));
     let field_target = target.clone();
     let field = Valued {
-        inner: text_field(binding).id(key),
+        // The number sits centered between the buttons, as a platform stepper shows its value.
+        inner: text_field(binding)
+            .align(day_spec::props::TextAlign::Center)
+            .id(key),
         value,
         clamp,
         restore,

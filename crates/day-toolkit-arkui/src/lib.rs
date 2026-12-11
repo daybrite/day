@@ -3385,6 +3385,10 @@ mod imp {
                     INPUT_FIELDS.with(|m| m.borrow_mut().insert(id.0, InputField::default()));
                     node::set_input_text(n.0, &p.text);
                     node::set_placeholder(n.0, &p.placeholder);
+                    // NODE_TEXT_ALIGN applies to a text input as to a label (`TextField::align`).
+                    if p.align.single_line() != day_spec::props::TextAlign::Leading {
+                        node::label_align(n.0, p.align.single_line());
+                    }
                     node::register_event(n.0, node::EV_TEXT_INPUT_CHANGE, id.0);
                     node::enable_focus(n.0, id.0, true);
                     node::set_enabled(n.0, p.enabled);

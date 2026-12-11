@@ -402,3 +402,21 @@ fn an_app_write_after_typing_survives_focus_loss() {
     flush_sync();
     assert_eq!(address.get_untracked(), "docs.rs");
 }
+
+/// `TextField::align` reaches the realized field, and the composed stepper centers its number
+/// between the buttons (docs/textfield.md "Alignment").
+#[test]
+fn alignment_reaches_the_field_and_the_composed_stepper_centers() {
+    use day_spec::props::TextAlign;
+    let probe = boot(|| {
+        let text = Signal::new(String::from("42"));
+        text_field(text).align(TextAlign::Trailing).any()
+    });
+    let found = probe.find_by_kind("day.text_field");
+    assert_eq!(probe.widget(found[0].0).field_align, TextAlign::Trailing);
+
+    let probe = boot(|| stepper(Signal::new(3.0)).composed().any());
+    let found = probe.find_by_kind("day.text_field");
+    assert_eq!(found.len(), 1, "the composed stepper has one field");
+    assert_eq!(probe.widget(found[0].0).field_align, TextAlign::Center);
+}

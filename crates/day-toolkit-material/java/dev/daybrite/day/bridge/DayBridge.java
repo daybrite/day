@@ -3847,6 +3847,15 @@ public final class DayBridge extends DayRuntime {
     }
 
     /** `TextFieldPatch::Label`: the field's own label changed. */
+    /** `TextField::align`: where the text sits across the editable inside the box. 1 center,
+     *  2 the end edge; 0, leading, is the field's own default and needs no call. */
+    public static void setTextFieldAlignment(View v, int align) {
+        EditText e = editTextOf(v);
+        if (e == null) return;
+        e.setTextAlignment(align == 1 ? View.TEXT_ALIGNMENT_CENTER
+                : align == 2 ? View.TEXT_ALIGNMENT_VIEW_END : View.TEXT_ALIGNMENT_VIEW_START);
+    }
+
     public static void setTextFieldLabel(View v, String label) {
         String[] texts = fieldTexts.get(v);
         if (texts == null || !(v instanceof TextInputLayout)) return;
@@ -7347,6 +7356,12 @@ public final class DayBridge extends DayRuntime {
             p = wp instanceof View ? (View) wp : null;
         }
         return null;
+    }
+
+    /** `Toolkit::origin_in_window`: the view's frame as `x,y,width,height` in dp against the
+     *  Day root, the space the fold report is measured in, or null while it is detached. */
+    public static String viewFrameInDayRoot(View v) {
+        return frameInDayRoot(v);
     }
 
     private static String frameInDayRoot(View v) {

@@ -2480,6 +2480,7 @@ mod imp {
         static fn makeSlider(id: jlong, value: jdouble, min: jdouble, max: jdouble) -> android.view.View,
         static fn makeTextField(id: jlong, value: JString, placeholder: JString, label: JString) -> android.view.View,
         static fn setTextFieldLabel(v: android.view.View, label: JString),
+        static fn setTextFieldAlignment(v: android.view.View, align: jint),
         static fn makeToggle(id: jlong, value: jboolean, enabled: jboolean) -> android.view.View,
         static fn makeTree(id: jlong, height: jint, selectable: jboolean) -> android.view.View,
         static fn markNavChromePage(page: android.view.View),
@@ -2510,6 +2511,7 @@ mod imp {
         static fn presentFileSave(req: jlong, title: JString, suggested: JString, src_path: JString, filters_joined: JString),
         static fn presentPrompt(req: jlong, title: JString, message: JString, placeholder: JString, initial: JString, ok: JString, cancel: JString),
         static fn readNative(v: android.view.View) -> JString[],
+        static fn viewFrameInDayRoot(v: android.view.View) -> JString,
         static fn reduceMotion() -> jboolean,
         static fn releaseView(view: android.view.View),
         static fn removeChild(child: android.view.View),
@@ -5628,9 +5630,16 @@ mod imp {
                         let v = jstr(env, &p.text);
                         let ph = jstr(env, &p.placeholder);
                         let label = jstr(env, &p.label);
-                        AHandle(bridge_view(env, "makeTextField", |env| {
+                        let view = bridge_view(env, "makeTextField", |env| {
                             DayBridge::makeTextField(env, idj, &v, &ph, &label)
-                        }))
+                        });
+                        let align = crate::text_wire::align_code(p.align.single_line());
+                        if align != 0 {
+                            let _ = java_in(env, |env| {
+                                DayBridge::setTextFieldAlignment(env, view.as_obj(), align)
+                            });
+                        }
+                        AHandle(view)
                     })
                 }
                 Some(Builtin::Divider) => {
@@ -7142,6 +7151,22 @@ mod imp {
             line.and_then(|l| parse_display_info(&l))
                 .into_iter()
                 .collect()
+        }
+
+        /// The view's corner against the Day root, the space `reportFold` measures the fold in.
+        fn origin_in_window(&self, view: &AHandle) -> Option<day_spec::Point> {
+            let line = with_env(|env| {
+                let frame = DayBridge::viewFrameInDayRoot(env, view.0.as_obj()).ok()?;
+                if frame.is_null() {
+                    return None;
+                }
+                string_of(env, &frame).ok()
+            })?;
+            let mut parts = line.split(',').map(str::parse::<f64>);
+            match (parts.next(), parts.next()) {
+                (Some(Ok(x)), Some(Ok(y))) => Some(day_spec::Point::new(x, y)),
+                _ => None,
+            }
         }
 
         /// Dynamic shortcuts through `ShortcutManager` (docs/deep-links.md): each opens its

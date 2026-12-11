@@ -8545,6 +8545,13 @@ impl Toolkit for Gtk {
                 let entry = gtk4::Entry::new();
                 entry.set_text(&p.text);
                 entry.set_placeholder_text(Some(&p.placeholder));
+                // GTK reverses the xalign in a right-to-left entry, so 0 is always leading.
+                let xalign = match p.align.single_line() {
+                    day_spec::props::TextAlign::Center => 0.5,
+                    day_spec::props::TextAlign::Trailing => 1.0,
+                    _ => 0.0,
+                };
+                gtk4::prelude::EditableExt::set_alignment(&entry, xalign);
                 entry.connect_changed(move |e| {
                     if FIELD_WRITE.with(std::cell::Cell::get) {
                         return;

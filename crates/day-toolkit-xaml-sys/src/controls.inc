@@ -147,6 +147,11 @@ void day_xaml_label_set_align(void* h, int mode) {
                              : mode == 2 ? WUX::TextAlignment::Right
                              : mode == 3 ? WUX::TextAlignment::Justify
                                          : WUX::TextAlignment::Left);
+        } else if (auto box = elem(h).try_as<WUXC::TextBox>()) {
+            // A text field's one line (`TextField::align`); a PasswordBox has no alignment.
+            box.TextAlignment(mode == 1   ? WUX::TextAlignment::Center
+                              : mode == 2 ? WUX::TextAlignment::Right
+                                          : WUX::TextAlignment::Left);
         }
     });
 }

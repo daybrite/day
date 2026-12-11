@@ -2499,6 +2499,68 @@ fn composed_content_list_splits_on_a_separating_fold() {
     assert_eq!(width_of("list"), 320.0, "flat, the list keeps its width");
 }
 
+/// Where the toolkit says where the page sits, the split follows the page's real place rather
+/// than assuming it runs to the window's trailing edge: here a pane beside it on the trailing
+/// side leaves the page 140 points short of that edge.
+#[test]
+fn composed_content_list_fold_split_reads_the_page_origin() {
+    let selected = Signal::new(String::new());
+    let probe = boot_content_list(
+        day_spec::Support::Unsupported,
+        Size::new(1000.0, 700.0),
+        move || {
+            nav(selected)
+                .style(NavStyle::Sidebar)
+                .content_list(ContentList::new(|| label("list").grow(Dimension::Both)).width(320.0))
+                .item("items", "Items", || label("editor").grow(Dimension::Both))
+                .any()
+        },
+    );
+    let width_of = |text: &str| {
+        probe
+            .find_by_kind("day.label")
+            .into_iter()
+            .find(|(_, w)| w.text == text)
+            .map(|(_, w)| w.frame.size.width)
+            .expect("label shown")
+    };
+    let (page, page_widget) = probe.find_by_kind("day.nav_page")[1].clone();
+    // The page starts 100 points in, after the sidebar, and is 760 wide: it ends at 860.
+    probe
+        .state
+        .borrow_mut()
+        .origins
+        .insert(page.0, day_spec::Point::new(100.0, 0.0));
+    probe.emit(
+        NodeId(page_widget.node),
+        Event::FrameChanged(Size::new(760.0, 650.0)),
+    );
+    flush_sync();
+    let pair = width_of("list") + width_of("editor");
+
+    day_core::set_window_fold(
+        day_spec::WINDOW_NODE,
+        Some(day_spec::Fold {
+            bounds: day_spec::Rect::new(600.0, 0.0, 0.0, 700.0),
+            window: Size::new(1000.0, 700.0),
+            vertical: true,
+            posture: day_spec::FoldPosture::HalfOpened,
+            separating: true,
+        }),
+    );
+    flush_sync();
+    assert_eq!(
+        width_of("list"),
+        500.0,
+        "the list runs from 100 to the fold at 600"
+    );
+    assert_eq!(
+        width_of("editor"),
+        pair - 500.0,
+        "the editor starts on the fold"
+    );
+}
+
 /// A Fold-sized split can keep the sidebar and one more column. Measure the space in
 /// that column, including while a pushed editor is the only page receiving resize events.
 #[test]

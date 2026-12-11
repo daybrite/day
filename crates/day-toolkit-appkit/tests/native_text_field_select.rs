@@ -60,6 +60,7 @@ fn main() {
             text: String::new(),
             placeholder: String::new(),
             enabled: true,
+            align: day_spec::props::TextAlign::Leading,
         };
         let handle = toolkit.realize(kinds::TEXT_FIELD, &props, node);
         handle.setFrame(NSRect::new(NSPoint::new(0.0, y), NSSize::new(400.0, 24.0)));

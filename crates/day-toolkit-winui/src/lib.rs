@@ -2462,6 +2462,10 @@ impl Toolkit for Xaml {
                     );
                     ffi::day_xaml_enable_focus(h, id.0, on_focus);
                     ffi::day_xaml_set_enabled(h, c_int::from(p.enabled));
+                    let align = label_align_code(p.align.single_line());
+                    if align != 0 {
+                        ffi::day_xaml_label_set_align(h, align);
+                    }
                     TEXT_FIELD_NODE.with(|m| m.borrow_mut().insert(h as usize, id.0));
                     WinHandle(h)
                 }

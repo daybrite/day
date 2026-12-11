@@ -2782,6 +2782,12 @@ impl Toolkit for Dom {
                 let el = unsafe { day_dom_create(EL_FIELD) };
                 attr(el, "value", &p.text);
                 attr(el, "placeholder", &p.placeholder);
+                // `TextField::align`, in the writing direction's terms as a label's is.
+                match p.align.single_line() {
+                    day_spec::props::TextAlign::Center => s(el, "text-align", "center"),
+                    day_spec::props::TextAlign::Trailing => s(el, "text-align", "end"),
+                    _ => {}
+                }
                 if !p.enabled {
                     attr(el, "disabled", "-");
                 }

@@ -2195,7 +2195,11 @@ website-check failure to fail the gate and require API coverage to follow Rustdo
 > UIKit and Material ([docs/buttons.md](docs/buttons.md)). UIKit gained native `Stepper` and
 > `ComboBox` renderers, so `ComboBox` is Native on every toolkit. Folds arrived as data, not a
 > duty: `day_spec::Fold`, set through `day_core::set_window_fold` and read with `day::fold()`
-> ([docs/size-classes.md](docs/size-classes.md) "Folds").
+> ([docs/size-classes.md](docs/size-classes.md) "Folds"). One defaulted duty followed:
+> `origin_in_window(view) -> Option<Point>` (Material answers), which a layout reads through
+> `LayoutOps::origin_in_window` to place a split on the fold wherever its page sits.
+> `TextFieldProps::align` carries `TextField::align` to every toolkit
+> ([docs/textfield.md](docs/textfield.md) "Alignment").
 
 Evolution of pane's `Backend` (proven across six toolkits), extended for Day's pillars:
 

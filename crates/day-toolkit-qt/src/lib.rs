@@ -4039,6 +4039,10 @@ impl Toolkit for Qt {
                     );
                     ffi::day_qt_enable_focus(w, id.0, on_focus);
                     ffi::day_qt_lineedit_enable_field_keys(w, id.0, on_field_key);
+                    let align = label_align(p.align.single_line());
+                    if align != 0 {
+                        ffi::day_qt_lineedit_set_align(w, align);
+                    }
                     QtHandle(w)
                 }
                 Some(Builtin::Divider) => {

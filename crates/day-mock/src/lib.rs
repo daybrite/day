@@ -500,6 +500,8 @@ pub struct MockWidget {
     pub node: u64,
     pub text: String,
     pub placeholder: String,
+    /// A text field's alignment (`TextFieldProps::align`), probe-visible for tests.
+    pub field_align: day_spec::props::TextAlign,
     /// A text field's last requested selection (`TextFieldPatch::Select`), in characters,
     /// probe-visible for tests. The mock has no focus to gate it on, so it keeps every request.
     pub selection: Option<day_spec::props::TextSelection>,
@@ -652,6 +654,10 @@ pub struct MockState {
     pub bitmaps: HashMap<u64, day_spec::BitmapInfo>,
     /// (kind, proposal) measure-call counter for the M1 bounded-measure tests.
     pub measure_calls: usize,
+    /// What `origin_in_window` answers, by handle: where a test places a view in its window
+    /// (docs/size-classes.md "Folds"). A view not listed answers `None`, as a backend that does
+    /// not say.
+    pub origins: HashMap<u64, day_spec::Point>,
     /// What `scroll_bar_inset` answers (docs/scroll.md): 0, overlay bars, unless a test plays a
     /// backend whose classic bar takes room from the viewport.
     pub scroll_bar_inset: f64,
@@ -2103,6 +2109,7 @@ impl Toolkit for MockToolkit {
             w.text.clone_from(&p.text);
             w.placeholder.clone_from(&p.placeholder);
             w.enabled = p.enabled;
+            w.field_align = p.align;
         } else if let Some(p) = props.downcast_ref::<CanvasProps>() {
             w.ops.clone_from(&p.ops);
         } else if let Some(p) = props.downcast_ref::<ContainerProps>() {
@@ -3563,6 +3570,10 @@ impl Toolkit for MockToolkit {
             } if *h == host.0 => Some(day_spec::Rect::new(o.x, o.y, z.width, z.height)),
             _ => None,
         })
+    }
+
+    fn origin_in_window(&self, view: &MockHandle) -> Option<day_spec::Point> {
+        self.state.borrow().origins.get(&view.0).copied()
     }
 
     fn set_launcher_shortcuts(&mut self, shortcuts: &[day_spec::LauncherShortcut]) {

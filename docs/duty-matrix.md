@@ -129,4 +129,5 @@ implement them, and this table proves it.
 | [`set_keep_running`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.set_keep_running) | · | ✓ | · | ✓ | ✓ | ✓ | · | · | · | ✓ |
 | [`monitors`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.monitors) | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | [`window_frame`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.window_frame) | · | ✓ | · | · | ✓ | ✓ | · | · | ✓ | ✓ |
+| [`origin_in_window`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.origin_in_window) | · | · | · | · | · | · | ✓ | · | · | ✓ |
 | [`set_launcher_shortcuts`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.set_launcher_shortcuts) | · | ✓ | ✓ | · | · | ✓ | ✓ | · | · | ✓ |

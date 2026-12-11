@@ -96,7 +96,8 @@ Formatted steppers use Day's composed −/field/+ control on every toolkit, over
 
 The composed control's buttons are compact icon buttons showing the platform's minus and plus
 symbols (`Symbol::Remove`, `Symbol::Add`). Each keeps a localized label, "Decrease" and
-"Increase" from Day's own catalog, for screen readers and tooltips. In a
+"Increase" from Day's own catalog, for screen readers and tooltips. The number is centered in
+its field ([text field alignment](textfield.md#alignment)), as a platform stepper shows its value. In a
 [`labeled`](https://docs.rs/day-pieces/latest/day_pieces/fn.labeled.html) row the label stays
 beside the whole control, so on Android the number field between the buttons draws no floating
 label of its own ([Rows by platform](forms.md#rows-by-platform)).

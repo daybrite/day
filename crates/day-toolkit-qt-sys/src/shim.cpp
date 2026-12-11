@@ -2696,6 +2696,15 @@ void day_qt_lineedit_set_text(void *w, const char *text) {
     QSignalBlocker block(e);
     e->setText(s);
 }
+// Where a field's text sits (`TextField::align`): 0 leading, 1 center, 2 trailing. Qt mirrors
+// left and right in a right-to-left field, so leading is its left and trailing its right.
+void day_qt_lineedit_set_align(void *w, int align) {
+    QLineEdit *e = qobject_cast<QLineEdit *>(static_cast<QWidget *>(w));
+    if (!e)
+        return;
+    const Qt::Alignment h = align == 1 ? Qt::AlignHCenter : align == 2 ? Qt::AlignRight : Qt::AlignLeft;
+    e->setAlignment(h | Qt::AlignVCenter);
+}
 void day_qt_lineedit_set_placeholder(void *w, const char *text) {
     static_cast<QLineEdit *>(w)->setPlaceholderText(QString::fromUtf8(text));
 }

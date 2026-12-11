@@ -261,7 +261,10 @@ Day uses it in one place: a [content list](navigation.md#the-content-list-three-
 from Day's own pieces (Android's) puts its edge on a vertical, separating fold that crosses it.
 The list ends where the fold starts and the page starts where the fold ends, so neither runs
 under the hinge. It does so only while both sides keep at least the 200-point minimum a detail
-needs; otherwise the list keeps its own width.
+needs; otherwise the list keeps its own width. To find the fold within its own width, the list
+asks the toolkit where its page sits in the window ([`Toolkit::origin_in_window`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.origin_in_window), which Android
+answers from the view's place under Day's root view), so a pane on either side of the page
+does not move the split off the hinge.
 
 | Toolkit | Source |
 | --- | --- |

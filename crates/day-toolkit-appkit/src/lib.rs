@@ -11039,6 +11039,11 @@ impl Toolkit for AppKit {
                 let tf = new_text_field(mtm, id, false);
                 tf.setStringValue(&NSString::from_str(&p.text));
                 tf.setPlaceholderString(Some(&NSString::from_str(&p.placeholder)));
+                tf.setAlignment(nstextalign(
+                    p.align.single_line(),
+                    tf.userInterfaceLayoutDirection()
+                        == objc2_app_kit::NSUserInterfaceLayoutDirection::RightToLeft,
+                ));
                 view_of(&tf)
             }
             Some(Builtin::Divider) => {

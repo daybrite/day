@@ -62,6 +62,24 @@ prompt and [`.on_submit(_)`](https://docs.rs/day-pieces/latest/day_pieces/trait.
 `bool`, turns input off altogether: a disabled field neither edits nor takes focus, where
 [`.read_only(_)`](https://docs.rs/day-pieces/latest/day_pieces/trait.TextFieldBuilder.html#tymethod.read_only) keeps it focusable and selectable.
 
+## Alignment
+
+[`.align(_)`](https://docs.rs/day-pieces/latest/day_pieces/trait.TextFieldBuilder.html#tymethod.align) sets where the text sits across the field, with the same
+[`TextAlign`](https://docs.rs/day-spec/latest/day_spec/props/enum.TextAlign.html) a label takes. `Leading` is the default. `Center` suits a short number between two buttons,
+which is how the composed [stepper](stepper.md) shows its value, and `Trailing` lines up
+amounts in a column. `Leading` and `Trailing` follow the reading direction, so a right-to-left
+locale mirrors them. A field has one line, so `Justified` reads as `Leading`.
+
+```rust
+text_field(quantity).align(TextAlign::Center).width(56.0)
+```
+
+Each toolkit sets its field's own alignment property: `textAlignment` on UIKit, `alignment` on
+AppKit, the editable's `textAlignment` on Android, the entry's `xalign` on GTK,
+`QLineEdit::setAlignment` on Qt, `TextBox.TextAlignment` on WinUI, `NODE_TEXT_ALIGN` on ArkUI and
+`text-align` on the web. A WinUI password field (a `PasswordBox`) has no alignment and stays at
+the leading edge.
+
 ## Password fields
 
 [`secure_field(text)`](https://docs.rs/day-pieces/latest/day_pieces/fn.secure_field.html) is a [`text_field`](https://docs.rs/day-pieces/latest/day_pieces/fn.text_field.html) that hides its characters and tells the platform it holds

@@ -67,6 +67,13 @@ pub trait LayoutOps {
     /// placement proceeds unchanged either way. Scroll containers never report, since
     /// content larger than the viewport is their normal state.
     fn report_overflow(&mut self, _needed: f64, _available: f64) {}
+    /// Where the current node's top-left corner sat in its window's content at its last
+    /// placement, in the coordinates `Fold::bounds` uses (`Toolkit::origin_in_window`), or
+    /// `None` before its first placement and where the backend does not say. A layout that
+    /// places content against a fold reads it (docs/size-classes.md "Folds").
+    fn origin_in_window(&mut self) -> Option<Point> {
+        None
+    }
 }
 
 pub struct EngineCx<'a, B: Toolkit> {
@@ -83,6 +90,24 @@ pub struct EngineCx<'a, B: Toolkit> {
 impl<B: Toolkit> LayoutOps for EngineCx<'_, B> {
     fn measure_child(&mut self, child: RNode, p: Proposal) -> Size {
         measure_node(self.tree, child, p)
+    }
+    fn origin_in_window(&mut self) -> Option<Point> {
+        // A layout-only node's last frame is relative to its nearest native ancestor, whose
+        // place in the window the toolkit knows.
+        let node = self.tree.node(self.current)?;
+        if let Some(h) = &node.handle {
+            return self.tree.toolkit.origin_in_window(h);
+        }
+        let at = node.last_native_frame?.origin;
+        let mut up = node.parent;
+        loop {
+            let n = self.tree.node(up)?;
+            if let Some(h) = &n.handle {
+                let o = self.tree.toolkit.origin_in_window(h)?;
+                return Some(Point::new(o.x + at.x, o.y + at.y));
+            }
+            up = n.parent;
+        }
     }
     fn place_child(&mut self, child: RNode, rect: Rect) {
         // RTL (docs/localization): layouts compute LTR ("leading" = left); under a

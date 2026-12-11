@@ -3195,8 +3195,9 @@ struct FoldSplitLayout {
 impl FoldSplitLayout {
     /// The list's width and where the page starts, in this pair's own coordinates (leading to
     /// trailing). On the fold when one divides the window across the pair with room for both
-    /// panes on their sides of it; the list at its own width otherwise.
-    fn split(&self, width: f64) -> (f64, f64) {
+    /// panes on their sides of it; the list at its own width otherwise. Only with such a fold
+    /// does it ask where the pair sits in the window (`LayoutOps::origin_in_window`).
+    fn split(&self, width: f64, cx: &mut dyn day_core::LayoutOps) -> (f64, f64) {
         let fallback = (self.list_width.min(width), self.list_width.min(width));
         let Some(fold) = day_core::window_fold(self.window) else {
             return fallback;
@@ -3206,9 +3207,15 @@ impl FoldSplitLayout {
         }
         let rtl = day_core::layout_direction() == day_geometry::LayoutDirection::Rtl;
         let (start, end) = fold.span(rtl);
-        // The pair fills a destination page, which runs to the window's trailing edge: its
-        // leading edge is that far in from the window's leading edge.
-        let leading = (fold.window.width - width).max(0.0);
+        // How far the pair's leading edge is from the window's, measured as the fold's span is.
+        // Where the toolkit does not say, the pair fills a destination page that runs to the
+        // window's trailing edge.
+        let leading = match cx.origin_in_window() {
+            Some(o) if rtl => fold.window.width - (o.x + width),
+            Some(o) => o.x,
+            None => fold.window.width - width,
+        }
+        .max(0.0);
         let (list_w, page_x) = (start - leading, end - leading);
         let fits =
             list_w >= day_spec::NAV_DETAIL_MIN_W && width - page_x >= day_spec::NAV_DETAIL_MIN_W;
@@ -3221,7 +3228,7 @@ impl day_core::Layout for FoldSplitLayout {
         let width = p
             .width
             .unwrap_or(self.list_width + day_spec::NAV_DETAIL_MIN_W);
-        let (list_w, page_x) = self.split(width);
+        let (list_w, page_x) = self.split(width, cx);
         let mut height: f64 = 0.0;
         if let Some(&list) = children.first() {
             height = height.max(
@@ -3241,7 +3248,7 @@ impl day_core::Layout for FoldSplitLayout {
 
     fn place(&self, cx: &mut dyn day_core::LayoutOps, children: &[RNode], bounds: Rect) {
         let (w, h) = (bounds.size.width, bounds.size.height);
-        let (list_w, page_x) = self.split(w);
+        let (list_w, page_x) = self.split(w, cx);
         if let Some(&list) = children.first() {
             cx.place_child(list, Rect::new(0.0, 0.0, list_w, h));
         }
