@@ -269,6 +269,7 @@ does not move the split off the hinge.
 | Toolkit | Source |
 | --- | --- |
 | [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | Jetpack WindowManager's `WindowInfoTracker`: its `FoldingFeature` while the activity is started, reported again after each resize. |
+| [iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | From iOS 27.1, on a foldable iPhone: the display's division region (`reservedRegionsOfKind:options:`, inactive regions included, so a device opened flat reports a fold that does not separate), and the hinge's status from a `UIHingeInteraction` for the posture. The fold separates while the region is active, while the device is half open, and while an active occlusion region hides part of the screen. A closed device runs the app on its outer screen, with no fold. Reported on each layout pass of the window and on each hinge update. |
 | every other toolkit | none: [`day::fold()`](https://docs.rs/day-app/latest/day/fn.fold.html) answers `None` |
 
 ## Row fit policies

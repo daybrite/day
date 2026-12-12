@@ -4291,16 +4291,7 @@ mod imp {
     /// resolves the same drawable a nav item does.
     #[must_use]
     pub fn symbol_drawable(sym: day_spec::Symbol) -> String {
-        let mut out = String::from("day_symbol");
-        for c in format!("{sym:?}").chars() {
-            if c.is_ascii_uppercase() {
-                out.push('_');
-                out.push(c.to_ascii_lowercase());
-            } else {
-                out.push(c);
-            }
-        }
-        out
+        sym.image_name()
     }
 
     fn serialize_menu(items: &[day_spec::MenuItem], out: &mut String) {

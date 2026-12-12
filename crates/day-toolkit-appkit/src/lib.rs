@@ -1457,6 +1457,16 @@ fn dress_list_item(view: &NSView, p: &day_spec::props::ListItemProps, mtm: MainT
 /// Shared by realize and the `Source` patch: a swapped source must load exactly what a fresh
 /// realize would have, or a piece would show different pixels depending on whether it was
 /// built or updated.
+/// The SF Symbol a standard symbol's image name (`day_symbol_*`) stands for, or `None` for any
+/// other name.
+fn symbol_nsimage(name: &str) -> Option<Retained<objc2_app_kit::NSImage>> {
+    let sym = day_spec::Symbol::from_image_name(name)?;
+    objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(day_spec::sf_symbol_name(sym)),
+        None,
+    )
+}
+
 fn appkit_image_for(source: &day_spec::ImageSource) -> Option<Retained<objc2_app_kit::NSImage>> {
     use objc2::AllocAnyThread as _;
     match source {
@@ -1464,14 +1474,17 @@ fn appkit_image_for(source: &day_spec::ImageSource) -> Option<Retained<objc2_app
         // (macOS 11+), so vectors stay vector with no build-time raster resampling. Then the
         // shared image-file resolver (images/ then assets/ then bundle), which is macOS's native
         // path: a bundle file loaded straight into NSImage (§18.3).
-        day_spec::ImageSource::Named(name) => day_spec::resource::resolve_vector_svg(name)
-            .or_else(|| day_spec::resource::resolve_image_file(name))
-            .and_then(|path| {
-                objc2_app_kit::NSImage::initWithContentsOfFile(
-                    objc2_app_kit::NSImage::alloc(),
-                    &NSString::from_str(&path.to_string_lossy()),
-                )
-            }),
+        // A standard symbol's image name first: the SF Symbol it stands for.
+        day_spec::ImageSource::Named(name) => symbol_nsimage(name).or_else(|| {
+            day_spec::resource::resolve_vector_svg(name)
+                .or_else(|| day_spec::resource::resolve_image_file(name))
+                .and_then(|path| {
+                    objc2_app_kit::NSImage::initWithContentsOfFile(
+                        objc2_app_kit::NSImage::alloc(),
+                        &NSString::from_str(&path.to_string_lossy()),
+                    )
+                })
+        }),
         // Bytes the app already holds (a download, a picked file, a paste) with no staged
         // resource behind them.
         day_spec::ImageSource::Bytes(bytes) => objc2_app_kit::NSImage::initWithData(
@@ -5541,6 +5554,9 @@ fn resolve_nav_icons(icons: &[Option<String>]) -> Vec<Option<Retained<objc2_app_
         .map(|ic| {
             use objc2::AllocAnyThread as _;
             let name = ic.as_deref()?;
+            if let Some(img) = symbol_nsimage(name) {
+                return Some(img);
+            }
             // Prefer the glyph SVG (docs/vectors.md): NSImage renders it at display size.
             let path = day_spec::resource::resolve_vector_svg(name)
                 .or_else(|| day_spec::resource::resolve_image_file(name))?;
@@ -5790,6 +5806,13 @@ fn post_realize_visible_rows(key: usize) {
         // The builds above queued their styling effects; drain them now — outside the pump, no
         // event may arrive for a while (idle app), and a snapshot would capture bare rows.
         day_core::pump_events();
+        // Every row in view was bound at the height it was drawn at: a scroll that is settling
+        // has arrived. A correction still to come keeps it following its target.
+        if let Some((_, data)) = list_entry(key)
+            && !data.ivars().heights_pending.get()
+        {
+            data.ivars().settling.set(None);
+        }
     }));
 }
 
@@ -6130,6 +6153,13 @@ struct ListIvars {
     estimate: std::cell::Cell<f64>,
     /// A height pass is posted and not yet run (`post_row_heights` coalesces).
     heights_pending: std::cell::Cell<bool>,
+    /// Where an app's scroll (`Toolkit::list_scroll`) is settling: the row and alignment it
+    /// asked for, `None` as the row for the end. It aimed with the estimated height of every
+    /// row not yet bound; the rows it brings into view take their real heights when bound,
+    /// which moves the target, so each height pass lands on it again until a pass changes
+    /// nothing. Cleared then, by the next scroll the app asks for, and when the reader moves
+    /// the list.
+    settling: std::cell::Cell<Option<(Option<usize>, day_spec::RowAlign)>>,
     /// The list has supplementary rows (docs/list.md "Header, footer and empty state"), which
     /// size to their content in any list, so a uniform list with them answers
     /// `tableView:heightOfRow:` too. Known once `attach_list` brings the source.
@@ -6864,6 +6894,7 @@ impl DayListData {
             cell_tokens: RefCell::new(std::collections::HashMap::new()),
             estimate: std::cell::Cell::new(44.0),
             heights_pending: std::cell::Cell::new(false),
+            settling: std::cell::Cell::new(None),
             supplements: std::cell::Cell::new(false),
             unbound: RefCell::new(std::collections::HashSet::new()),
             splice: RefCell::new(None),
@@ -7351,6 +7382,8 @@ impl DayListData {
     /// Tell the source the reader is moving the list away from its end, wherever it is now: an
     /// event of theirs that will move it there.
     fn report_reader_leaving(&self, table: &NSTableView) {
+        // The list is the reader's now: a scroll still settling stops following its target.
+        self.ivars().settling.set(None);
         let report = self
             .ivars()
             .source
@@ -7433,6 +7466,8 @@ impl DayListData {
             }
         }
         if changed.count() == 0 {
+            // The rows in view have their heights: a scroll settling on them has arrived.
+            self.ivars().settling.set(None);
             return;
         }
         // Unanimated: the row takes its content's height, it does not grow into it.
@@ -7440,8 +7475,28 @@ impl DayListData {
         NSAnimationContext::currentContext().setDuration(0.0);
         table.noteHeightOfRowsWithIndexesChanged(&changed);
         NSAnimationContext::endGrouping();
+        // A scroll that is settling lands again where these heights moved its target.
+        self.land_settling(table);
         // The content's height changed, and with it the distance to the end.
         self.report_viewport(table);
+    }
+
+    /// A scroll that is settling (`settling`) lands on its target where the heights the table
+    /// has now put it, without animation, and binds the rows that brings into view, whose
+    /// heights the next pass checks.
+    fn land_settling(&self, table: &NSTableView) {
+        let Some((row, align)) = self.ivars().settling.get() else {
+            return;
+        };
+        let Some(scroll) = table.enclosingScrollView() else {
+            return;
+        };
+        let bounds = scroll.contentView().bounds();
+        let y = list_scroll_y(table, bounds, row, align);
+        if (y - bounds.origin.y).abs() > 0.5 {
+            scroll::scroll_clip_to(&scroll, NSPoint::new(bounds.origin.x, y), false, None);
+            post_realize_visible_rows(ptr_of(&scroll));
+        }
     }
 
     /// If this Reload is the same row set in a new order, the incremental `moveRowAtIndex`
@@ -7580,6 +7635,31 @@ type ListEntry = (Retained<NSTableView>, Retained<DayListData>);
 /// re-enter `viewForRow` → `bind_row` → a flush that tears nodes down — and `release` must be
 /// able to take its own borrow at that depth. Holding the map across any of them was the
 /// "`RefCell` already borrowed" contained panic every list walkthrough used to log, 24 a run.
+/// The clip view's origin that shows `row` of `table` where `align` says, or the very end of
+/// the content for `None` (past a footer or bottom padding, which are rows too), with `bounds`
+/// the clip view's bounds now. Measured with the heights the table has for its rows now.
+fn list_scroll_y(
+    table: &NSTableView,
+    bounds: NSRect,
+    row: Option<usize>,
+    align: day_spec::RowAlign,
+) -> f64 {
+    let rows = table.numberOfRows();
+    match row {
+        Some(row) if rows > 0 => {
+            let rect = table.rectOfRow((row as isize).min(rows - 1));
+            scroll::row_origin(
+                bounds.origin.y,
+                bounds.size.height,
+                rect.origin.y,
+                rect.origin.y + rect.size.height,
+                align,
+            )
+        }
+        _ => table.frame().size.height - bounds.size.height,
+    }
+}
+
 fn list_entry(key: usize) -> Option<ListEntry> {
     LIST_STATE.with(|m| m.borrow().get(&key).cloned())
 }
@@ -13636,22 +13716,33 @@ impl Toolkit for AppKit {
             if rows <= 0 {
                 return;
             }
+            // This scroll replaces one still settling.
+            data.ivars().settling.set(None);
             let bounds = scroll.contentView().bounds();
-            let y = match to.row {
-                Some(row) => {
-                    let rect = table.rectOfRow((row as isize).min(rows - 1));
-                    scroll::row_origin(
-                        bounds.origin.y,
-                        bounds.size.height,
-                        rect.origin.y,
-                        rect.origin.y + rect.size.height,
-                        to.align,
-                    )
-                }
-                // The very end: past a footer or bottom padding, which are rows too.
-                None => table.frame().size.height - bounds.size.height,
+            let y = list_scroll_y(&table, bounds, to.row, to.align);
+            // Where the clip view stops when the scroll runs its course.
+            let aimed = {
+                let clip = scroll.contentView();
+                let mut rect = clip.bounds();
+                rect.origin.y = y;
+                clip.constrainBoundsRect(rect).origin.y
             };
-            let done: Box<dyn FnOnce()> = Box::new(move || post_realize_visible_rows(key));
+            // Arrived where it aimed, which a scroll the reader stopped on the way did not:
+            // the rows the scroll passed were bound at their real heights, so land on the target
+            // where they put it, bind the rows in view, and follow the target while their
+            // heights move it (`DayListData::apply_row_heights`).
+            let target = (to.row, to.align);
+            let done: Box<dyn FnOnce()> = Box::new(move || {
+                if let Some((table, data)) = list_entry(key)
+                    && let Some(scroll) = table.enclosingScrollView()
+                    && (scroll.contentView().bounds().origin.y - aimed).abs() < 0.5
+                    && !data.ivars().live.get()
+                {
+                    data.ivars().settling.set(Some(target));
+                    data.land_settling(&table);
+                }
+                post_realize_visible_rows(key);
+            });
             scroll::scroll_clip_to(
                 &scroll,
                 NSPoint::new(bounds.origin.x, y),

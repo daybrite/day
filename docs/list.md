@@ -584,9 +584,10 @@ jump.set(Some(RowTarget::new(0).align(RowAlign::Start).instant()));
 A scroll is animated with the platform's own scroll animation unless the target says
 [`.instant()`](https://docs.rs/day-pieces/latest/day_pieces/struct.RowTarget.html#method.instant), and never while the system's reduce-motion setting is on. Alignment and the
 choice of animation need `Cap::ListScrollAlign`; where it is unsupported the row is revealed
-where the platform's own "scroll to row" puts it. GTK and the web aim at a row from the heights
-of the rows they have laid out and estimate the rest, so a jump to a far row with an automatic
-height lands by estimate and settles on the row once it is laid out (see the table below).
+where the platform's own "scroll to row" puts it. AppKit, GTK and the web aim at a row from the
+heights of the rows they have laid out and estimate the rest, so a jump to a far row with an
+automatic height lands by estimate and settles on the row once it is laid out (see the table
+below).
 
 Inside day-core a row scroll is one duty,
 [`Toolkit::list_scroll(handle, ListScroll { row, align, animated })`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.list_scroll),
@@ -615,7 +616,7 @@ drag commit gets).
 
 | Toolkit | Viewport report (`Cap::ListViewport`) | Aligned and instant row scrolls (`Cap::ListScrollAlign`) | Supplementary rows | Animated splice |
 | --- | --- | --- | --- | --- |
-| [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | `Native`: the clip view's bounds and frame changes, and each realize pass | `Native`: the row's `rectOfRow:` aligned in the clip view, animated through its animator | their own reuse identifier, sized by `heightOfRow:`, never selected or dragged, no separator | yes, up to 64 deltas; a larger splice applies without animation. A change that arrives while the table is updating its visible rows is held and applied on the next main-loop turn |
+| [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | `Native`: the clip view's bounds and frame changes, and each realize pass | `Native`: the row's `rectOfRow:` aligned in the clip view, animated through its animator. Rows with an automatic height that the table has not bound yet have the last measured height; once the scroll arrives, it lands again on the row or end those rows moved, until the rows in view keep their heights, unless the reader scrolled the list first | their own reuse identifier, sized by `heightOfRow:`, never selected or dragged, no separator | yes, up to 64 deltas; a larger splice applies without animation. A change that arrives while the table is updating its visible rows is held and applied on the next main-loop turn |
 | [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | `Native`: the table's layout pass and `scrollViewDidScroll:` | `Native`: `scrollToRowAtIndexPath:atScrollPosition:animated:` | their own reuse identifier, self-sizing, never highlighted or selected, no separator | yes, as one batch of up to 64 deltas on the next main-queue turn, while the table shows each row's item where its row will land; a sectioned list or a larger splice reloads, keeping the offset |
 | [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | `Native`: the scroll listener and each layout pass, one report per main-loop turn | `Native`: `scrollToPositionWithOffset`, or `smoothScrollBy` over the aligned distance | a view type of their own sized to the content, with no ripple, click, selection or drag | yes, through `RecyclerView`'s item animator |
 | [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") | `Native`, after each frame from the rows GTK laid out, so one frame behind the scroll | `Native`: a 250 ms glide on the frame clock. A row with an automatic height that is not laid out yet lands by estimate and settles a frame or two later; an instant scroll asks GTK 4.12 and later to lay the row out first | marked like section headers: no hover, press, selection or separator | no: model changes on the next main-loop turn |

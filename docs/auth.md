@@ -66,6 +66,7 @@ provider, or signing entitlement is configured. Handle failure when opening ever
 | Run an OAuth / OpenID Connect code flow | [`Client::sign_in()`](https://docs.rs/day-part-auth/latest/day_part_auth/authorize/struct.Client.html#method.sign_in) | `Result<TokenSet, AuthError>` after the code exchange and applicable ID-token checks. |
 | Supply a custom browser integration | [`Client::start()`](https://docs.rs/day-part-auth/latest/day_part_auth/authorize/struct.Client.html#method.start) and [`Client::complete(request, callback_url)`](https://docs.rs/day-part-auth/latest/day_part_auth/authorize/struct.Client.html#method.complete) | Keep the authorization request with the same client until completion. |
 | Request an Apple credential | [`apple::sign_in(SignInWithApple)`](https://docs.rs/day-part-auth/latest/day_part_auth/apple/fn.sign_in.html) | [`AppleCredential`](https://docs.rs/day-part-auth/latest/day_part_auth/apple/struct.AppleCredential.html); send its token/code to the account service for verification. |
+| Show Apple's Sign in with Apple button | [`apple::sign_in_button(label, action)`](https://docs.rs/day-part-auth/latest/day_part_auth/apple/fn.sign_in_button.html) | A piece: Apple's own button on iOS and macOS, a Day button elsewhere. |
 | Request a Google credential on [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | [`google::sign_in(GoogleSignIn)`](https://docs.rs/day-part-auth/latest/day_part_auth/google/fn.sign_in.html) | [`GoogleCredential`](https://docs.rs/day-part-auth/latest/day_part_auth/google/struct.GoogleCredential.html); verify the ID token at the account service. |
 | Register or use a passkey | [`passkeys::create(&options)`](https://docs.rs/day-part-auth/latest/day_part_auth/passkeys/fn.create.html) / [`passkeys::get(&options)`](https://docs.rs/day-part-auth/latest/day_part_auth/passkeys/fn.get.html) | Credential JSON; the relying-party server must verify it. |
 
@@ -232,6 +233,22 @@ may be supplied only on the first authorization; retain needed values after serv
 > currently contains a base64url digest. Those values differ. The helper also substitutes the
 > requested state when the returned state is absent instead of validating it. Correct these
 > contracts before using the helper to establish accounts.
+
+[`apple::sign_in_button(label, action)`](https://docs.rs/day-part-auth/latest/day_part_auth/apple/fn.sign_in_button.html) is the button Apple's guidelines ask an app to
+show: [`ASAuthorizationAppleIDButton`](https://developer.apple.com/documentation/authenticationservices/asauthorizationappleidbutton) on [iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") and [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit"), with Apple's logo and
+phrase in the person's language, as wide as the space it is given. Its `action` usually calls
+`apple::sign_in`. [`.label(..)`](https://docs.rs/day-part-auth/latest/day_part_auth/apple/struct.SignInButton.html#method.label) chooses "Sign in", "Continue" or "Sign up" with Apple, and
+[`.style(..)`](https://docs.rs/day-part-auth/latest/day_part_auth/apple/struct.SignInButton.html#method.style) chooses black, white or white with an outline; the default follows the appearance
+the page is built in. On other platforms it is a prominent Day button showing `label`.
+
+```rust
+apple::sign_in_button(res::str::sign_in_with_apple(), move || {
+    day::task(async move {
+        let credential = apple::sign_in(SignInWithApple::new()).await;
+        // Send the credential's token and code to the account service.
+    });
+})
+```
 
 Enable Sign in with Apple for the app identifier and signing configuration. Follow Apple's
 [Sign in with Apple guidance](https://developer.apple.com/sign-in-with-apple/) and

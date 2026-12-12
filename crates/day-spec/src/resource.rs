@@ -109,6 +109,14 @@ resource_name!(
 /// Vector and image names resolve through the same per-backend channel (nav-item icons, the
 /// toolbar's `.image(…)`, `bar_action`, all name-based); this conversion is that shared
 /// namespace made explicit.
+/// A standard symbol as an image name (`day_symbol_<name>`), drawn as each platform's own glyph
+/// ([`crate::Symbol::image_name`]).
+impl From<crate::Symbol> for ImageName {
+    fn from(s: crate::Symbol) -> ImageName {
+        ImageName::dynamic(s.image_name())
+    }
+}
+
 impl From<VectorName> for ImageName {
     fn from(v: VectorName) -> ImageName {
         ImageName::dynamic(v.as_str().to_owned())
@@ -569,6 +577,11 @@ pub fn resolve_vector_svg(name: &str) -> Option<PathBuf> {
     {
         return Some(found);
     }
+    // A standard symbol's image name, when the app ships no art of that name itself: Day's own
+    // drawing of it, for the toolkits that load icons from files.
+    if let Some(sym) = crate::Symbol::from_image_name(name) {
+        return stage_symbol_svg(sym);
+    }
     // A weight that stages no art of its own resolves to the base glyph (see `weight_alias`).
     let base = weight_alias(name)?;
     roots
@@ -629,6 +642,35 @@ pub fn stage_symbol_svg(sym: crate::Symbol) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every symbol's image name leads back to it, and Android ships a drawable under each one
+    /// (and none for a name that is no symbol).
+    #[test]
+    fn symbol_image_names_round_trip() {
+        let drawables = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../day-toolkit-material/res/drawable");
+        for &s in crate::Symbol::ALL {
+            let name = s.image_name();
+            assert_eq!(crate::Symbol::from_image_name(&name), Some(s));
+            assert_eq!(ImageName::from(s).as_str(), name);
+            assert!(drawables.join(format!("{name}.xml")).is_file(), "{name}");
+        }
+        let shipped = std::fs::read_dir(&drawables)
+            .expect("the Material drawables")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("day_symbol_"))
+            .count();
+        assert_eq!(shipped, crate::Symbol::ALL.len());
+        assert_eq!(crate::Symbol::from_image_name("day_symbol_nothing"), None);
+        assert_eq!(crate::Symbol::from_image_name("nav_settings"), None);
+        // The toolkits that load icons from files get Day's own drawing under the name.
+        let svg = resolve_vector_svg(&crate::Symbol::Settings.image_name()).expect("staged");
+        assert!(
+            std::fs::read_to_string(svg)
+                .expect("readable")
+                .contains("<svg")
+        );
+    }
 
     // One test owns the process env (set_var races across threads), covering both the default
     // data opener and the image-file resolver sequentially.

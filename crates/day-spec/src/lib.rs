@@ -7589,6 +7589,104 @@ pub fn runs_to_markup(
 }
 
 impl Symbol {
+    /// Every standard symbol, in declaration order.
+    pub const ALL: &'static [Symbol] = {
+        use Symbol as S;
+        &[
+            S::Add,
+            S::Remove,
+            S::Delete,
+            S::Edit,
+            S::New,
+            S::Open,
+            S::Save,
+            S::Print,
+            S::Refresh,
+            S::Search,
+            S::Share,
+            S::Settings,
+            S::Info,
+            S::Star,
+            S::Bookmark,
+            S::Back,
+            S::Forward,
+            S::Up,
+            S::Down,
+            S::Home,
+            S::Sidebar,
+            S::Filter,
+            S::Sort,
+            S::More,
+            S::Play,
+            S::Pause,
+            S::Stop,
+            S::Camera,
+            S::Code,
+            S::Light,
+            S::Dark,
+            S::Auto,
+            S::ZoomIn,
+            S::ZoomOut,
+            S::ZoomReset,
+            S::Undo,
+            S::Redo,
+            S::Copy,
+            S::Cut,
+            S::Paste,
+            S::Mail,
+            S::Folder,
+            S::Document,
+            S::Check,
+            S::Close,
+            S::Warning,
+            S::Rectangle,
+            S::Oval,
+            S::Circle,
+            S::CircleFilled,
+            S::Line,
+            S::Group,
+            S::Ungroup,
+            S::Text,
+            S::Location,
+            S::Tabs,
+            S::Book,
+            S::History,
+            S::OpenExternal,
+        ]
+    };
+
+    /// The image name that stands for this symbol wherever an image name is taken (a navigation
+    /// row's icon, a list item's, an [`ImageSource::Named`]): `Symbol::ZoomIn` is
+    /// `day_symbol_zoom_in`. Each toolkit draws the platform's own glyph for it: an SF Symbol on
+    /// Apple platforms, the Material Symbol Android ships under that drawable name, and Day's
+    /// own outline ([`Self::outline_svg`]) on the toolkits that load icons from files
+    /// (docs/navigation.md "Standard symbols as icons").
+    #[must_use]
+    pub fn image_name(self) -> String {
+        let mut out = String::from(Self::IMAGE_PREFIX.trim_end_matches('_'));
+        for c in format!("{self:?}").chars() {
+            if c.is_ascii_uppercase() {
+                out.push('_');
+                out.push(c.to_ascii_lowercase());
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The symbol an image name stands for, when it is one of [`Self::image_name`]'s.
+    #[must_use]
+    pub fn from_image_name(name: &str) -> Option<Symbol> {
+        if !name.starts_with(Self::IMAGE_PREFIX) {
+            return None;
+        }
+        Self::ALL.iter().copied().find(|s| s.image_name() == name)
+    }
+
+    /// What every symbol's image name starts with.
+    const IMAGE_PREFIX: &'static str = "day_symbol_";
+
     /// A 24×24 outline path for this symbol, Day's own drawing of it.
     ///
     /// The platform's icon comes first on every backend that has one (SF Symbols, the freedesktop

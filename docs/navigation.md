@@ -1123,6 +1123,31 @@ Platform guidance: [Apple: navigation and search](https://developer.apple.com/de
   toolkit change is involved: the shared host receives NAV_PAGE pushes/pops from both the outer
   surface and the inner stack identically to a single-surface stack.
 
+## Standard symbols as icons
+
+An item's [`.icon(..)`](https://docs.rs/day-pieces/latest/day_pieces/struct.NavItem.html#method.icon) takes an image name: a glyph from `resource/vectors/`, a file from
+`resource/images/`, or a standard [`Symbol`](https://docs.rs/day-spec/latest/day_spec/enum.Symbol.html). A symbol names what the icon means, and each
+toolkit draws its platform's own glyph for it:
+
+```rust
+item(Section::Settings, res::str::settings()).icon(Symbol::Settings)
+```
+
+| Toolkit | Draws |
+| --- | --- |
+| UIKit, AppKit | The SF Symbol, so the row matches the system's weight, size and tint |
+| Material | The Material Symbol Day ships as the drawable `day_symbol_<name>` |
+| GTK, Qt | Day's own outline of the symbol |
+| WinUI, web, ArkUI | Nothing yet: the row shows its title alone |
+
+A symbol becomes the image name `day_symbol_<name>` (`Symbol::ZoomIn` is `day_symbol_zoom_in`),
+so it works wherever an image name does, such as a list item's icon or
+[`image(..)`](https://docs.rs/day-pieces/latest/day_pieces/fn.image.html). An app that ships its own art under one of those names keeps
+its own art on the toolkits that load icons from files.
+
+Use a symbol where one fits, and a vector of your own for what only your app has. The set is
+small: the commands and places most apps share ([Toolbars: icons](toolbars.md#icons)).
+
 ## Progress over sidebar icons
 
 [`nav`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav.html)`(selection)`[`.icon_progress`](https://docs.rs/day-pieces/latest/day_pieces/trait.NavBuilder.html#tymethod.icon_progress)`(move || active`[`.get`](https://docs.rs/day-reactive/latest/day_reactive/struct.Signal.html#method.get)`())` accepts a reactive closure returning

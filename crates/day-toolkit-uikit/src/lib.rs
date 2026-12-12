@@ -3392,10 +3392,13 @@ mod imp {
                         objc2_ui_kit::UITabBarSystemItem::More,
                         0,
                     );
+                    // The circled ellipsis: what iOS before 16 drew for a bar's "more" menu.
                     let more = UIBarButtonItem::initWithImage_menu(
                         UIBarButtonItem::alloc(mtm),
-                        menu_image(Some(&day_spec::Icon::Symbol(day_spec::Symbol::More)))
-                            .as_deref(),
+                        objc2_ui_kit::UIImage::systemImageNamed(&NSString::from_str(
+                            "ellipsis.circle",
+                        ))
+                        .as_deref(),
                         Some(&menu),
                     );
                     more.setAccessibilityLabel(system_more.title().as_deref(), mtm);
@@ -8909,6 +8912,7 @@ mod imp {
                     }) else {
                         return;
                     };
+                    ensure_hinge_interaction(self);
                     let bounds = self.bounds();
                     let insets = self.safeAreaInsets();
                     // The same rule a page applies (§7.7, `scroll_leaf`): a root that is one
@@ -8948,6 +8952,8 @@ mod imp {
                         && inner.size.width == base.size.width
                         && inner.size.height == base.size.height;
                     if unchanged {
+                        // A hinge moving changes no frame, and is reported here all the same.
+                        day_core::set_window_fold(target, fold_in(&root));
                         return;
                     }
                     // Stored before `emit`, and with the registry borrow already dropped: the
@@ -8973,6 +8979,8 @@ mod imp {
                             inner.size.height,
                         );
                     }
+                    // Before the resize, so the relayout it causes sees the fold in the new frame.
+                    day_core::set_window_fold(target, fold_in(&root));
                     emit(
                         target,
                         Event::WindowResized(Size::new(inner.size.width, inner.size.height)),
@@ -8989,6 +8997,130 @@ mod imp {
             // arguments and returns the initialized view.
             unsafe { msg_send![super(this), init] }
         }
+    }
+
+    thread_local! {
+        /// The hinge's last reported `UIHingeStatus`: 0 unknown, 1 closed, 2 partially open, 3
+        /// open as far as it goes. A device has one hinge, so every window shares it.
+        static HINGE_STATUS: Cell<isize> = const { Cell::new(0) };
+    }
+
+    /// `UIHingeStatus.closed`: the app runs on the outer screen, and no fold crosses it.
+    const HINGE_CLOSED: isize = 1;
+    /// `UIHingeStatus.partiallyOpen`: the halves at an angle.
+    const HINGE_PARTIALLY_OPEN: isize = 2;
+    /// `UIViewReservedRegionQueryOptions.includeInactive`.
+    const REGIONS_INCLUDE_INACTIVE: usize = 1;
+
+    /// Give `holder` a `UIHingeInteraction` (iOS 27.1), once. Its updates record the hinge's
+    /// status and lay the holder out again, which reports the fold (`fold_in`). The class is
+    /// looked up at runtime, so the build needs no 27.1 SDK and an older system skips this.
+    fn ensure_hinge_interaction(holder: &DayHolderView) {
+        let Some(cls) = objc2::runtime::AnyClass::get(c"UIHingeInteraction") else {
+            return;
+        };
+        // SAFETY: UIView answers `interactions` with a non-null NSArray of its interactions.
+        let interactions: Retained<objc2_foundation::NSArray<NSObject>> =
+            unsafe { msg_send![holder, interactions] };
+        if interactions.iter().any(|i| i.isKindOfClass(cls)) {
+            return;
+        }
+        let weak = objc2::rc::Weak::new(holder);
+        let handler = block2::RcBlock::new(move |_: *mut AnyObject, update: *mut AnyObject| {
+            day_spec::ffi_guard::contain((), || {
+                if update.is_null() {
+                    return;
+                }
+                // SAFETY: `update` is the UIHingeInteractionUpdate UIKit hands its handler; its
+                // `hinge` is a nullable UIHinge, whose `status` is an NSInteger.
+                let status: isize = unsafe {
+                    let hinge: *mut AnyObject = msg_send![update, hinge];
+                    if hinge.is_null() {
+                        0
+                    } else {
+                        msg_send![hinge, status]
+                    }
+                };
+                HINGE_STATUS.with(|s| s.set(status));
+                if let Some(holder) = weak.load() {
+                    holder.setNeedsLayout();
+                    holder.layoutIfNeeded();
+                }
+            });
+        });
+        // SAFETY: `cls` is UIHingeInteraction, whose designated initializer takes the
+        // `(UIHingeInteraction *, UIHingeInteractionUpdate *)` block above and copies it; a
+        // UIInteraction is what UIView's `addInteraction:` takes. Main thread (a layout pass).
+        unsafe {
+            let alloc: objc2::rc::Allocated<AnyObject> = msg_send![cls, alloc];
+            let interaction: Option<Retained<AnyObject>> =
+                msg_send![alloc, initWithUpdateHandler: &*handler];
+            if let Some(interaction) = interaction {
+                let _: () = msg_send![holder, addInteraction: &*interaction];
+            }
+        }
+    }
+
+    /// The first reserved region of `kind_sel`'s kind (`divisionRegionKind` or
+    /// `occlusionRegionKind`) that UIKit keeps on `view`, as its frame in `view`'s coordinates
+    /// and whether it is active, inactive ones included. `None` before iOS 27.1 and on a
+    /// display without one.
+    fn reserved_region(view: &UIView, kind_sel: Sel) -> Option<(CGRect, bool)> {
+        let kind_cls = objc2::runtime::AnyClass::get(c"UIViewReservedRegionKind")?;
+        if !view.respondsToSelector(sel!(reservedRegionsOfKind:options:)) {
+            return None;
+        }
+        // SAFETY: the class exists, so this is iOS 27.1 or later: the kind class answers both
+        // kind selectors with a kind, UIView answers `reservedRegionsOfKind:options:` (checked)
+        // with a non-null array of UIViewReservedRegion, and a region answers `frame` (CGRect)
+        // and `isActive` (BOOL).
+        unsafe {
+            let kind: *mut AnyObject = msg_send![kind_cls, performSelector: kind_sel];
+            if kind.is_null() {
+                return None;
+            }
+            let regions: Retained<objc2_foundation::NSArray<NSObject>> = msg_send![
+                view,
+                reservedRegionsOfKind: kind,
+                options: REGIONS_INCLUDE_INACTIVE
+            ];
+            let region = regions.firstObject()?;
+            let frame: CGRect = msg_send![&*region, frame];
+            let active: bool = msg_send![&*region, isActive];
+            Some((frame, active))
+        }
+    }
+
+    /// The fold crossing a window's day root `root` (docs/size-classes.md "Folds"): the
+    /// display's division region, where an iPhone Duo's screen folds. An inactive region is a
+    /// fold opened flat; the fold separates while the region is active, while the device is
+    /// half open, and while an active occlusion region (a hinge hiding part of the screen)
+    /// exists. `None` on a device without one, before iOS 27.1, and while the device is closed.
+    fn fold_in(root: &UIView) -> Option<day_spec::Fold> {
+        let status = HINGE_STATUS.with(Cell::get);
+        if status == HINGE_CLOSED {
+            return None;
+        }
+        let (frame, active) = reserved_region(root, sel!(divisionRegionKind))?;
+        let hidden = reserved_region(root, sel!(occlusionRegionKind)).is_some_and(|(_, a)| a);
+        let half = status == HINGE_PARTIALLY_OPEN;
+        let window = root.bounds().size;
+        Some(day_spec::Fold {
+            bounds: day_spec::Rect::new(
+                frame.origin.x,
+                frame.origin.y,
+                frame.size.width,
+                frame.size.height,
+            ),
+            window: Size::new(window.width, window.height),
+            vertical: frame.size.height >= frame.size.width,
+            posture: if half {
+                day_spec::FoldPosture::HalfOpened
+            } else {
+                day_spec::FoldPosture::Flat
+            },
+            separating: active || half || hidden,
+        })
     }
 
     /// Queue the cover's presentation behind any in-flight modal transition (§dialogs FIFO).
@@ -10030,7 +10162,17 @@ mod imp {
         objc2_foundation::NSBundle::bundleWithURL(&url)
     }
 
+    /// The SF Symbol a standard symbol's image name (`day_symbol_*`) stands for, or `None` for
+    /// any other name.
+    fn symbol_uiimage(name: &str) -> Option<Retained<objc2_ui_kit::UIImage>> {
+        let sym = day_spec::Symbol::from_image_name(name)?;
+        objc2_ui_kit::UIImage::systemImageNamed(&NSString::from_str(day_spec::sf_symbol_name(sym)))
+    }
+
     fn load_bundled_uiimage(name: &str) -> Option<Retained<objc2_ui_kit::UIImage>> {
+        if let Some(img) = symbol_uiimage(name) {
+            return Some(img);
+        }
         let nsname = NSString::from_str(name);
         if let Some(day_bundle) = day_pieces_bundle()
             && let Some(img) =
@@ -15244,6 +15386,9 @@ mod imp {
     ) -> Option<Retained<objc2_ui_kit::UIImage>> {
         match source {
             day_spec::ImageSource::Named(named) => {
+                if let Some(img) = symbol_uiimage(named) {
+                    return Some(img);
+                }
                 let name = NSString::from_str(named);
                 // Processed image (§18.3): load by name from the DayPieces `Assets.car` — the
                 // SwiftPM `.process` catalog compiled by actool into DayPieces_DayPieces.bundle.
