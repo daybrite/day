@@ -284,6 +284,11 @@ struct NavHostCx {
     /// above its root holds one, and so does a detail shown beside its composed list. Counted, so
     /// one voter withdrawing never disarms another.
     guards: Rc<Cell<usize>>,
+    /// How a `nav_stack()` built in the page this context was handed to was built: `Some(true)`
+    /// with its own bar beside a split host, `Some(false)` merged into a stacked one, `None`
+    /// while none was. The nav reads it when it re-presents: a stack built for the other
+    /// presentation is wrong for the new one, so that page is rebuilt (docs/size-classes.md).
+    nested: Rc<Cell<Option<bool>>>,
 }
 
 impl NavHostCx {
@@ -675,6 +680,8 @@ struct ResidentPage {
     /// The `NAV_PAGE` node, in the host's detail-child attach order. Its index in the owning
     /// `Vec` is what `NavPatch::Select` addresses.
     node: RNode,
+    /// How a `nav_stack()` built in this page was built (`NavHostCx::nested`).
+    nested: Rc<Cell<Option<bool>>>,
 }
 
 /// Builds the page for a data-driven key (`&K` → piece): a nav's `.destination` fallback
@@ -3388,6 +3395,7 @@ fn gated_detail_nested<K: Route>(cfg: GatedDetail<K>) -> impl Piece {
             owners: owners.clone(),
             split: Rc::new(Cell::new(false)),
             guards: Rc::default(),
+            nested: Rc::default(),
         };
         let root_page = nav_page(
             host,
@@ -3998,6 +4006,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         owners: owners.clone(),
         split: split_cell.clone(),
         guards: Rc::default(),
+        nested: Rc::default(),
     };
 
     // Sidebar / root page. `Pane::Sidebar` is unconditional: it says what this page is in the
@@ -4799,6 +4808,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 });
             }
             let scope = nav_scope.enter(Scope::child);
+            let nested: Rc<Cell<Option<bool>>> = Rc::default();
             scope.enter(|| {
                 // Inside the page's scope; see the pushed-detail site above.
                 let content = match &compose_s {
@@ -4808,7 +4818,16 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 // A resident page is a merge barrier: a `nav_stack` inside a tab keeps its own
                 // native container rather than pushing onto the enclosing host, because the
                 // enclosing host is not a stack (docs/navigation.md).
-                let inner = if chrome { None } else { Some(host_cx.clone()) };
+                // Its own record of how a stack inside it was built, which a re-presentation
+                // checks (`NavHostCx::nested`).
+                let inner = if chrome {
+                    None
+                } else {
+                    Some(NavHostCx {
+                        nested: nested.clone(),
+                        ..host_cx.clone()
+                    })
+                };
                 // The page's own commands ride the window's bar only while it is the page
                 // showing (docs/toolbars.md): a resident tab that is not in front, and a
                 // destination the selection has moved off, both leave the bar.
@@ -4841,6 +4860,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 key: key.to_string(),
                 scope,
                 node: page,
+                nested,
             });
             let at = resident.borrow().len() - 1;
             // A stacked page was presented above, before its content; the resident case
@@ -5138,6 +5158,25 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                             }
                         }) as PopOwner);
                     }
+                }
+            }
+            // The one page a morph rebuilds: a shown page holding a `nav_stack()` built for the
+            // other presentation (docs/size-classes.md). Built beside a split, the stack has its
+            // own bar, which stacked would sit under the host's as a second bar and back button;
+            // built merged, its pages ride the host's stack, which split belongs in the detail
+            // pane's own. The stack's path outlives the rebuild, so its pages come back.
+            if !was_chrome && !next.rows_are_chrome() {
+                let split_now = split_r.get();
+                let key = current_r.borrow().clone();
+                let stale = key.as_ref().is_some_and(|k| {
+                    resident_r
+                        .borrow()
+                        .iter()
+                        .any(|p| &p.key == k && p.nested.get() == Some(!split_now))
+                });
+                if stale && let Some(k) = key {
+                    *current_r.borrow_mut() = None;
+                    show_r(&k);
                 }
             }
         })
@@ -5840,7 +5879,11 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
         // (mobile, `split == false`), merge: push our pages onto that host instead of minting a
         // second native container (one native nav chain, one back button; docs/navigation.md).
         // A split host (desktop) is not merged into; a stack keeps its own detail-pane stack.
-        let merge = current_nav_host().filter(|c| !c.split.get());
+        let enclosing = current_nav_host();
+        if let Some(c) = &enclosing {
+            c.nested.set(Some(c.split.get()));
+        }
+        let merge = enclosing.filter(|c| !c.split.get());
 
         let entries: Rc<RefCell<Vec<StackEntry<K>>>> = Rc::default();
         let native_popped: Rc<Cell<usize>> = Rc::new(Cell::new(0));
@@ -5909,6 +5952,7 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
                 owners: owners.clone(),
                 split: Rc::new(Cell::new(false)),
                 guards: Rc::default(),
+                nested: Rc::default(),
             };
             let root_page = nav_page(
                 host,

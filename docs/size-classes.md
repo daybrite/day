@@ -104,8 +104,16 @@ the toolkit to rebuild its own chrome and re-home the pages it already has. No p
 and rebuilt, because a rebuild would drop every scroll offset, text selection, and focused
 field, and would restart any animation in flight.
 
-That works because a page's `Pane` is a fact about the model rather than about the current
-drawing. A nav host's list page is `Pane::Sidebar` whether the host is split or stacked; the
+One page is the exception: a page holding a [`nav_stack`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav_stack.html). That stack was built for the
+presentation it met ([docs/navigation](navigation.md)): beside a split it has its own header in the detail pane, and
+under a stack it merges into the host's. Kept across the morph, the first would sit under the
+host's bar as a second bar and back button, and the second would leave its pages in the wrong
+column. So that page alone is rebuilt for the new presentation. The stack's path is app state
+and survives, so its pushed pages come back on top; what the rebuilt pages held themselves
+(scroll offsets, a field's focus) does not.
+
+Re-homing works because a page's `Pane` is a fact about the model rather than about the
+current drawing. A nav host's list page is `Pane::Sidebar` whether the host is split or stacked; the
 presentation decides only where the pane lands:
 
 | pane | `Split` | `Stack` | `Tabs` | `Rail` |
@@ -138,7 +146,7 @@ back.
 | [linux-qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") / [macos-qt](https://daybrite.dev/docs/reference/platforms "toolkit:macos-qt") | ✅ | ✅ | one [`QSplitter`](https://doc.qt.io/qt-6/qsplitter.html) either way, back header installed in both |
 | [linux-gtk](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") | ✅ | — | see below |
 | [windows-winui](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | ✅ | — | a [`NavigationView`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.navigationview) owns its own `PaneDisplayMode`; re-presenting means driving that rather than re-homing pages |
-| [ios-uikit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | ✅ | **observed** | [`UISplitViewController`](https://developer.apple.com/documentation/uikit/uisplitviewcontroller), both columns navigation controllers |
+| [ios-uikit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | ✅ | **observed** | [`UISplitViewController`](https://developer.apple.com/documentation/uikit/uisplitviewcontroller), both columns navigation controllers. An expand leaves pages pushed while collapsed in the primary column; Day moves them back to the secondary before reporting the change |
 | [android-material](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | ✅ | **observed** | a menu host, `DayNavHost` over a [`DrawerLayout`](https://developer.android.com/reference/androidx/drawerlayout/widget/DrawerLayout): a destination is always shown, and its rows dock beside the page from 840dp and are a modal drawer below that ([docs/navigation](navigation.md#the-navigation-menu)) |
 | [harmony-arkui](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") | ✅ | **observed** | [ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") `Navigation` in `NavigationMode.Auto`: the nav bar (the rows) tiles beside the content where `navBarWidth` + `minContentWidth` fit, stacks otherwise; `onNavigationModeChange` reports which, through `navModeChanged`. A literal `Stack` host (a nested [`nav_stack`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav_stack.html)) runs `NavigationMode.Stack` |
 

@@ -813,8 +813,12 @@ fn resolved_name(name: &str) -> String {
     name.to_string()
 }
 
-/// The page-relative URL for an image or vector NAME, alias-resolved.
+/// The page-relative URL for an image or vector NAME, alias-resolved. A standard symbol's name
+/// (`Symbol::image_name`) is no file: it is drawn from the symbol's outline (`symbol_url`).
 fn image_url(name: &str) -> String {
+    if let Some(url) = symbol_url(name) {
+        return url;
+    }
     let n = resolved_name(name);
     format!("assets/images/{n}.{}", image_ext(&n))
 }
@@ -833,6 +837,12 @@ fn image_url(name: &str) -> String {
 /// from an icon set: it keeps day free of a third-party icon license, and at toolbar size the
 /// shapes are what read, not their styling. `None` for a symbol with no glyph yet — the item
 /// falls back to its label, which is what the whole set did before.
+/// The drawing for a standard symbol's image name (`Symbol::image_name`, docs/navigation.md
+/// "Standard symbols as icons"); `None` for any other name, or a symbol with no outline.
+fn symbol_url(name: &str) -> Option<String> {
+    day_spec::Symbol::from_image_name(name).and_then(symbol_svg)
+}
+
 fn symbol_svg(sym: day_spec::Symbol) -> Option<String> {
     // The shared outline table (day-spec), inlined as a data: URL. Single quotes in the markup
     // and a percent-encoded `<`, `>` and `#` keep it valid in both the CSS value and the
@@ -2872,6 +2882,8 @@ impl Toolkit for Dom {
                 // sets it on the element itself, mask or `<img>`.
                 let src = if named.is_empty() {
                     String::new()
+                } else if let Some(url) = symbol_url(&named) {
+                    url
                 } else if named.contains('/') {
                     named.clone()
                 } else {
@@ -3223,6 +3235,11 @@ impl Toolkit for Dom {
                         // bytes and decodes, in the shim, which owns their URL.
                         day_spec::props::ImagePatch::Source(source) => {
                             let src = match source {
+                                day_spec::ImageSource::Named(name)
+                                    if let Some(url) = symbol_url(name) =>
+                                {
+                                    url
+                                }
                                 day_spec::ImageSource::Named(name) if name.contains('/') => {
                                     name.clone()
                                 }

@@ -1700,6 +1700,58 @@ fn size_class_change_re_presents_without_rebuilding_pages() {
     assert_eq!(sel.get_untracked(), "extra");
 }
 
+/// The one page a morph rebuilds: a page holding a `nav_stack`, which is built for the
+/// presentation it meets. Beside a split it keeps its own host in the detail pane; narrowed,
+/// that host would sit under the enclosing one as a second bar and back button, so the page is
+/// rebuilt and the stack merges, its path (and so its pushed page) intact. Widening undoes it.
+#[test]
+fn a_nested_stack_follows_its_host_across_a_breakpoint() {
+    let section = Signal::new(String::new());
+    let path = Signal::new(Vec::<String>::new());
+    let probe = boot_splittable(Size::new(1000.0, 700.0), move || {
+        merge_fixture(section, path)
+    });
+    assert!(navigate("drill/deep"));
+    flush_sync();
+    let shows_deep = |probe: &MockProbe| {
+        probe
+            .find_by_kind("day.label")
+            .iter()
+            .any(|(_, w)| w.text == "drill:deep")
+    };
+    assert_eq!(
+        probe.find_by_kind("day.nav").len(),
+        2,
+        "beside a split the stack has its own host"
+    );
+    assert!(shows_deep(&probe));
+
+    day_core::set_size_class(day_spec::SizeClass::from_size(390.0, 844.0));
+    flush_sync();
+    assert_eq!(
+        probe.find_by_kind("day.nav").len(),
+        1,
+        "narrowed, the stack merges: one host, one bar"
+    );
+    assert_eq!(
+        probe.find_by_kind("day.nav_page").len(),
+        3,
+        "rows, destination, pushed page"
+    );
+    assert!(shows_deep(&probe));
+    assert_eq!(day_core::current_route().as_deref(), Some("drill/deep"));
+
+    day_core::set_size_class(day_spec::SizeClass::from_size(1000.0, 700.0));
+    flush_sync();
+    assert_eq!(
+        probe.find_by_kind("day.nav").len(),
+        2,
+        "widened, the stack has its own host again"
+    );
+    assert!(shows_deep(&probe));
+    assert_eq!(day_core::current_route().as_deref(), Some("drill/deep"));
+}
+
 /// Widening with nothing selected has to pick something: a split presentation has no way to draw
 /// an empty detail pane.
 #[test]

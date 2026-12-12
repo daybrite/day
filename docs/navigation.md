@@ -912,7 +912,10 @@ navigation controller; it pushes its own pages onto the enclosing host, so the w
 keeps its own path signal and route registration (so [`current_route()`](https://docs.rs/day-pieces/latest/day_pieces/fn.current_route.html), deep links, and
 [`nav_back()`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav_back.html) fall-through are unchanged); only the native container is shared. Where the
 enclosing host presents as split panes a nested [`nav_stack`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav_stack.html) is *not* merged; it renders in the
-detail pane with its own back-header, which matches the desktop idiom. A resident container
+detail pane with its own back-header, which matches the desktop idiom. When the window crosses a
+breakpoint and the host re-presents, the page holding the stack is rebuilt for the new shape:
+merged when the host stacks, with its own header when it splits. The stack's path survives the
+rebuild, so the page the user was on comes back on top ([size classes](size-classes.md#preserving-page-state)). A resident container
 ([`nav(Tabs)`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav.html)) is a merge barrier: a [`nav_stack`](https://docs.rs/day-pieces/latest/day_pieces/fn.nav_stack.html) inside a tab keeps its own host.
 
 ## Split or stacked
@@ -1137,8 +1140,8 @@ item(Section::Settings, res::str::settings()).icon(Symbol::Settings)
 | --- | --- |
 | UIKit, AppKit | The SF Symbol, so the row matches the system's weight, size and tint |
 | Material | The Material Symbol Day ships as the drawable `day_symbol_<name>` |
-| GTK, Qt | Day's own outline of the symbol |
-| WinUI, web, ArkUI | Nothing yet: the row shows its title alone |
+| GTK, Qt, web | Day's own outline of the symbol |
+| WinUI, ArkUI | Nothing yet: the row shows its title alone |
 
 A symbol becomes the image name `day_symbol_<name>` (`Symbol::ZoomIn` is `day_symbol_zoom_in`),
 so it works wherever an image name does, such as a list item's icon or

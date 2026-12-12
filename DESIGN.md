@@ -3750,7 +3750,9 @@ to update and are ignored; the selected destination's navigation host owns its t
 >   through `NavPatch::Presentation` — the toolkit rebuilds its chrome and RE-HOMES the pages it
 >   already has, keyed by `NavPageProps::pane` (`Sidebar`/`Detail`, a model fact rather than a
 >   drawing one), so scroll offsets, focus, and the search query survive a morph that a rebuild
->   would lose. `Cap::NavRepresent` gates it per backend and expresses the split policy: desktop
+>   would lose. The one page a morph rebuilds is one holding a `nav_stack()` built for the
+>   other presentation (own header beside a split, merged under a stack, 2026-12); its path
+>   survives. `Cap::NavRepresent` gates it per backend and expresses the split policy: desktop
 >   and web are TOLD their presentation, while the mobile containers that already morph natively
 >   (`UISplitViewController`, `SlidingPaneLayout`, `Navigation.mode(Auto)`) are meant to be
 >   OBSERVED instead — `Cap::NavRepresent = Emulated`, with the toolkit reporting through

@@ -6912,11 +6912,57 @@ mod imp {
                 && parts.supplementary_nav.is_some()
                 && parts.list_shown.get()
                 && day_pages(&state.nav, parts.secondary_placeholder.as_deref()).is_empty();
-            Some((state.host_node, strand, list))
+            // A DOUBLE-column expand gives the secondary controller back its column, but a page
+            // Day pushed while collapsed went onto the primary's stack (`push_target`), and
+            // UIKit has no way to know it belongs to the detail: it stays in the sidebar column,
+            // over the sidebar. Day's model has it in the detail, above what the secondary holds,
+            // so finish the expand UIKit started: every detail page above the sidebar root moves
+            // to the top of the secondary, in order, before the change is reported and the model
+            // reconciles against the columns. What the secondary itself still holds that is no
+            // Day page any more (one Day removed while it was merged, which UIKit kept in the
+            // secondary's own list) goes, or it would sit under the detail as a page to go
+            // back to.
+            let unmerge = (expanded && parts.supplementary_nav.is_none()).then(|| {
+                let primary: Vec<Retained<UIViewController>> =
+                    parts.primary_nav.viewControllers().iter().collect();
+                let (kept, moved): (Vec<_>, Vec<_>) =
+                    primary.into_iter().enumerate().partition(|(i, vc)| {
+                        *i == 0 || !matches!(pane_of(vc), Some(Some(day_spec::props::Pane::Detail)))
+                    });
+                (
+                    parts.primary_nav.clone(),
+                    state.nav.clone(),
+                    kept.into_iter().map(|(_, vc)| vc).collect::<Vec<_>>(),
+                    moved.into_iter().map(|(_, vc)| vc).collect::<Vec<_>>(),
+                )
+            });
+            Some((state.host_node, strand, list, unmerge))
         });
-        let Some((node, strand, list)) = plan else {
+        let Some((node, strand, list, unmerge)) = plan else {
             return;
         };
+        if let Some((primary, secondary, kept, moved)) = unmerge
+            && !moved.is_empty()
+        {
+            if *DIAG_NAV {
+                log::debug!(
+                    "DAYDIAG split EXPANDED moving {} detail page(s) off the primary",
+                    moved.len()
+                );
+            }
+            let arr = objc2_foundation::NSArray::from_retained_slice(&kept);
+            primary.setViewControllers_animated(&arr, false);
+            // The secondary's own detail pages stay below the moved ones. The placeholder,
+            // which stands in for an empty detail, gives way to them.
+            let mut detail: Vec<Retained<UIViewController>> = secondary
+                .viewControllers()
+                .iter()
+                .filter(|vc| matches!(pane_of(vc), Some(Some(day_spec::props::Pane::Detail))))
+                .collect();
+            detail.extend(moved);
+            let arr = objc2_foundation::NSArray::from_retained_slice(&detail);
+            secondary.setViewControllers_animated(&arr, false);
+        }
         if let Some((primary, secondary, mut merged, stranded, kept)) = strand
             && !stranded.is_empty()
         {
@@ -7452,8 +7498,10 @@ mod imp {
         let animated = !target.is_empty() && !quiet && !day_core::testing::fast_animations();
         nav.setViewControllers_animated(&arr, animated);
         let Some(coordinator) = nav.transitionCoordinator() else {
-            // No transition: the set applied on the spot.
-            settled(host, generation);
+            // No transition: the set applied on the spot, unless UIKit deferred it, which it
+            // does with no coordinator to show for it when the controller has just come back
+            // into a column (a split's expand). Settle once the stack it reports is the target.
+            settle_when_landed(host, generation, nav.retain(), target, LANDING_CHECKS);
             return;
         };
         {
@@ -7487,6 +7535,47 @@ mod imp {
             );
             coordinator.animateAlongsideTransition_completion(None, Some(&completion));
         }
+    }
+
+    /// How many times, a turn apart, `settle_when_landed` looks for a deferred stack change
+    /// before settling anyway: about a second.
+    const LANDING_CHECKS: u32 = 20;
+
+    /// Settle change `generation` on `host` once `nav` reports `target`, or after `checks`
+    /// looks 50 ms apart. Until then the change is in flight, so a change issued meanwhile
+    /// waits for it and is based on its target rather than on the stack UIKit still reports:
+    /// computed from that stale read, a push put back the pages the pops before it removed.
+    fn settle_when_landed(
+        host: usize,
+        generation: u64,
+        nav: Retained<DayNavController>,
+        target: Vec<Retained<UIViewController>>,
+        checks: u32,
+    ) {
+        let current = day_pages(&nav, None);
+        let landed = current.len() == target.len()
+            && current
+                .iter()
+                .zip(&target)
+                .all(|(a, b)| std::ptr::eq(&raw const **a, &raw const **b));
+        if landed || checks == 0 {
+            settled(host, generation);
+            return;
+        }
+        if *DIAG_NAV {
+            log::debug!("DAYDIAG exec SET deferred by UIKit -> checking again");
+        }
+        let mtm = MainThreadMarker::new().expect("nav changes run on main");
+        let later = dispatch2::MainThreadBound::new((nav, target), mtm);
+        let when = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(50))
+            .unwrap_or(dispatch2::DispatchTime::NOW);
+        let _ = dispatch2::DispatchQueue::main().after(when, move || {
+            let mtm = MainThreadMarker::new().expect("dispatched to main");
+            let (nav, target) = later.into_inner(mtm);
+            day_spec::ffi_guard::contain((), || {
+                settle_when_landed(host, generation, nav, target, checks - 1);
+            });
+        });
     }
 
     /// The stack changes a host has been asked for and not yet applied, and the target of the
