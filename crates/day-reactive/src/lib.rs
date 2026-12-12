@@ -687,21 +687,24 @@ fn schedule_after_write(rt: &mut Runtime) -> Option<Rc<dyn Fn()>> {
 }
 
 fn signal_write_boxed(key: NodeKey, apply: impl FnOnce(&mut Box<dyn Any>) -> bool) {
+    // Clone the shared cell out so `apply` (an `update` closure) runs with the runtime borrow
+    // released, as a read's closure does: it may read other signals.
+    let Some(cell) = with_rt(|rt| rt.nodes.get(key).and_then(|node| node.value.clone())) else {
+        return;
+    };
+    // A write to a signal from inside its own `with`/`try_with` closure. Before the value
+    // was shared this silently did nothing (the read's restore clobbered the write), so
+    // say it plainly instead of losing the update.
+    let Ok(mut value) = cell.try_borrow_mut() else {
+        panic!(
+            "day-reactive: wrote to a Signal while a with()/try_with() read of it is still \
+             in flight — the write would be lost. Finish the read closure first (copy the \
+             value out with get()) and write after it returns."
+        )
+    };
+    let changed = apply(&mut value);
+    drop(value);
     let poster = with_rt(|rt| {
-        let node = rt.nodes.get_mut(key)?;
-        let cell = node.value.as_ref()?.clone();
-        // A write to a signal from inside its own `with`/`try_with` closure. Before the value
-        // was shared this silently did nothing (the read's restore clobbered the write), so
-        // say it plainly instead of losing the update.
-        let Ok(mut value) = cell.try_borrow_mut() else {
-            panic!(
-                "day-reactive: wrote to a Signal while a with()/try_with() read of it is still \
-                 in flight — the write would be lost. Finish the read closure first (copy the \
-                 value out with get()) and write after it returns."
-            )
-        };
-        let changed = apply(&mut value);
-        drop(value);
         let node = rt.nodes.get_mut(key)?;
         if !changed {
             return None;
@@ -2844,6 +2847,24 @@ mod unwind_safety_tests {
         let a = Signal::new(2u32);
         let b = Signal::new(3u32);
         assert_eq!(a.with(|x| *x * b.with(|y| *y)), 6);
+    }
+
+    /// An `update` closure that reads another signal (a form setter reading the time zone
+    /// offset, say) runs with the runtime borrow released, the same as a read's closure. It
+    /// used to panic with "`RefCell` already borrowed" and the write was lost.
+    #[test]
+    fn update_reading_another_signal_succeeds() {
+        let offset = Signal::new(3600i64);
+        let when = Signal::new(None::<i64>);
+        let count = std::rc::Rc::new(Cell::new(0u32));
+        let runs = count.clone();
+        Effect::new(move || {
+            when.track();
+            runs.set(runs.get() + 1);
+        });
+        batch(|| when.update(|at| *at = Some(86_400 - offset.get_untracked())));
+        assert_eq!(when.get(), Some(82_800));
+        assert_eq!(count.get(), 2, "the write still notifies its observers");
     }
 
     /// Writing a signal while a read of it is in flight is reported instead of silently lost.

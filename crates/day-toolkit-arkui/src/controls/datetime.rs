@@ -152,6 +152,7 @@ mod date_renderer {
                 node::set_str(n, Attr::NODE_DATE_PICKER_END, &iso(max));
             }
             set_wheels_date(n, p.date);
+            node::set_enabled(n, p.enabled);
             node::register_event(n, Ev::NODE_DATE_PICKER_EVENT_ON_DATE_CHANGE, id.0);
             node::add_event_receiver(n, on_event);
             DATE_WHEELS.with(|w| w.borrow_mut().insert(n as usize));
@@ -164,20 +165,22 @@ mod date_renderer {
             return AHandle(n);
         }
         set_calendar_date(n, p.date);
+        node::set_enabled(n, p.enabled);
         node::register_event(n, Ev::NODE_CALENDAR_PICKER_EVENT_ON_CHANGE, id.0);
         node::add_event_receiver(n, on_event);
         AHandle(n)
     }
 
     fn update(_backend: &mut ArkUi, h: &AHandle, patch: &DatePatch) {
-        let DatePatch::SetDate(d) = patch;
         if h.0.is_null() {
             return;
         }
-        if DATE_WHEELS.with(|w| w.borrow().contains(&(h.0 as usize))) {
-            set_wheels_date(h.0, *d);
-        } else {
-            set_calendar_date(h.0, *d);
+        match patch {
+            DatePatch::SetDate(d) if DATE_WHEELS.with(|w| w.borrow().contains(&(h.0 as usize))) => {
+                set_wheels_date(h.0, *d);
+            }
+            DatePatch::SetDate(d) => set_calendar_date(h.0, *d),
+            DatePatch::SetEnabled(e) => node::set_enabled(h.0, *e),
         }
     }
 
@@ -204,15 +207,19 @@ mod time_renderer {
             return AHandle(n);
         }
         set_time(n, p.time);
+        node::set_enabled(n, p.enabled);
         node::register_event(n, Ev::NODE_TIME_PICKER_EVENT_ON_CHANGE, id.0);
         node::add_event_receiver(n, on_event);
         AHandle(n)
     }
 
     fn update(_backend: &mut ArkUi, h: &AHandle, patch: &TimePatch) {
-        let TimePatch::SetTime(t) = patch;
-        if !h.0.is_null() {
-            set_time(h.0, *t);
+        if h.0.is_null() {
+            return;
+        }
+        match patch {
+            TimePatch::SetTime(t) => set_time(h.0, *t),
+            TimePatch::SetEnabled(e) => node::set_enabled(h.0, *e),
         }
     }
 

@@ -6158,8 +6158,10 @@ struct ListIvars {
     /// row not yet bound; the rows it brings into view take their real heights when bound,
     /// which moves the target, so each height pass lands on it again until a pass changes
     /// nothing. Cleared then, by the next scroll the app asks for, and when the reader moves
-    /// the list.
-    settling: std::cell::Cell<Option<(Option<usize>, day_spec::RowAlign)>>,
+    /// the list. The last field is the row count the scroll aimed with: rows added since
+    /// (an `on_end_reached` handler loading more) move the end away, and the end it aimed at
+    /// is no longer one to follow.
+    settling: std::cell::Cell<Option<(Option<usize>, day_spec::RowAlign, isize)>>,
     /// The list has supplementary rows (docs/list.md "Header, footer and empty state"), which
     /// size to their content in any list, so a uniform list with them answers
     /// `tableView:heightOfRow:` too. Known once `attach_list` brings the source.
@@ -7485,9 +7487,13 @@ impl DayListData {
     /// has now put it, without animation, and binds the rows that brings into view, whose
     /// heights the next pass checks.
     fn land_settling(&self, table: &NSTableView) {
-        let Some((row, align)) = self.ivars().settling.get() else {
+        let Some((row, align, rows)) = self.ivars().settling.get() else {
             return;
         };
+        if row.is_none() && table.numberOfRows() != rows {
+            self.ivars().settling.set(None);
+            return;
+        }
         let Some(scroll) = table.enclosingScrollView() else {
             return;
         };
@@ -13731,7 +13737,7 @@ impl Toolkit for AppKit {
             // the rows the scroll passed were bound at their real heights, so land on the target
             // where they put it, bind the rows in view, and follow the target while their
             // heights move it (`DayListData::apply_row_heights`).
-            let target = (to.row, to.align);
+            let target = (to.row, to.align, rows);
             let done: Box<dyn FnOnce()> = Box::new(move || {
                 if let Some((table, data)) = list_entry(key)
                     && let Some(scroll) = table.enclosingScrollView()

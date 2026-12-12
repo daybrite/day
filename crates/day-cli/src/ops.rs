@@ -1201,9 +1201,9 @@ pub fn desktop_launch_plan(
 
     // An Xcode-built `.app` bundle (platform/macos/, §17.4): name its inner binary. macOS resolves
     // the adjacent Info.plist, so bundle identity, the Dock icon (compiled appiconset), and
-    // `Contents/Resources` are all in place; none of the bare-binary environment below applies, and
-    // naming the binary rather than `open`ing the bundle keeps stdio attached for log streaming
-    // and dayscript.
+    // `Contents/Resources` are all in place; none of the bare-binary environment below applies.
+    // `launch` opens the bundle itself through LaunchServices (`launch_app_bundle`); the binary is
+    // what a debugger, which needs a Mach-O to load, starts instead.
     let bundled = outcome.artifact.extension().and_then(|e| e.to_str()) == Some("app");
     let program = if bundled {
         // The executable is named by the Xcode project's PRODUCT_NAME, not the crate, so take the
@@ -1341,6 +1341,16 @@ pub fn launch(
     match target.kind {
         TargetKind::Desktop => {
             let plan = desktop_launch_plan(project, target, outcome, spec)?;
+            // A macOS app bundle opens as an app, through LaunchServices; see `launch_app_bundle`.
+            #[cfg(target_os = "macos")]
+            if plan.wrapper.is_none()
+                && outcome.artifact.extension().and_then(|e| e.to_str()) == Some("app")
+            {
+                if let Some(note) = crate::grant::ungated_note(target, &spec.grants) {
+                    status("Granting", &note);
+                }
+                return launch_app_bundle(target.name, &outcome.artifact, &plan, spec.attached);
+            }
             let mut cmd = if let Some(w) = &plan.wrapper {
                 status(
                     "Headless",
@@ -1445,6 +1455,197 @@ pub fn launch(
         TargetKind::Android => crate::mobile::launch_android(project, outcome, spec),
         TargetKind::HarmonyOs => crate::ohos::launch_ohos(project, outcome, spec),
         TargetKind::Web => crate::web::launch_web(project, outcome, spec),
+    }
+}
+
+/// Open a macOS app bundle through `LaunchServices` (`open -n`), the way Finder and the Dock do.
+///
+/// Starting the executable inside the bundle directly gives a process macOS does not count as an
+/// app: `RunningBoard` files it as `anon<Name>`, and the system then refuses it things an app
+/// gets, notification permission first among them (`requestAuthorization` fails at once, with no
+/// prompt). Opened this way it is `app<application.<bundle id>…>`, as a user's launch is.
+///
+/// `open` gives the app launchd's environment, not this shell's, so Day's variables and the
+/// shell's `DAY_*`, `DAYSCRIPT_*` and `RUST_*` ones go over with `--env`. Attached, `open -W` lasts
+/// as long as the app, and the app's output comes back through two named pipes (`--stdout`,
+/// `--stderr`). The app is not a child of this process, so it is found by its executable's path
+/// and tracked by pid, which keeps Ctrl-C, the exit-time kill and the crash post-mortem working;
+/// its exit status is `open`'s, so a crash reads as an exit and the post-mortem tells them apart.
+#[cfg(target_os = "macos")]
+fn launch_app_bundle(
+    name: &'static str,
+    bundle: &Path,
+    plan: &DesktopLaunchPlan,
+    attached: bool,
+) -> Result<std::thread::JoinHandle<i32>, String> {
+    let pipes = if attached {
+        Some(LogPipes::new()?)
+    } else {
+        None
+    };
+    let mut cmd = Command::new("open");
+    // A new instance even when one is running, as spawning the binary always gave.
+    cmd.arg("-n");
+    if let Some(pipes) = &pipes {
+        cmd.arg("-W")
+            .arg("--stdout")
+            .arg(&pipes.out)
+            .arg("--stderr")
+            .arg(&pipes.err);
+    }
+    let forwarded = std::env::vars_os().filter(|(k, _)| {
+        k.to_str().is_some_and(|k| {
+            k.starts_with("DAY_") || k.starts_with("DAYSCRIPT_") || k.starts_with("RUST_")
+        })
+    });
+    let mut env: BTreeMap<OsString, OsString> = forwarded.collect();
+    env.extend(plan.env.iter().map(|(k, v)| (OsString::from(k), v.clone())));
+    for (k, v) in env {
+        let mut pair = k;
+        pair.push("=");
+        pair.push(v);
+        cmd.arg("--env").arg(pair);
+    }
+    cmd.arg(bundle);
+    if !plan.args.is_empty() {
+        cmd.arg("--args").args(&plan.args);
+    }
+    cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    status("Launching", name);
+    let started = Instant::now();
+    let mut opener = cmd.spawn().map_err(|e| format!("open: {e}"))?;
+    crate::signals::register_child(opener.id());
+    let readers = pipes
+        .as_ref()
+        .map(|p| (p.read(name, LogStream::Out), p.read(name, LogStream::Err)));
+    // The app's pid, once LaunchServices has started it: the newest process running this
+    // bundle's executable.
+    let mut pid = None;
+    while pid.is_none() && started.elapsed() < Duration::from_secs(15) {
+        if let Ok(Some(exit)) = opener.try_wait() {
+            if !exit.success() {
+                let mut why = String::new();
+                if let Some(mut e) = opener.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut e, &mut why);
+                }
+                return Err(format!("open {}: {}", bundle.display(), why.trim()));
+            }
+            if !attached {
+                // Detached: `open` returns as soon as the app is on its way.
+                pid = newest_pid(&plan.program);
+                break;
+            }
+        }
+        pid = newest_pid(&plan.program);
+        if pid.is_none() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if let Some(pid) = pid {
+        crate::signals::register_app_child(pid);
+    }
+    Ok(std::thread::spawn(move || {
+        let code = match opener.wait() {
+            Ok(exit) => {
+                if attached {
+                    let who = pid.map_or_else(String::new, |p| format!(" (pid {p})"));
+                    status("Exited", &format!("{name}{who}: {exit}"));
+                }
+                exit_code_of(exit)
+            }
+            Err(e) => {
+                if attached {
+                    eprintln!("warning: could not wait for {name}: {e}");
+                }
+                1
+            }
+        };
+        if let (Some(pipes), Some((out, err))) = (pipes, readers) {
+            pipes.finish();
+            let _ = out.join();
+            let _ = err.join();
+        }
+        code
+    }))
+}
+
+/// The newest process whose command line starts with `program`, if any.
+#[cfg(target_os = "macos")]
+fn newest_pid(program: &Path) -> Option<u32> {
+    let out = Command::new("pgrep")
+        .arg("-n")
+        .arg("-f")
+        .arg(format!("^{}", program.display()))
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// The two named pipes an app opened through `LaunchServices` writes its output to.
+#[cfg(target_os = "macos")]
+struct LogPipes {
+    dir: PathBuf,
+    out: PathBuf,
+    err: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl LogPipes {
+    fn new() -> Result<Self, String> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("day-launch-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let pipes = LogPipes {
+            out: dir.join("stdout"),
+            err: dir.join("stderr"),
+            dir,
+        };
+        for path in [&pipes.out, &pipes.err] {
+            let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+                .map_err(|e| e.to_string())?;
+            // SAFETY: `c` is a NUL-terminated path that outlives the call.
+            if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
+                return Err(format!(
+                    "{}: {}",
+                    path.display(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+        }
+        Ok(pipes)
+    }
+
+    /// Stream one pipe's lines into the log. Opening a pipe waits for its writer, the app.
+    fn read(&self, name: &'static str, stream: LogStream) -> std::thread::JoinHandle<()> {
+        let path = match stream {
+            LogStream::Out => self.out.clone(),
+            LogStream::Err => self.err.clone(),
+        };
+        std::thread::spawn(move || {
+            if let Ok(file) = std::fs::File::open(&path) {
+                let _ = stream_logs(name, stream, file).join();
+            }
+        })
+    }
+
+    /// The app is gone. A reader still waiting for a writer (an app that never opened its
+    /// output) is let go by a writer that opens and closes at once; then the pipes go.
+    fn finish(&self) {
+        use std::os::unix::fs::OpenOptionsExt;
+        for path in [&self.out, &self.err] {
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(path);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for LogPipes {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

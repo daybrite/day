@@ -46,6 +46,7 @@ fn make_date(backend: &mut Dom, p: &DateProps, _id: NodeId) -> DomHandle {
         backend.set_attr(&h, "max", &iso_date(max));
     }
     backend.set_attr(&h, "style", "width:100%;height:100%;box-sizing:border-box");
+    crate::set_enabled(h.0, p.enabled);
     backend.listen(&h, listen::INPUT);
     h
 }
@@ -55,9 +56,11 @@ fn make_date(backend: &mut Dom, p: &DateProps, _id: NodeId) -> DomHandle {
     reason = "`day_spec::dom_renderer!` fixes the signature: handle and patch arrive by reference"
 )]
 fn update_date(backend: &mut Dom, h: &DomHandle, patch: &DatePatch) {
-    let DatePatch::SetDate(d) = patch;
-    // Assigning `value` does not fire `input`, so there is no echo to guard against here.
-    backend.set_attr(h, "value", &iso_date(*d));
+    match patch {
+        // Assigning `value` does not fire `input`, so there is no echo to guard against here.
+        DatePatch::SetDate(d) => backend.set_attr(h, "value", &iso_date(*d)),
+        DatePatch::SetEnabled(e) => crate::set_enabled(h.0, *e),
+    }
 }
 
 fn make_time(backend: &mut Dom, p: &TimeProps, _id: NodeId) -> DomHandle {
@@ -70,6 +73,7 @@ fn make_time(backend: &mut Dom, p: &TimeProps, _id: NodeId) -> DomHandle {
     }
     backend.set_attr(&h, "value", &iso_time(p.time));
     backend.set_attr(&h, "style", "width:100%;height:100%;box-sizing:border-box");
+    crate::set_enabled(h.0, p.enabled);
     backend.listen(&h, listen::INPUT);
     h
 }
@@ -79,8 +83,10 @@ fn make_time(backend: &mut Dom, p: &TimeProps, _id: NodeId) -> DomHandle {
     reason = "`day_spec::dom_renderer!` fixes the signature: handle and patch arrive by reference"
 )]
 fn update_time(backend: &mut Dom, h: &DomHandle, patch: &TimePatch) {
-    let TimePatch::SetTime(t) = patch;
-    backend.set_attr(h, "value", &iso_time(*t));
+    match patch {
+        TimePatch::SetTime(t) => backend.set_attr(h, "value", &iso_time(*t)),
+        TimePatch::SetEnabled(e) => crate::set_enabled(h.0, *e),
+    }
 }
 
 /// A fixed-size control the browser draws; take what the layout proposes, with the same modest

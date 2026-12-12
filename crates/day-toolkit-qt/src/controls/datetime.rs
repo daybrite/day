@@ -63,7 +63,7 @@ mod date_renderer {
     fn make(_backend: &mut Qt, p: &DateProps, id: NodeId) -> QtHandle {
         // SAFETY: a constructor on the GUI thread; `on_date` carries only the node id (crate note
         // "Unsafe calls").
-        QtHandle(unsafe {
+        let h = QtHandle(unsafe {
             day_datetime_date_new(
                 c_int::from(p.style == Style::Inline),
                 p.date.to_epoch_days(),
@@ -74,18 +74,29 @@ mod date_renderer {
                 id.0,
                 on_date,
             )
-        })
+        });
+        set_enabled(&h, p.enabled);
+        h
     }
 
     fn update(_backend: &mut Qt, h: &QtHandle, patch: &DatePatch) {
-        let DatePatch::SetDate(d) = patch;
-        // SAFETY: `h` is the DayDateWidget `make` returned, still live (crate note "Unsafe calls").
-        unsafe { day_datetime_date_set(h.0, d.to_epoch_days()) };
+        match patch {
+            // SAFETY: `h` is the DayDateWidget `make` returned, still live (crate note "Unsafe
+            // calls").
+            DatePatch::SetDate(d) => unsafe { day_datetime_date_set(h.0, d.to_epoch_days()) },
+            DatePatch::SetEnabled(e) => set_enabled(h, *e),
+        }
     }
 
     day_spec::renderer!(crate::RENDERERS, Qt,
         kind: DATE_KIND, props: DateProps, patch: DatePatch,
         make: make, update: update, measure: measure);
+}
+
+/// Gray the picker out or bring it back; a disabled `QWidget` disables the editors inside it.
+fn set_enabled(h: &QtHandle, enabled: bool) {
+    // SAFETY: `h` is a live widget `make` returned, on the GUI thread (crate note "Unsafe calls").
+    unsafe { crate::ffi::day_qt_set_enabled(h.0, c_int::from(enabled)) };
 }
 
 mod time_renderer {
@@ -105,20 +116,25 @@ mod time_renderer {
     fn make(_backend: &mut Qt, p: &TimeProps, id: NodeId) -> QtHandle {
         // SAFETY: a constructor on the GUI thread; `on_time` carries only the node id (crate note
         // "Unsafe calls").
-        QtHandle(unsafe {
+        let h = QtHandle(unsafe {
             day_datetime_time_new(
                 c_int::from(p.seconds),
                 p.time.seconds_of_day(),
                 id.0,
                 on_time,
             )
-        })
+        });
+        set_enabled(&h, p.enabled);
+        h
     }
 
     fn update(_backend: &mut Qt, h: &QtHandle, patch: &TimePatch) {
-        let TimePatch::SetTime(t) = patch;
-        // SAFETY: `h` is the DayTimeWidget `make` returned, still live (crate note "Unsafe calls").
-        unsafe { day_datetime_time_set(h.0, t.seconds_of_day()) };
+        match patch {
+            // SAFETY: `h` is the DayTimeWidget `make` returned, still live (crate note "Unsafe
+            // calls").
+            TimePatch::SetTime(t) => unsafe { day_datetime_time_set(h.0, t.seconds_of_day()) },
+            TimePatch::SetEnabled(e) => set_enabled(h, *e),
+        }
     }
 
     day_spec::renderer!(crate::RENDERERS, Qt,

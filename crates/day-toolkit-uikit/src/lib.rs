@@ -1486,11 +1486,11 @@ mod imp {
         }
         let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), scene);
         let vc: Retained<UIViewController> = DayRootVC::new(mtm).into_super();
+        let parent_view = vc.view().expect("window controller view");
         let holder = DayHolderView::new(mtm);
-        holder.setFrame(bounds);
-        // The holder tracks its window rather than keeping the frame it was built with: a scene
-        // resized before its first layout pass (a restored window, a drag that starts during
-        // launch) would otherwise hold the launch size until something else invalidated it.
+        // The controller's initial bounds can differ from the scene's until the window
+        // mounts it. Start at the parent's size so autoresizing follows that transition.
+        holder.setFrame(parent_view.bounds());
         holder.setAutoresizingMask(
             objc2_ui_kit::UIViewAutoresizing::FlexibleWidth
                 | objc2_ui_kit::UIViewAutoresizing::FlexibleHeight,
@@ -1512,7 +1512,7 @@ mod imp {
         }
         holder.setBackgroundColor(Some(&UIColor::systemGroupedBackgroundColor()));
         holder.addSubview(&root_view);
-        vc.setView(Some(&holder));
+        parent_view.addSubview(&holder);
         window.setRootViewController(Some(&vc));
         window.makeKeyAndVisible();
         watch_pointer(&window);
@@ -1523,7 +1523,7 @@ mod imp {
         let insets = window.safeAreaInsets();
         // A hosted root takes the whole window (the holder's layout pass has the rule); the
         // tree usually mounts after this point, and the insert duty re-lays the holder then.
-        let inner = content_frame(bounds, insets, scroll_leaf(&holder));
+        let inner = content_frame(bounds, insets, ContentLeaf::Plain);
         root_view.setFrame(inner);
         if *DIAG_NAV {
             let min = scene
@@ -2385,15 +2385,13 @@ mod imp {
         }
     }
 
-    /// One window's toolbar: the model as the app last set it, and the targets its live
-    /// items fire — kept alive here because `UIBarButtonItem` holds its target weakly.
+    /// The toolbar model and optional navigation controller for one window.
     struct WindowToolbar {
         root: Retained<UIView>,
         items: Vec<day_spec::ToolbarItem>,
-        targets: Vec<Retained<DayToolbarTarget>>,
         /// The bar a window with NO navigation host carries instead: a navigation bar of
         /// the window's own. `None` while the window's pages carry the items.
-        docked: Option<Retained<UINavigationBar>>,
+        docked: Option<Retained<UINavigationController>>,
     }
 
     thread_local! {
@@ -2943,11 +2941,7 @@ mod imp {
         // than in `reapply_window_toolbar` alone because the app installs its toolbar while
         // it builds the window — before the navigation host it declares has any view — so the
         // first placement is the docked one, and this is where the host says otherwise.
-        if let Some(root_view) =
-            WINDOW_TOOLBARS.with(|t| t.borrow().get(&root).map(|w| w.root.clone()))
-        {
-            undock_window_toolbar(root, &root_view);
-        }
+        undock_window_toolbar(root);
         // The window's items lead and the page's follow, so a page command sits next to the page
         // it acts on and the overflow eats from the trailing end (docs/toolbars.md). A column
         // that is not showing pages takes only its own page's items — the window's act on the
@@ -3438,18 +3432,13 @@ mod imp {
         else {
             return;
         };
-        WINDOW_TOOLBARS.with(|t| {
-            if let Some(w) = t.borrow_mut().get_mut(&root) {
-                w.targets.clear();
-            }
-        });
         // An ADAPTIVE TABS host draws its own chrome — the strip of destinations across the top
         // in `.tabSidebar`, a tab bar below in compact — and iPadOS puts a tabbed app's commands
         // on that same bar through the controller's `navigationItem`. Day used to dock a
         // navigation bar of its own above it, which is what stacked two bars on an iPad and
         // clipped the content between them (docs/toolbars.md).
         if let Some(tabbar) = tabs_host_under(&root_view) {
-            undock_window_toolbar(root, &root_view);
+            undock_window_toolbar(root);
             let items = WINDOW_TOOLBARS.with(|t| t.borrow().get(&root).map(|w| w.items.clone()));
             if let Some(mtm) = MainThreadMarker::new() {
                 let controls = bar_controls(&items.unwrap_or_default());
@@ -3489,7 +3478,7 @@ mod imp {
             dock_window_toolbar(root, &root_view);
             return;
         }
-        undock_window_toolbar(root, &root_view);
+        undock_window_toolbar(root);
         for nav in navs {
             for vc in &nav.viewControllers() {
                 apply_window_toolbar_to(&nav, &vc);
@@ -3532,80 +3521,83 @@ mod imp {
         bar.setTranslucent(false);
     }
 
-    /// The window's own bar, built or refreshed: a `UINavigationBar` across the top of the
-    /// window, carrying the items exactly as a page's own bar carries them — as optional
-    /// groups, so a phone that cannot fit twelve commands folds the trailing ones into the
-    /// bar's overflow menu instead of clipping them. One iOS presentation for the window
-    /// toolbar, whether the window's content brought a navigation host or not.
-    ///
-    /// The day root gives up the strip: `DayHolderView`'s layout pass measures the bar and
-    /// re-pins the root below it, so the content the bar acts on is never underneath it.
+    /// A window without a navigation host lends its content holder to a single native
+    /// navigation page. UIKit lays out the bars and supplies the holder's safe area.
     fn dock_window_toolbar(root: usize, root_view: &UIView) {
-        let Some(mtm) = MainThreadMarker::new() else {
+        let Some((existing, items)) = WINDOW_TOOLBARS.with(|t| {
+            t.borrow()
+                .get(&root)
+                .map(|w| (w.docked.clone(), bar_controls(&w.items)))
+        }) else {
             return;
         };
-        let Some(holder) = root_view.superview() else {
-            return;
-        };
-        let items = WINDOW_TOOLBARS.with(|t| t.borrow().get(&root).map(|w| w.items.clone()));
-        let Some(items) = items else {
-            return;
-        };
-        let controls = bar_controls(&items);
-        let existing =
-            WINDOW_TOOLBARS.with(|t| t.borrow().get(&root).and_then(|w| w.docked.clone()));
-        let bar = existing.unwrap_or_else(|| {
-            let bar = UINavigationBar::initWithFrame(UINavigationBar::alloc(mtm), CGRect::ZERO);
-            configure_navigation_bar(&bar, mtm);
-            let item = UINavigationItem::new(mtm);
-            {
-                bar.setItems(Some(&objc2_foundation::NSArray::from_retained_slice(&[
-                    item,
-                ])));
+        let mtm = root_view.mtm();
+        let nav = if let Some(nav) = existing {
+            nav
+        } else {
+            let Some(holder) = root_view.superview() else {
+                return;
             };
-            holder.addSubview(&bar);
-            bar
-        });
-        // `topItem` is the one pushed above; a bar with no item would drop the groups. The
-        // placements land as on a page's bar (docs/toolbars.md): leading items at the left,
-        // a principal one as the title, `Primary` in a fixed group a narrow bar never folds,
-        // the rest optional groups the overflow eats from the trailing end (plain items on
-        // iOS 15). The item keeps the targets (`NAV_ITEM_TARGETS`), as a page's does.
-        if let Some(item) = bar.topItem() {
-            apply_items_to(mtm, &item, root, &controls);
+            let Some(parent) = root_view.window().and_then(|w| w.rootViewController()) else {
+                return;
+            };
+            let parent_view = parent.view().expect("window controller view");
+            let page = UIViewController::new(mtm);
+            let nav = UINavigationController::initWithRootViewController(
+                UINavigationController::alloc(mtm),
+                &page,
+            );
+            configure_navigation_bar(&nav.navigationBar(), mtm);
+            WINDOW_TOOLBARS.with(|t| {
+                if let Some(w) = t.borrow_mut().get_mut(&root) {
+                    w.docked = Some(nav.clone());
+                }
+            });
+            page.setView(Some(&holder));
+            parent.addChildViewController(&nav);
+            let view = nav.view().expect("navigation controller view");
+            view.setFrame(parent_view.bounds());
+            view.setAutoresizingMask(
+                objc2_ui_kit::UIViewAutoresizing::FlexibleWidth
+                    | objc2_ui_kit::UIViewAutoresizing::FlexibleHeight,
+            );
+            parent_view.addSubview(&view);
+            nav.didMoveToParentViewController(Some(&parent));
+            nav
+        };
+        if let Some(page) = nav.topViewController() {
+            apply_chrome(mtm, &page, root, &items);
+            nav.setToolbarHidden_animated(page.toolbarItems().is_none(), false);
         }
-        WINDOW_TOOLBARS.with(|t| {
-            if let Some(w) = t.borrow_mut().get_mut(&root) {
-                w.docked = Some(bar);
-            }
-        });
-        // The re-pin is the holder's, so it stays one computation for the safe area, the
-        // keyboard rail and this bar — and so the `WindowResized` the shrink causes is
-        // reported through the same path a rotation takes.
-        holder.setNeedsLayout();
-        holder.layoutIfNeeded();
     }
 
-    /// Take the window's own bar away and give the strip back to the day root — when the app
-    /// clears its toolbar, and when a navigation host appears in the window to carry it.
-    fn undock_window_toolbar(root: usize, root_view: &UIView) {
-        let bar =
+    fn undock_window_toolbar(root: usize) {
+        let docked =
             WINDOW_TOOLBARS.with(|t| t.borrow_mut().get_mut(&root).and_then(|w| w.docked.take()));
-        let Some(bar) = bar else {
+        let Some(nav) = docked else { return };
+        let Some(page) = nav.topViewController() else {
             return;
         };
-        bar.removeFromSuperview();
-        // Marked, not forced: this runs inside a navigation push as often as not, and the
-        // re-pin emits `WindowResized` back into day-core. The next pass is soon enough.
-        if let Some(holder) = root_view.superview() {
+        let Some(holder) = page.viewIfLoaded() else {
+            return;
+        };
+        let parent = nav.parentViewController().and_then(|vc| vc.view());
+        nav.willMoveToParentViewController(None);
+        if let Some(parent) = parent {
+            page.setView(None);
+            holder.setFrame(parent.bounds());
+            parent.addSubview(&holder);
             holder.setNeedsLayout();
         }
-    }
-
-    /// The bar this window docks at its top, if it has one.
-    fn docked_window_toolbar(root_view: &UIView) -> Option<Retained<UINavigationBar>> {
-        let key = ptr_of(root_view);
-        WINDOW_TOOLBARS.with(|t| t.borrow().get(&key).and_then(|w| w.docked.clone()))
+        if let Some(view) = nav.viewIfLoaded() {
+            view.removeFromSuperview();
+        }
+        nav.removeFromParentViewController();
+        PAGE_TOOLBARS.with(|t| t.borrow_mut().remove(&vc_key(&page)));
+        NAV_ITEM_TARGETS.with(|t| {
+            t.borrow_mut()
+                .remove(&(Retained::as_ptr(&page.navigationItem()) as usize))
+        });
     }
 
     /// Take a window's bar off every page under it, leaving each page's own bar actions.
@@ -6242,13 +6234,13 @@ mod imp {
                     let insets = self.safeAreaInsets();
                     let subs = self.subviews();
                     let content = subs.firstObject();
-                    let full_bleed = content.as_ref().is_some_and(|c| scroll_leaf(c));
+                    let leaf = content.as_deref().map_or(ContentLeaf::Plain, content_leaf);
                     // Immersive pages opt out of the TOP inset only. The bottom
                     // remains scrollable above the home indicator and keyboard.
                     let mut layout_insets = insets;
                     if self.ivars().immersive {
                         layout_insets.top = 0.0;
-                        if full_bleed
+                        if leaf == ContentLeaf::Scroll
                             && let Some(scroll) = content.as_ref().and_then(|c| first_content_scroll(c, 12))
                         {
                             {
@@ -6268,7 +6260,7 @@ mod imp {
                             }
                         }
                     }
-                    let frame = content_frame(bounds, layout_insets, full_bleed);
+                    let frame = content_frame(bounds, layout_insets, leaf);
                     if let Some(content) = content {
                         content.setFrame(frame);
                         if *DIAG_NAV {
@@ -6284,12 +6276,12 @@ mod imp {
                         let sup = self.superview().map_or(bounds, |v| v.bounds());
                         let winf = self.convertRect_toView(bounds, None);
                         log::debug!(
-                            "DAYDIAG page node={} bounds={}x{} win=({},{} {}x{}) safe(t{} b{} l{} r{}) bleed={} -> report {}x{} super={}x{} hidden={}",
+                            "DAYDIAG page node={} bounds={}x{} win=({},{} {}x{}) safe(t{} b{} l{} r{}) leaf={:?} -> report {}x{} super={}x{} hidden={}",
                             self.ivars().node.0,
                             bounds.size.width, bounds.size.height,
                             winf.origin.x, winf.origin.y, winf.size.width, winf.size.height,
                             insets.top, insets.bottom, insets.left, insets.right,
-                            full_bleed,
+                            leaf,
                             frame.size.width, frame.size.height,
                             sup.size.width, sup.size.height,
                             self.isHidden(),
@@ -6321,32 +6313,21 @@ mod imp {
         }
     }
 
-    /// Whether a page's content is one thing that absorbs the bars itself — the shape that
-    /// fills the page's bounds instead of the safe area (`DayNavPageView::layoutSubviews`).
-    ///
-    /// Walks the chain of single-child wrappers Day's layout leaves between the content view and
-    /// its leaf (the sidebar is `column((menu,))`, a detail is often `scroll(column(…))`), and
-    /// answers yes when the chain reaches either a `UIScrollView` — which is what a list, a
-    /// tree, a text view and a `scroll` piece all are underneath — or a navigation host's view
-    /// (a `UINavigationController`'s, or a split host's container), which passes the bars on to
-    /// its own pages: a tab whose content is a nav host must reach under the tab bar, or the
-    /// list inside it never can. A page with two children at any level is neither: a heading
-    /// over a list has nowhere to absorb a bar, so that page keeps the safe-area pin.
-    /// The frame a page or the window root gives its content inside `bounds`, given the safe
-    /// area `insets` there. Pinned, all four insets pad it. Bleeding (`scroll_leaf`), only the
-    /// SIDES still do: a bar is vertical chrome, and a scroll view absorbs it as a content
-    /// inset on the way past — a side inset never is. iPadOS 26 floats the split view's
-    /// sidebar over the secondary column and reports it as that column's left safe area
-    /// (330pt on an iPad Pro), and a landscape iPhone reports its sensor housing the same way;
-    /// a scroll view laid out across either puts its content under the sidebar, and the user
-    /// sees a detail that runs on beneath the list. So the sides pad the frame in both modes,
-    /// and the content moves aside when the sidebar is shown, which is what `FrameChanged`
-    /// then reports (docs/size-classes.md).
-    fn content_frame(bounds: CGRect, insets: UIEdgeInsets, bleed: bool) -> CGRect {
-        let (top, bottom) = if bleed {
-            (0.0, 0.0)
-        } else {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ContentLeaf {
+        Plain,
+        Scroll,
+        Navigation,
+    }
+
+    /// Scroll views absorb top and bottom bars through UIKit's adjusted content inset.
+    /// A nested controller passes those bars to its pages. Both still need to clear
+    /// the sides of their column, including the space its enclosing toolbar occupies.
+    fn content_frame(bounds: CGRect, insets: UIEdgeInsets, leaf: ContentLeaf) -> CGRect {
+        let (top, bottom) = if leaf == ContentLeaf::Plain {
             (insets.top, insets.bottom)
+        } else {
+            (0.0, 0.0)
         };
         CGRect::new(
             CGPoint::new(insets.left, top),
@@ -6357,17 +6338,17 @@ mod imp {
         )
     }
 
-    fn scroll_leaf(content: &UIView) -> bool {
+    fn content_leaf(content: &UIView) -> ContentLeaf {
         let mut view = content.retain();
         // Day's wrappers are shallow; a bound keeps a pathological tree from being walked twice
         // a frame during a resize.
         for _ in 0..6 {
             let subs = view.subviews();
             if subs.count() != 1 {
-                return false;
+                return ContentLeaf::Plain;
             }
             let Some(child) = subs.firstObject() else {
-                return false;
+                return ContentLeaf::Plain;
             };
             // A view controller's view answers to its controller: a nav or split host here
             // means the bars are that host's pages' business.
@@ -6380,22 +6361,22 @@ mod imp {
                         .is_some()
             });
             if hosted {
-                return true;
+                return ContentLeaf::Navigation;
             }
             match child.downcast::<UIScrollView>() {
-                Ok(_) => return true,
+                Ok(_) => return ContentLeaf::Scroll,
                 Err(v) => view = v,
             }
         }
-        false
+        ContentLeaf::Plain
     }
 
     /// Schedule a re-pin of the page (or window holder) whose content chain `changed` sits in.
     ///
     /// Whether a page pins its content inside the safe area or runs it edge to edge depends on
-    /// what the content IS (`scroll_leaf`), and that changes when a child joins or leaves the
+    /// what the content IS (`content_leaf`), and that changes when a child joins or leaves the
     /// chain: a reader cover swapping its web view for a settings form kept the web view's
-    /// edge-to-edge frame, and the form's header went under the status bar. `scroll_leaf`
+    /// edge-to-edge frame, and the form's header went under the status bar. `content_leaf`
     /// looks six single-child levels below a page's content view, so walking that far up
     /// finds every page whose answer the change can move. Only scheduled: the pass runs
     /// after the tree edit lands.
@@ -9004,34 +8985,12 @@ mod imp {
                     ensure_hinge_interaction(self);
                     let bounds = self.bounds();
                     let insets = self.safeAreaInsets();
-                    // The same rule a page applies (§7.7, `scroll_leaf`): a root that is one
-                    // navigation, split or tab host — or one scroll view — takes the WINDOW's
-                    // bounds, bars and all, and the host hands the status bar and the home
-                    // indicator to its pages as safe area. Padded, the host's bars stopped at
-                    // the padding and the strip above the nav bar and below the tab bar was
-                    // this holder's own ground. Anything else keeps the padding: a form has
-                    // nothing to absorb a status bar with.
-                    let full = scroll_leaf(self);
-                    let mut inner = content_frame(bounds, insets, full);
-                    // A window with no navigation host of its own carries the window toolbar
-                    // here, across the top (docs/toolbars.md), where a page's bar would be.
-                    // Framed on every pass rather than autoresized: its height is the bar's
-                    // own answer for this width and it starts at the safe area's top edge,
-                    // both of which a rotation changes — and the root's own frame is measured
-                    // from them. A standalone bar lays its items out in the frame it is GIVEN
-                    // (a navigation controller's insets itself), so a bar spanning the top
-                    // inset would center its items over the status bar.
-                    if let Some(bar) = docked_window_toolbar(&root) {
-                        let h = bar.sizeThatFits(bounds.size).height;
-                        {
-                            bar.setFrame(CGRect::new(
-                                CGPoint::new(0.0, insets.top),
-                                CGSize::new(bounds.size.width, h),
-                            ));
-                        };
-                        inner.origin.y += h;
-                        inner.size.height = (inner.size.height - h).max(0.0);
-                    }
+                    // Only the window's navigation host owns the display edge. A nested
+                    // host stays within its column, where UIKit can show its own tab bar.
+                    let inner = match content_leaf(self) {
+                        ContentLeaf::Navigation => bounds,
+                        leaf => content_frame(bounds, insets, leaf),
+                    };
                     #[expect(
                         clippy::float_cmp,
                         reason = "unchanged-frame check against the exact frame stored last time"
@@ -17040,7 +16999,6 @@ mod imp {
                 let w = t.entry(root).or_insert_with(|| WindowToolbar {
                     root: h.clone(),
                     items: Vec::new(),
-                    targets: Vec::new(),
                     docked: None,
                 });
                 for op in ops {
@@ -17051,7 +17009,7 @@ mod imp {
             if empty {
                 // Before the entry goes: the window's own bar lives in it, and a dropped
                 // `Retained` would leave the strip on screen with nothing driving it.
-                undock_window_toolbar(root, h);
+                undock_window_toolbar(root);
                 WINDOW_TOOLBARS.with(|t| {
                     t.borrow_mut().remove(&root);
                 });
@@ -22629,7 +22587,7 @@ mod imp {
             #[unsafe(method(keyboardWillChange:))]
             fn keyboard_will_change(&self, notification: &objc2_foundation::NSNotification) {
                 day_spec::ffi_guard::contain((), || {
-                    use objc2_ui_kit::NSValueUIGeometryExtensions;
+                    use objc2_ui_kit::{NSValueUIGeometryExtensions, UICoordinateSpace};
                     // The KEY window's scene (docs/windows.md): the keyboard belongs to
                     // whichever Day window holds the focused field.
                     let Some((root, base, target)) = with_key_scene(|e| {
@@ -22650,8 +22608,11 @@ mod imp {
                     // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
                     let kb = unsafe { val.CGRectValue() };
                     avoid_keyboard_in_covers(kb);
-                    // The holder fills the window, so the root's frame is in window == screen
-                    // coordinates; a hidden keyboard reports an off-screen frame (top >= bottom).
+                    // The holder can be a navigation page. Compare its local base frame
+                    // with the keyboard in the same coordinates, including in a windowed scene.
+                    let Some(holder) = root.superview() else { return };
+                    let Some(scene) = holder.window().and_then(|w| w.windowScene()) else { return };
+                    let kb = holder.convertRect_fromCoordinateSpace(kb, &scene.screen().coordinateSpace());
                     let base_bottom = base.origin.y + base.size.height;
                     KEYBOARD_UP.with(|up| up.set(kb.origin.y < base_bottom && kb.size.height > 0.0));
                     let new_h = if kb.origin.y < base_bottom {

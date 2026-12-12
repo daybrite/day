@@ -104,18 +104,30 @@ fn once(cb: Box<dyn FnOnce(Status) + Send>) -> impl Fn(Status) + 'static {
 /// Whether this process has a bundle identifier. TCC and `UNUserNotificationCenter` both require
 /// one; a bare `cargo run`/`cargo test` binary has none, and touching notifications there aborts.
 fn is_bundled() -> bool {
-    let Some(cls) = class("NSBundle") else {
-        return false;
-    };
+    bundle_identifier().is_some()
+}
+
+/// The main bundle's identifier; `None` for an unbundled process.
+fn bundle_identifier() -> Option<String> {
+    let cls = class("NSBundle")?;
     // SAFETY: `+mainBundle` is always safe; `-bundleIdentifier` returns nil for an unbundled
-    // process, which is exactly the case being detected.
+    // process (checked), else an NSString whose `UTF8String` lives as long as the string does,
+    // which outlasts the copy taken here.
     unsafe {
         let bundle: *mut AnyObject = msg_send![cls, mainBundle];
         if bundle.is_null() {
-            return false;
+            return None;
         }
         let ident: *mut AnyObject = msg_send![bundle, bundleIdentifier];
-        !ident.is_null()
+        if ident.is_null() {
+            return None;
+        }
+        let utf8: *const std::ffi::c_char = msg_send![ident, UTF8String];
+        (!utf8.is_null()).then(|| {
+            std::ffi::CStr::from_ptr(utf8)
+                .to_string_lossy()
+                .into_owned()
+        })
     }
 }
 

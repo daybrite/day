@@ -68,6 +68,11 @@ objc2-core-foundation = { workspace = true, default-features = true, optional = 
 day-toolchain = { workspace = true }
 cc = { workspace = true }
 
+[[test]]
+name = "native_appkit_undo"
+harness = false # AppKit must be exercised on the process's main thread.
+required-features = ["appkit"]
+
 [dev-dependencies]
 day-mock = { path = "../day-mock" }
 

@@ -4946,7 +4946,7 @@ fn post_local(f: impl FnOnce() + 'static) {
 // Kind helpers
 // ---------------------------------------------------------------------------
 
-fn set_enabled(el: u32, enabled: bool) {
+pub(crate) fn set_enabled(el: u32, enabled: bool) {
     attr(el, "disabled", if enabled { "" } else { "-" });
 }
 

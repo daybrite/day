@@ -1992,24 +1992,16 @@ hop needed a dedicated protocol — this cannot be retrofitted after the spec fr
 > explicitly clear `.focused(...)` when submitting a form that stays onscreen. The
 > `env::safe_area()` / `env::keyboard_insets()` *signals* and `.ignore_safe_area(edges)` are
 > **not implemented** — no app has needed to read the values directly yet. The policy below
-> remains the design of record for when one does. **The scroll-root rule shipped on UIKit
-> (2026-09-10):** a nav, tab or cover page whose content resolves to one scroll view — the
-> sidebar list, a `scroll`-rooted detail, a tree — or to a navigation host (which passes the
-> bars on to its own pages) fills the page's bounds and takes the bars as
-> UIKit content insets (`DayNavPageView::layoutSubviews`, `scroll_leaf`), so the list runs under
-> the translucent bar the way Settings does; any other page stays pinned inside the safe area.
-> A child joining or leaving a page's content chain re-asks the question (`reask_content_frame`,
-> 2026-10-03), so content that swaps between a scroll view and a form re-pins rather than
-> keeping the frame its first content chose.
-> Only the top and bottom insets are absorbed this way: the sides still pad the frame in both
-> modes (`content_frame`), because a side inset is never a bar — iPadOS 26 floats the split
-> view's sidebar over the secondary column and reports it as that column's left safe area, so
-> a detail laid out across it would run on under the list. UIKit's own `contentInsetAdjustmentBehavior` is left at its default there rather than
-> neutralized as the bullet below proposes, because for a scroll-rooted page it computes exactly
-> the inset the policy asks for. The same rule holds at the WINDOW root (`DayHolderView`): a
-> root that is one nav, split or tab host, or one scroll view, takes the window's full bounds
-> and the host hands the status bar and home indicator to its pages as safe area — the bars
-> extend behind them as UIKit's own do — while any other root keeps the padding.
+> remains the design of record for when one does. **UIKit safe-area layout.**
+> A window-level navigation, split or tab controller fills the window.
+> UIKit positions its bars and passes the remaining safe area to each page. A nested controller
+> clears the sides of its enclosing column. The window-level controller reaches the edge,
+> so UIKit can move eligible toolbar and tab
+> items to the side on iPhone Duo. In a split view the detail column can use that edge.
+> A scroll view fills its page vertically and uses UIKit’s adjusted content insets to clear
+> the bars. Its frame respects side insets, including an overlapping iPad sidebar. A form or
+> canvas stays inside all four safe-area edges. The window and its pages apply these rules
+> again when their content changes (`content_leaf`, `reask_content_frame`).
 >
 > **Immersive navigation pages.** `NavStack::immersive(predicate)` receives `None` for the
 > root and `Some(&key)` for a pushed destination, once per created native page. A merged root
@@ -2755,8 +2747,9 @@ the Qt toolkit CI job and covers coalescing and both disposal paths.
 > toolbar item's toggle state or chosen segment up as `Event::ToolbarChanged`, now that the window
 > toolbar rides the mobile navigation chrome — the navigation bar on UIKit, the app bar on Android,
 > in both cases the bar the page already has rather than a second one below it. A window whose
-> content is no navigation host has no such bar, so both phones give that window one of their own
-> across the top (2026-09) — a UINavigationBar on UIKit, a MaterialToolbar on Android: the app's
+> content has no navigation host supplies its own bar. UIKit hosts the content in a single-page
+> `UINavigationController` so the system can position its navigation and bottom toolbar items.
+> Android adds a `MaterialToolbar` above the content: the app's
 > `Cap::Toolbar` probe ran before the window was built, so answering `Native` and then placing
 > nothing left a canvas app with no commands at all (2026-09; `Cap::Toolbar` is Native on six
 > backends; [docs/toolbars.md](docs/toolbars.md)). `LinkActivated(String)` joined them for styled text runs (2026-08,
@@ -5944,9 +5937,13 @@ Signing an existing `.dmg` or `.pkg` is named as not yet implemented rather than
 
 Build (+ sign where the destination requires) + install + run + stream logs, per target, in
 parallel: desktop runs the binary/bundle — for a `platform/macos/` app the xcodebuild-built
-`.app`'s own executable, exec'd directly so stdio (log streaming, dayscript) stays attached
-while macOS resolves the bundle's real identity, Dock icon, and `Contents/Resources` (none of
-the bare-binary `DAY_*`/`DAY_APP_ICON` environment applies); ios via `simctl` with
+`.app`, opened through LaunchServices (`open -n -W`) the way Finder opens it, so macOS counts it
+as an app and resolves its identity, Dock icon and `Contents/Resources` (none of the bare-binary
+`DAY_*`/`DAY_APP_ICON` environment applies). Its executable started directly is an anonymous
+process to RunningBoard, which the system refuses notification permission without a prompt.
+`open` hands over Day's environment and the shell's `DAY_*`/`DAYSCRIPT_*`/`RUST_*` variables
+with `--env`, the app's output comes back through two named pipes, and the app is tracked by pid
+for Ctrl-C and the crash post-mortem; its exit status is `open`'s; ios via `simctl` with
 `log stream`; android via `adb install` / `am start` with pid-scoped logcat; ohos via `hdc`. `--locale` moves the whole
 app's locale; `--env` passes app environment (on web-dom as page query parameters, read back
 through `day::env` — a browser sandbox has no process environment, [docs/web.md](docs/web.md)); each

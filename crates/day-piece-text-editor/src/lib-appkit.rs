@@ -17,6 +17,10 @@
 // - No attribute read-back. `textDidChange:` reports characters; `NSTextStorageDelegate`'s
 //   `editedAttributes` mask is the hook a future read-back would use, and is named in
 //   docs/texteditor.md rather than half-implemented here.
+//
+// Undo is the editor's own: the delegate hands the view an undo manager per editor, because
+// Day's window answers `windowWillReturnUndoManager:` with the app's model stack or nothing, and
+// a text view that finds no manager records no typing at all. A document the app sets clears it.
 // ---------------------------------------------------------------------------
 
 use super::*;
@@ -36,7 +40,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSAttributedString, NSDictionary, NSMutableAttributedString, NSNotification, NSNumber, NSObject,
-    NSPoint, NSRange, NSSize, NSString,
+    NSPoint, NSRange, NSSize, NSString, NSUndoManager,
 };
 
 /// The base point size the editor draws at, and the container inset. Fixed so `measure`'s line
@@ -52,6 +56,8 @@ struct EdIvars {
     /// The two modes whose keys the delegate claims: Return in a single line, Tab in code.
     single_line: bool,
     code: bool,
+    /// This editor's typing history, handed to the view through `undoManagerForTextView:`.
+    undo: Retained<NSUndoManager>,
 }
 
 define_class!(
@@ -103,6 +109,13 @@ define_class!(
             })
         }
 
+        // Edit ▸ Undo and ⌘Z ask the focused view for its undo manager, and the view asks
+        // its delegate first.
+        #[unsafe(method_id(undoManagerForTextView:))]
+        fn undo_manager_for(&self, _tv: &NSTextView) -> Option<Retained<NSUndoManager>> {
+            Some(self.ivars().undo.clone())
+        }
+
         #[unsafe(method(textViewDidChangeSelection:))]
         fn selection_changed(&self, notification: &NSNotification) {
             ffi_guard::contain((), || {
@@ -135,6 +148,7 @@ impl EdTarget {
             placeholder,
             single_line: p.single_line,
             code: p.code,
+            undo: NSUndoManager::new(mtm),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -377,6 +391,7 @@ fn make(backend: &mut AppKit, p: &EditorProps, id: NodeId) -> Retained<NSView> {
     // Rich text: the one line that separates this from the built-in `text_area`.
     tv.setRichText(true);
     tv.setEditable(p.editable);
+    tv.setAllowsUndo(true);
     tv.setSelectable(true);
     // No font panel and no graphics import: attributes are Day's (see the header).
     tv.setUsesFontPanel(false);
@@ -475,6 +490,9 @@ fn update(backend: &mut AppKit, h: &Retained<NSView>, patch: &EditorPatch) {
             EditorPatch::SetDocument(doc) => {
                 set_attributed_preserving_selection(&st.tv, &attributed(doc, st.base, mtm));
                 st.placeholder.setHidden(!doc.is_empty());
+                // Other characters than the typed ones: the history's ranges belong to a text
+                // that is gone, so undoing into it would garble this one.
+                st.target.ivars().undo.removeAllActions();
             }
             EditorPatch::SetAttributes(attrs) => {
                 // Same characters: rebuild the attributed string over the text the view holds,

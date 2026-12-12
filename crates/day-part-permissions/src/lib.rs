@@ -372,7 +372,8 @@ pub fn request_many_future(perms: &[Permission]) -> StatusesFuture {
 /// Open the OS page where the user can change this app's permissions. `true` if a page was opened.
 ///
 /// iOS uses `UIApplication.openSettingsURLString`, macOS the per-permission
-/// `x-apple.systempreferences:` privacy anchor, Android `ACTION_APPLICATION_DETAILS_SETTINGS`, and
+/// `x-apple.systempreferences:` privacy anchor (for notifications, this app's entry in the
+/// Notifications pane), Android `ACTION_APPLICATION_DETAILS_SETTINGS`, and
 /// HarmonyOS the application-info ability. The web and desktop Linux/Windows have no such
 /// destination and answer `false`.
 pub fn open_settings(perm: Permission) -> bool {
@@ -404,14 +405,25 @@ fn request_boxed(perm: Permission, on_done: Cb) {
         on_done(Status::Unsupported);
         return;
     }
-    let now = status(perm);
-    if matches!(now, Status::Granted | Status::Restricted)
-        || (now == Status::Denied && !can_prompt(perm))
-    {
-        on_done(now);
-        return;
-    }
+    // Decide on the platform's current answer, not the last one this process saw: the person may
+    // have changed the setting since, and Apple's notification status is only a cache until it
+    // is asked again. Where the answer is synchronous this runs before `status_async` returns.
+    imp::status_async(
+        perm,
+        Box::new(move |now| {
+            if matches!(now, Status::Granted | Status::Restricted)
+                || (now == Status::Denied && !can_prompt(perm))
+            {
+                on_done(now);
+            } else {
+                join_request(perm, on_done);
+            }
+        }),
+    );
+}
 
+/// Join the request in flight for `perm`, or start one.
+fn join_request(perm: Permission, on_done: Cb) {
     let start = {
         let mut table = lock(inflight());
         if let Some(waiters) = table.get_mut(&perm) {

@@ -10,7 +10,7 @@
 // kind 12 → `Event::Custom { tag: "", num, .. }` carrying epoch days / seconds-of-day.
 // ---------------------------------------------------------------------------
 
-use crate::{AHandle, Material, java};
+use crate::{AHandle, DayBridge, Material, java};
 use day_spec::NodeId;
 use day_spec::controls::datetime::*;
 
@@ -26,11 +26,17 @@ crate::java_class! {
     },
 }
 
+/// Gray the picker out or bring it back: the compact value button and the inline widgets are
+/// both plain Views, so `View.setEnabled` covers either.
+fn set_enabled(h: &AHandle, enabled: bool) {
+    java(|env| DayBridge::setEnabled(env, h.0.as_obj(), enabled));
+}
+
 mod date_renderer {
     use super::*;
 
     fn make(_backend: &mut Material, p: &DateProps, id: NodeId) -> AHandle {
-        crate::realize("date_picker", |env| {
+        let h = crate::realize("date_picker", |env| {
             DayDateTime::makeDatePicker(
                 env,
                 id.0 as i64,
@@ -41,17 +47,19 @@ mod date_renderer {
                 p.max.is_some(),
                 p.max.map_or(0, DayDate::to_epoch_days),
             )
-        })
+        });
+        set_enabled(&h, p.enabled);
+        h
     }
 
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "`day_spec::renderer!` fixes the signature: the patch arrives by reference"
-    )]
     fn update(_backend: &mut Material, h: &AHandle, patch: &DatePatch) {
-        let DatePatch::SetDate(d) = patch;
-        let days = d.to_epoch_days();
-        java(|env| DayDateTime::setDate(env, h.0.as_obj(), days));
+        match patch {
+            DatePatch::SetDate(d) => {
+                let days = d.to_epoch_days();
+                java(|env| DayDateTime::setDate(env, h.0.as_obj(), days));
+            }
+            DatePatch::SetEnabled(e) => set_enabled(h, *e),
+        }
     }
 
     day_spec::renderer!(crate::RENDERERS, Material,
@@ -68,14 +76,16 @@ mod time_renderer {
     )]
     fn make(_backend: &mut Material, p: &TimeProps, id: NodeId) -> AHandle {
         // `seconds` is a documented no-op: neither Material nor the framework clock edits seconds.
-        crate::realize("time_picker", |env| {
+        let h = crate::realize("time_picker", |env| {
             DayDateTime::makeTimePicker(
                 env,
                 id.0 as i64,
                 p.style == Style::Inline,
                 p.time.seconds_of_day(),
             )
-        })
+        });
+        set_enabled(&h, p.enabled);
+        h
     }
 
     #[expect(
@@ -83,9 +93,13 @@ mod time_renderer {
         reason = "`day_spec::renderer!` fixes the signature: the patch arrives by reference"
     )]
     fn update(_backend: &mut Material, h: &AHandle, patch: &TimePatch) {
-        let TimePatch::SetTime(t) = patch;
-        let secs = t.seconds_of_day();
-        java(|env| DayDateTime::setTime(env, h.0.as_obj(), secs));
+        match patch {
+            TimePatch::SetTime(t) => {
+                let secs = t.seconds_of_day();
+                java(|env| DayDateTime::setTime(env, h.0.as_obj(), secs));
+            }
+            TimePatch::SetEnabled(e) => set_enabled(h, *e),
+        }
     }
 
     day_spec::renderer!(crate::RENDERERS, Material,

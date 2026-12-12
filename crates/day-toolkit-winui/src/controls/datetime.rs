@@ -102,7 +102,7 @@ mod date_renderer {
 
     fn make(_backend: &mut Xaml, p: &DateProps, id: NodeId) -> WinHandle {
         // SAFETY: live shim handles on the UI thread (crate note "Unsafe calls").
-        WinHandle(unsafe {
+        let h = WinHandle(unsafe {
             day_datetime_xaml_date_new(
                 c_int::from(p.style == Style::Inline),
                 CivilDate::of(p.date),
@@ -113,18 +113,29 @@ mod date_renderer {
                 id.0,
                 on_date,
             )
-        })
+        });
+        set_enabled(&h, p.enabled);
+        h
     }
 
     fn update(_backend: &mut Xaml, h: &WinHandle, patch: &DatePatch) {
-        let DatePatch::SetDate(d) = patch;
-        // SAFETY: live shim handles on the UI thread (crate note "Unsafe calls").
-        unsafe { day_datetime_xaml_date_set(h.0, CivilDate::of(*d)) };
+        match patch {
+            // SAFETY: live shim handles on the UI thread (crate note "Unsafe calls").
+            DatePatch::SetDate(d) => unsafe { day_datetime_xaml_date_set(h.0, CivilDate::of(*d)) },
+            DatePatch::SetEnabled(e) => set_enabled(h, *e),
+        }
     }
 
     day_spec::renderer!(crate::RENDERERS, Xaml,
         kind: DATE_KIND, props: DateProps, patch: DatePatch,
         make: make, update: update, measure: measure);
+}
+
+/// Gray the picker out or bring it back: `CalendarView`, `CalendarDatePicker` and `TimePicker`
+/// are all `Control`s, which is what the shim sets `IsEnabled` on.
+fn set_enabled(h: &WinHandle, enabled: bool) {
+    // SAFETY: a live shim handle on the UI thread (crate note "Unsafe calls").
+    unsafe { crate::ffi::day_xaml_set_enabled(h.0, c_int::from(enabled)) };
 }
 
 mod time_renderer {
@@ -144,13 +155,19 @@ mod time_renderer {
     fn make(_backend: &mut Xaml, p: &TimeProps, id: NodeId) -> WinHandle {
         // `seconds` is a documented no-op: TimePicker edits hours/minutes only.
         // SAFETY: live shim handles on the UI thread (crate note "Unsafe calls").
-        WinHandle(unsafe { day_datetime_xaml_time_new(p.time.seconds_of_day(), id.0, on_time) })
+        let h = WinHandle(unsafe {
+            day_datetime_xaml_time_new(p.time.seconds_of_day(), id.0, on_time)
+        });
+        set_enabled(&h, p.enabled);
+        h
     }
 
     fn update(_backend: &mut Xaml, h: &WinHandle, patch: &TimePatch) {
-        let TimePatch::SetTime(t) = patch;
-        // SAFETY: live shim handles on the UI thread (crate note "Unsafe calls").
-        unsafe { day_datetime_xaml_time_set(h.0, t.seconds_of_day()) };
+        match patch {
+            // SAFETY: live shim handles on the UI thread (crate note "Unsafe calls").
+            TimePatch::SetTime(t) => unsafe { day_datetime_xaml_time_set(h.0, t.seconds_of_day()) },
+            TimePatch::SetEnabled(e) => set_enabled(h, *e),
+        }
     }
 
     day_spec::renderer!(crate::RENDERERS, Xaml,

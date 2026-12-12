@@ -30,8 +30,9 @@
 //! any picker on any backend.
 
 use crate::Decorated;
+use crate::{IntoReactive, Reactive};
 use day_core::{BuildCx, Flex, Piece, RNode, with_tree};
-use day_reactive::{Binding, bind_seeded};
+use day_reactive::{Binding, bind, bind_seeded};
 use day_spec::Event;
 
 pub use day_spec::controls::datetime::*;
@@ -56,6 +57,7 @@ pub struct DatePicker<S: Binding<DayDate>> {
     style: Style,
     min: Option<DayDate>,
     max: Option<DayDate>,
+    enabled: Reactive<bool>,
 }
 
 /// `date_picker(date)`: a field summoning the platform's chooser; `.inline()` embeds it.
@@ -68,6 +70,7 @@ pub fn date_picker<S: Binding<DayDate>>(date: S) -> DatePicker<S> {
         style: Style::Automatic,
         min: None,
         max: None,
+        enabled: Reactive::Const(true),
     }
 }
 
@@ -97,6 +100,12 @@ impl<S: Binding<DayDate>> DatePicker<S> {
         self.max = Some(max);
         self
     }
+    /// Whether the picker takes input (default `true`; `false` draws the platform's disabled
+    /// control). Reactive, e.g. a reminder's date grayed out while the reminder is off.
+    pub fn enabled<M>(mut self, v: impl IntoReactive<bool, M>) -> Self {
+        self.enabled = v.into_reactive();
+        self
+    }
 }
 
 impl<S: Binding<DayDate>> Piece for DatePicker<S> {
@@ -106,6 +115,7 @@ impl<S: Binding<DayDate>> Piece for DatePicker<S> {
             style,
             min,
             max,
+            enabled,
         } = self;
         // Seed with the signal's value clamped into range; reflect a build-time clamp back.
         let initial = date.peek().clamped(min, max);
@@ -119,9 +129,19 @@ impl<S: Binding<DayDate>> Piece for DatePicker<S> {
                 style,
                 min,
                 max,
+                enabled: enabled.get_untracked(),
             },
             Flex::default(),
         );
+        // A reactive `enabled` patches on change; a constant is applied once at realize.
+        if let Reactive::Dyn(_) = &enabled {
+            bind(
+                move || enabled.get(),
+                move |e: &bool| {
+                    with_tree(|t| t.patch(node, Box::new(DatePatch::SetEnabled(*e)), false));
+                },
+            );
+        }
         // App writes → native (renderers no-op on an unchanged value, so a pick echoing through
         // the signal never loops).
         let dt = date.clone();
@@ -160,6 +180,7 @@ pub struct TimePicker<S: Binding<DayTime>> {
     time: S,
     style: Style,
     seconds: bool,
+    enabled: Reactive<bool>,
 }
 
 /// `time_picker(time)`: a field summoning the platform's chooser; `.inline()` embeds it.
@@ -168,6 +189,7 @@ pub fn time_picker<S: Binding<DayTime>>(time: S) -> TimePicker<S> {
         time,
         style: Style::Automatic,
         seconds: false,
+        enabled: Reactive::Const(true),
     }
 }
 
@@ -190,6 +212,12 @@ impl<S: Binding<DayTime>> TimePicker<S> {
         self.seconds = true;
         self
     }
+    /// Whether the picker takes input (default `true`; `false` draws the platform's disabled
+    /// control). Reactive.
+    pub fn enabled<M>(mut self, v: impl IntoReactive<bool, M>) -> Self {
+        self.enabled = v.into_reactive();
+        self
+    }
 }
 
 impl<S: Binding<DayTime>> Piece for TimePicker<S> {
@@ -198,6 +226,7 @@ impl<S: Binding<DayTime>> Piece for TimePicker<S> {
             time,
             style,
             seconds,
+            enabled,
         } = self;
         let initial = time.peek();
         let node = cx.leaf(
@@ -206,9 +235,18 @@ impl<S: Binding<DayTime>> Piece for TimePicker<S> {
                 time: initial,
                 style,
                 seconds,
+                enabled: enabled.get_untracked(),
             },
             Flex::default(),
         );
+        if let Reactive::Dyn(_) = &enabled {
+            bind(
+                move || enabled.get(),
+                move |e: &bool| {
+                    with_tree(|t| t.patch(node, Box::new(TimePatch::SetEnabled(*e)), false));
+                },
+            );
+        }
         let tm = time.clone();
         bind_seeded(
             initial,

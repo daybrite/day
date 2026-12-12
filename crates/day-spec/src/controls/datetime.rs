@@ -349,23 +349,26 @@ pub enum Style {
     Inline,
 }
 
-/// Full props (realize) for the date picker. `style`/`min`/`max` are set once at build; only the
-/// value patches.
+/// Full props (realize) for the date picker. `style`/`min`/`max` are set once at build; the
+/// value and `enabled` patch.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DateProps {
     pub date: DayDate,
     pub style: Style,
     pub min: Option<DayDate>,
     pub max: Option<DayDate>,
+    /// Whether the picker takes input; `false` draws the platform's disabled control.
+    pub enabled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DatePatch {
     SetDate(DayDate),
+    SetEnabled(bool),
 }
 
-/// Full props (realize) for the time picker. `style`/`seconds` are set once at build; only the
-/// value patches.
+/// Full props (realize) for the time picker. `style`/`seconds` are set once at build; the value
+/// and `enabled` patch.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TimeProps {
     pub time: DayTime,
@@ -373,11 +376,14 @@ pub struct TimeProps {
     /// Show/edit seconds; honored on AppKit and Qt (the toolkits whose controls have a seconds
     /// field), a documented no-op elsewhere.
     pub seconds: bool,
+    /// Whether the picker takes input; `false` draws the platform's disabled control.
+    pub enabled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TimePatch {
     SetTime(DayTime),
+    SetEnabled(bool),
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

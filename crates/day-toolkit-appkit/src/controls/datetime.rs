@@ -156,17 +156,17 @@ mod date_renderer {
         if let Some(max) = p.max {
             picker.setMaxDate(Some(&date_at_epoch_seconds(max.to_epoch_days() * 86_400)));
         }
+        picker.setEnabled(p.enabled);
         view
     }
 
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "`day_spec::renderer!` fixes the signature: the patch arrives by reference"
-    )]
     fn update(_backend: &mut AppKit, h: &Retained<NSView>, patch: &DatePatch) {
-        let DatePatch::SetDate(d) = patch;
-        if let Some(p) = h.downcast_ref::<NSDatePicker>() {
-            set_if_changed(p, d.to_epoch_days() * 86_400);
+        let Some(p) = h.downcast_ref::<NSDatePicker>() else {
+            return;
+        };
+        match patch {
+            DatePatch::SetDate(d) => set_if_changed(p, d.to_epoch_days() * 86_400),
+            DatePatch::SetEnabled(e) => p.setEnabled(*e),
         }
     }
 
@@ -199,6 +199,7 @@ mod time_renderer {
             true,
         );
         picker.setDateValue(&date_at_epoch_seconds(p.time.seconds_of_day()));
+        picker.setEnabled(p.enabled);
         view
     }
 
@@ -207,9 +208,12 @@ mod time_renderer {
         reason = "`day_spec::renderer!` fixes the signature: the patch arrives by reference"
     )]
     fn update(_backend: &mut AppKit, h: &Retained<NSView>, patch: &TimePatch) {
-        let TimePatch::SetTime(t) = patch;
-        if let Some(p) = h.downcast_ref::<NSDatePicker>() {
-            set_if_changed(p, t.seconds_of_day());
+        let Some(p) = h.downcast_ref::<NSDatePicker>() else {
+            return;
+        };
+        match patch {
+            TimePatch::SetTime(t) => set_if_changed(p, t.seconds_of_day()),
+            TimePatch::SetEnabled(e) => p.setEnabled(*e),
         }
     }
 

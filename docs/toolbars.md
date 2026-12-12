@@ -254,9 +254,8 @@ HarmonyOS (the bar belongs to the navigation destination, not the window). Probe
 layout decision that really turns on a persistent bar existing — Day-Tunes chooses between a
 toolbar transport and a Now Playing tab that way.
 
-A window whose content is not a navigation host anywhere — a canvas or a form filling the window —
-has no page bar to put items on, so both phones give it one: iOS a navigation bar of the window's
-own across the top under the status bar, Android a Material app bar in the same place. The
+For a window containing just a canvas or a form, iOS hosts the content in a navigation
+controller so UIKit can position its bars. Android supplies a Material app bar above the content. The
 placements land on that bar exactly as on a page's: a `Primary` item rides a fixed group a narrow
 iPhone never folds, so an app's one way to a panel (Day Sketch's Inspector) stays a tap away
 rather than two. On Android the bar belongs to the window root it was set for: a cover presented
@@ -404,6 +403,16 @@ Notes that are not obvious from the table:
   a track's width stale until the next composition.
 
 ## [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") toolbar layout
+
+On iPhone Duo, UIKit moves eligible toolbar buttons and tabs to the display edge on the outer
+screen and in inner landscape. The inner screen in portrait uses horizontal bars. In a split
+view only the detail column participates. Apps declare the usual placements and provide icons
+for actions that can be presented vertically. [Apple’s Duo toolbar guidance](https://developer.apple.com/videos/play/tech-talks/111462/)
+
+When testing in Xcode 27.2 Device Hub, a zoomed-in Duo simulator can show a side button
+yet drop mouse clicks at that edge. The sidebar can also close and then fail to reopen.
+Select the fit control in Device Hub’s zoom toolbar (the magnifying glass with four arrows)
+and click the buttons again. A scripted toolbar action can succeed at either zoom level.
 
 On an expanded [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") split, `ToolbarColumn` places sidebar, list, and reader commands
 on their respective navigation bars. Window commands accompany the reader. Collapsing

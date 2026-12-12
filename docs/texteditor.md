@@ -108,6 +108,12 @@ Native editing updates the bound document. Changes to its styles restyle the tex
 replacement of the document updates the editor. Formatting actions should write the document
 or typing-style binding. The editor supplies no formatting toolbar.
 
+Typing undoes and redoes the platform's way. On AppKit each editor keeps its own history, so
+Edit ▸ Undo and Command-Z undo the typing in the focused editor and never reach an app's
+[model undo stack](model.md). Restyling the same text, as syntax highlighting does after each
+edit, keeps that history; a document the app replaces clears it, since its ranges belong to a
+text that is gone.
+
 Pasting styled text keeps the characters and uses the surrounding style. Native formatting
 controls are disabled where supported because formatting is owned by the bound document.
 Use app commands for bold, italic, and other formatting, and check the platform limits below.

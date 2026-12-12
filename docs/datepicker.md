@@ -63,6 +63,19 @@ user's**: month and weekday names render localized by the platform.
 [`min`](https://docs.rs/day-pieces/latest/day_pieces/datetime/trait.DatePickerBuilder.html#tymethod.min)/[`max`](https://docs.rs/day-pieces/latest/day_pieces/datetime/trait.DatePickerBuilder.html#tymethod.max) bound the date natively where the control supports it, and the piece clamps every
 pick regardless; an out-of-range synthetic set lands on the nearest bound.
 
+[`DatePicker::enabled`](https://docs.rs/day-pieces/latest/day_pieces/datetime/struct.DatePicker.html#method.enabled)
+and [`TimePicker::enabled`](https://docs.rs/day-pieces/latest/day_pieces/datetime/struct.TimePicker.html#method.enabled)
+take a `bool` or a closure and gray the control out with the
+platform's own disabled look while it is `false`. A reminder's time can stay on the form, showing
+the time it would use, while its switch is off:
+
+```rust
+date_picker(remind_on_day).enabled(move || reminder.get())
+```
+
+Each toolkit uses its control's own enabled state (`setEnabled`, `IsEnabled`, GTK's
+sensitivity, the `disabled` attribute on the web), and it updates live.
+
 ## Styles: the shared subset
 
 Two intents (+ `Automatic`, which is `Compact` everywhere today):

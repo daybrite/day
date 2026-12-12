@@ -101,6 +101,8 @@ mod date_renderer {
             btn.set_popover(Some(&pop));
             (btn.clone().upcast::<gtk4::Widget>(), Some(btn))
         };
+        // An insensitive root grays out and stops the button, popover and calendar under it.
+        root.set_sensitive(p.enabled);
         // Keep the compact label in sync with user picks too (patches only cover signal changes
         // that differ; a pick echoes through the signal and patches back idempotently).
         if let Some(btn) = &button {
@@ -124,12 +126,11 @@ mod date_renderer {
         root
     }
 
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "`day_spec::renderer!` fixes the signature: the patch arrives by reference"
-    )]
     fn update(_backend: &mut Gtk, h: &gtk4::Widget, patch: &DatePatch) {
-        let DatePatch::SetDate(d) = patch;
+        let d = match patch {
+            DatePatch::SetDate(d) => d,
+            DatePatch::SetEnabled(e) => return h.set_sensitive(*e),
+        };
         DATES.with(|m| {
             let m = m.borrow();
             let Some(st) = m.get(&key(h)) else {
@@ -205,6 +206,7 @@ mod time_renderer {
             bx.append(s);
         }
         let root = bx.upcast::<gtk4::Widget>();
+        root.set_sensitive(p.enabled);
         let state = TimeState {
             hour,
             minute,
@@ -241,7 +243,10 @@ mod time_renderer {
         reason = "`day_spec::renderer!` fixes the signature: the patch arrives by reference"
     )]
     fn update(_backend: &mut Gtk, h: &gtk4::Widget, patch: &TimePatch) {
-        let TimePatch::SetTime(t) = patch;
+        let t = match patch {
+            TimePatch::SetTime(t) => t,
+            TimePatch::SetEnabled(e) => return h.set_sensitive(*e),
+        };
         TIMES.with(|m| {
             let m = m.borrow();
             let Some(st) = m.get(&key(h)) else {
