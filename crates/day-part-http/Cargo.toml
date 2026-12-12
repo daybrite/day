@@ -111,7 +111,7 @@ java = ["src/DayHttp.java"]
 permissions = ["android.permission.INTERNET"]
 # The HTTP engine (docs/http.md): OkHttp on the platform trust/proxy/policy rails. Resolved
 # from mavenCentral (a default repo) into the app's Gradle build by the day CLI.
-gradle-dependencies = ["com.squareup.okhttp3:okhttp:4.12.0"]
+gradle-dependencies = ["com.squareup.okhttp3:okhttp:5.5.1"]
 
 # (No [package.metadata.day.ios]: NSURLSession lives in Foundation, which every app links already.)
 
