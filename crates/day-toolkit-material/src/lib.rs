@@ -2481,7 +2481,12 @@ mod imp {
         static fn makeTextField(id: jlong, value: JString, placeholder: JString, label: JString) -> android.view.View,
         static fn setTextFieldLabel(v: android.view.View, label: JString),
         static fn setTextFieldAlignment(v: android.view.View, align: jint),
-        static fn makeToggle(id: jlong, value: jboolean, enabled: jboolean) -> android.view.View,
+        static fn makeToggle(
+            id: jlong,
+            value: jboolean,
+            enabled: jboolean,
+            checkbox: jboolean,
+        ) -> android.view.View,
         static fn makeTree(id: jlong, height: jint, selectable: jboolean) -> android.view.View,
         static fn markNavChromePage(page: android.view.View),
         static fn measureHeight(v: android.view.View) -> jint,
@@ -5605,7 +5610,13 @@ mod imp {
                     };
                     with_env(|env| {
                         AHandle(bridge_view(env, "makeToggle", |env| {
-                            DayBridge::makeToggle(env, idj, p.on, p.enabled)
+                            DayBridge::makeToggle(
+                                env,
+                                idj,
+                                p.on,
+                                p.enabled,
+                                p.style == day_spec::props::ToggleStyle::Checkbox,
+                            )
                         }))
                     })
                 }

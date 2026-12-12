@@ -4444,9 +4444,25 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     // root of a two-layer push flow while compact (the gated detail above). The
     // presentation is read through the signal, so a live morph re-arranges the page without
     // the host's involvement.
+    // Seeded from the window's size class until the page reports its own frame: a compact
+    // window has no room for two panes, and a page's first frame can arrive after the first
+    // route has asked (Android delivers it late), which left a phone treating a detail pushed
+    // over its list as a pane beside it.
     let fit = ComposedListFit {
         list_width: sel.content_list_width,
-        fits: Signal::new(true),
+        fits: Signal::new(
+            day_core::window_size_class_untracked(window)
+                .is_none_or(|class| class.width != day_spec::WidthClass::Compact),
+        ),
+    };
+    // Whether a detail shows pushed over its content list under the presentation `now`, rather
+    // than as a pane beside it: the detail a route to the root closes (docs/navigation.md).
+    let pushed_over = move |now: NavPresentation| {
+        if native_list {
+            merged_list && now == NavPresentation::Stack
+        } else {
+            now == NavPresentation::Stack || (now.is_split() && !fit.fits.get_untracked())
+        }
     };
     let compose: Option<DestFn<K>> = if let (Some(list), true) = (list_build.clone(), !native_list)
     {
@@ -4654,13 +4670,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 // time, and what the app derives from the signal (a toolbar, a selected row)
                 // stops describing a page that is gone. Beside its list the detail is a pane
                 // that stays, and the signal is the app's to clear.
-                let now = pres.get();
-                let pushed_over = if native_list {
-                    merged_list && now == NavPresentation::Stack
-                } else {
-                    now == NavPresentation::Stack || (now.is_split() && !fit.fits.get_untracked())
-                };
-                if pushed_over
+                if pushed_over(pres.get())
                     && let Some(dv) = detail_visible
                     && dv.peek()
                 {
@@ -5532,6 +5542,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     let (tp_push, s_push) = (typed.clone(), selection.clone());
     let (s_pop, tp_pop) = (selection.clone(), typed.clone());
     let (landing_push, landing_pop) = (landing.clone(), landing.clone());
+    let (dv_push, pres_push) = (detail_visible, presentation_cell.clone());
     let (dv_pop, lis_pop, pres_pop) = (
         detail_visible,
         list_in_stack.clone(),
@@ -5551,7 +5562,15 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
             move |k| {
                 if k.is_empty() {
                     if menu_host {
-                        // A menu host has no rows page: its root is the home destination.
+                        // A menu host has no rows page: its root is the home destination. A
+                        // detail pushed over its list closes on the way, as it does where the
+                        // root is the rows, so the destination shows its list.
+                        if let Some(dv) = dv_push
+                            && dv.peek()
+                            && pushed_over(pres_push.get())
+                        {
+                            dv.set(false);
+                        }
                         let home = landing_push(&tp_push.borrow());
                         if let Some(home) = home
                             && home.key() != s_push.peek().key()
@@ -7073,11 +7092,15 @@ pub(crate) mod conformance {
                 if !collapsed {
                     return Ok(());
                 }
+                // A menu host (`Cap::NavDrawer`) has no rows page: the empty route resolves to
+                // its home destination, the first row here, and still closes the detail.
+                let menu_host = day_core::with_tree(|t| t.capability(Cap::NavDrawer))
+                    == day_spec::Support::Native;
                 d.navigate("inbox").await?;
                 d.tap("open_row").await?;
                 d.assert_text("message", "Message").await?;
                 d.navigate("").await?;
-                d.assert_route("").await?;
+                d.assert_route(if menu_host { "inbox" } else { "" }).await?;
                 d.assert_missing("message").await?;
                 d.navigate("inbox").await?;
                 d.wait_idle().await?;

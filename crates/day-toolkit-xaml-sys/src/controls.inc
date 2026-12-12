@@ -647,9 +647,24 @@ void* day_xaml_toggle_new(int on, unsigned long long id, void (*cb)(unsigned lon
     });
     return boxh(t);
 }
+// A toggle drawn as a check box (`ToggleStyle::Checkbox`), with no content: the row's label
+// names it. Checked and Unchecked fire for Day's own writes too; the toggle piece drops a report
+// of the value it already holds.
+void* day_xaml_checkbox_new(int on, unsigned long long id, void (*cb)(unsigned long long, int)) {
+    WUXC::CheckBox c;
+    c.IsChecked(on != 0);
+    c.MinWidth(0.0);
+    c.Checked([id, cb](WF::IInspectable const&, WUX::RoutedEventArgs const&) { cb(id, 1); });
+    c.Unchecked([id, cb](WF::IInspectable const&, WUX::RoutedEventArgs const&) { cb(id, 0); });
+    return boxh(c);
+}
 void day_xaml_toggle_set(void* h, int on) {
-    if (auto t = elem(h).try_as<WUXC::ToggleSwitch>())
+    if (auto t = elem(h).try_as<WUXC::ToggleSwitch>()) {
         if (t.IsOn() != (on != 0)) t.IsOn(on != 0);
+    } else if (auto c = elem(h).try_as<WUXC::CheckBox>()) {
+        auto now = c.IsChecked();
+        if (!now || now.Value() != (on != 0)) c.IsChecked(on != 0);
+    }
 }
 
 // ---- slider (native double range: day passes the app's f64 min/max/step/value straight through) ----

@@ -88,6 +88,23 @@ public final class DayLabel extends TextView {
         if (heightChanged && this.lineHeight <= 0f) applyText();
     }
 
+    /** An unconstrained measure (a label's natural size) leaves one character's tracking spare.
+     *  With letter spacing, the width a TextView finds for text carrying runs falls a fraction
+     *  of a pixel short of what its own line breaker needs: laid out at that width, the last
+     *  word wrapped, so the natural height counted a second line, and a label placed at its
+     *  natural width wrapped too. The text is measured again at the padded width, which is the
+     *  width it reports, and the height is that layout's. */
+    @Override
+    protected void onMeasure(int widthSpec, int heightSpec) {
+        super.onMeasure(widthSpec, heightSpec);
+        float tracking = Math.abs(getLetterSpacing()) * getTextSize();
+        if (tracking > 0f && MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED
+                && getMeasuredWidth() > 0) {
+            int padded = getMeasuredWidth() + (int) Math.ceil(tracking);
+            super.onMeasure(MeasureSpec.makeMeasureSpec(padded, MeasureSpec.EXACTLY), heightSpec);
+        }
+    }
+
     private void applySpacing() {
         float want = letterSpacing != 0f ? letterSpacing : roleLetterSpacing;
         if (getLetterSpacing() != want) setLetterSpacing(want);

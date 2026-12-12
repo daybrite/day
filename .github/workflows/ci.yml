@@ -769,7 +769,7 @@ jobs:
       - name: Native GTK disclosure activation
         if: matrix.toolkit == 'gtk'
         run: xvfb-run -a cargo test --locked -p day-toolkit-gtk --test native_disclosure
-      - name: Native AppKit links, menus, lists, scrolling, text, colour, hit testing and motion
+      - name: Native AppKit links, menus, lists, scrolling, text, colour, hit testing, motion and check boxes
         if: matrix.toolkit == 'appkit'
         run: >-
           cargo test --locked -p day-toolkit-appkit
@@ -778,7 +778,7 @@ jobs:
           --test native_tree_reload_in_layout
           --test native_scroll_views --test native_document_layout --test native_palette
           --test native_label_text --test native_color --test native_hit_testing
-          --test native_motion
+          --test native_motion --test native_toggle_checkbox
       - name: Native Qt resize delivery, menu lifetime, tree and list hosts
         if: matrix.toolkit == 'qt'
         run: |

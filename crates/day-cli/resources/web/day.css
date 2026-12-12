@@ -310,6 +310,16 @@ body.day-has-toolbar #day-root {
 .day-toggle input:checked + .day-toggle-knob { background: #34c759; }
 .day-toggle input:checked + .day-toggle-knob::after { transform: translateX(18px); }
 .day-toggle input:disabled + .day-toggle-knob { opacity: 0.4; }
+/* `ToggleStyle::Checkbox`: the browser's own check box, in the accent color, with no knob. */
+.day-toggle.day-check { width: auto; height: auto; }
+.day-toggle.day-check input {
+  position: static;
+  opacity: 1;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--day-accent);
+}
+.day-toggle.day-check .day-toggle-knob { display: none; }
 
 .day-slider { accent-color: var(--day-accent); margin: 0; }
 

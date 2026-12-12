@@ -1273,5 +1273,11 @@
     "source": "docs/maps.md",
     "type": "reference",
     "audience": "app developer"
+  },
+  "internal/toggle": {
+    "route": "/docs/reference/toggle",
+    "source": "docs/toggle.md",
+    "type": "reference",
+    "audience": "app developer"
   }
 }

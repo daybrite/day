@@ -3049,8 +3049,8 @@ mod imp {
                 }
             }
             Some(node::TEXT_AREA) => snap.text = string(n, Attr::NODE_TEXT_AREA_TEXT),
-            Some(node::TOGGLE) => {
-                snap.checked = node::get_i32(n, Attr::NODE_TOGGLE_VALUE, 0).map(|v| v != 0);
+            Some(node::TOGGLE | node::CHECKBOX) => {
+                snap.checked = node::get_i32(n, node::toggle_attr(n), 0).map(|v| v != 0);
             }
             Some(node::SLIDER) => {
                 // ArkUI's 0..100, mapped back onto the range Day gave (`normalize`).
@@ -3483,8 +3483,13 @@ mod imp {
                     let Some(p) = day_spec::props_of::<ToggleProps>(kind, "arkui", props) else {
                         return new_node(node::STACK);
                     };
-                    let n = new_node(node::TOGGLE);
-                    // ArkUI's SwitchPattern adds theme hot-zone margins by default. Day
+                    let checkbox = p.style == day_spec::props::ToggleStyle::Checkbox;
+                    let n = new_node(if checkbox {
+                        node::CHECKBOX
+                    } else {
+                        node::TOGGLE
+                    });
+                    // ArkUI's SwitchPattern (and CheckboxPattern) adds theme hot-zone margins by default. Day
                     // already allocates and positions the control's box; those margins
                     // otherwise shift the painted switch down/right into the next row.
                     // Keep the native switch and its hit handling, but own its outer spacing.
@@ -3501,7 +3506,15 @@ mod imp {
                         )
                     });
                     node::set_toggle(n.0, p.on);
-                    node::register_event(n.0, node::EV_TOGGLE_CHANGE, id.0);
+                    node::register_event(
+                        n.0,
+                        if checkbox {
+                            node::EV_CHECKBOX_CHANGE
+                        } else {
+                            node::EV_TOGGLE_CHANGE
+                        },
+                        id.0,
+                    );
                     // What arms the gate: the user's touch, or a key on the focused switch.
                     node::register_event(n.0, node::EV_TOUCH, id.0);
                     node::register_event(n.0, node::EV_KEY, id.0);

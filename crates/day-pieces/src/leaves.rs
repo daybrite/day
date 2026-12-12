@@ -1158,12 +1158,14 @@ impl Piece for Button {
 pub struct Toggle<S: Binding<bool>> {
     value: S,
     enabled: Reactive<bool>,
+    style: day_spec::props::ToggleStyle,
 }
 
 pub fn toggle<S: Binding<bool>>(value: S) -> Toggle<S> {
     Toggle {
         value,
         enabled: true.into_reactive(),
+        style: day_spec::props::ToggleStyle::Switch,
     }
 }
 
@@ -1176,6 +1178,17 @@ impl<S: Binding<bool>> Toggle<S> {
         self.enabled = v.into_reactive();
         self
     }
+    /// Draw as a switch (the default) or a check box (docs/toggle.md "Styles"). A switch is for
+    /// a setting that applies at once; a check box is for picking items from a list, as
+    /// Material asks. iOS has no check box and keeps its switch.
+    ///
+    /// ```ignore
+    /// toggle(include_photos).style(ToggleStyle::Checkbox)
+    /// ```
+    pub fn style(mut self, style: day_spec::props::ToggleStyle) -> Self {
+        self.style = style;
+        self
+    }
 }
 
 impl<S: Binding<bool>> Piece for Toggle<S> {
@@ -1186,6 +1199,7 @@ impl<S: Binding<bool>> Piece for Toggle<S> {
             &ToggleProps {
                 on: initial,
                 enabled: self.enabled.get_untracked(),
+                style: self.style,
             },
             Flex::default(),
         );

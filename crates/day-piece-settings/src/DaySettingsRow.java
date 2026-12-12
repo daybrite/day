@@ -11,8 +11,9 @@
 // id) is placed by day's layout engine exactly like any other Day child; the texts and the icon
 // are the row's own, drawn from offscreen-measured TextViews and a Drawable so they never shift
 // the index of a Day child. A tappable row wears the theme's `selectableItemBackground` ripple;
-// day wires the click itself (`enableGesture`) when the Rust side attaches a tap, and a choice
-// row opens Material's single-choice dialog, the way a ListPreference does. Uses only
+// day wires the click itself (`enableGesture`) when the Rust side attaches a tap, a choice
+// row opens Material's single-choice dialog, the way a ListPreference does, and a text or number
+// row opens a dialog holding its editor, the way an EditTextPreference does. Uses only
 // day-toolkit-material's public Java surface.
 package dev.daybrite.day.piece.settings;
 
@@ -42,7 +43,10 @@ public final class DaySettingsRow extends DayFixed {
     static final int STYLE_ITEM = 0, STYLE_CATEGORY = 1, STYLE_NOTE = 2, STYLE_HEADER = 3;
     /** Flag bits (the Rust side's `flags`). */
     static final int F_CHEVRON = 1, F_DESTRUCTIVE = 2, F_RIPPLE = 4,
-            F_TEMPLATE_ICON = 16, F_FIRST = 32, F_PICTURE = 64, F_CHOICE = 128;
+            F_TEMPLATE_ICON = 16, F_FIRST = 32, F_PICTURE = 64, F_CHOICE = 128, F_TEXT = 256,
+            F_SECURE = 512, F_NUMBER = 1024;
+    /** The most values a number dialog lists one by one when it steps by more than one. */
+    static final int MAX_STEPPED_VALUES = 2000;
     /** M3 list-item metrics, in dp (lib-android.rs holds the same numbers). */
     static final float PAD_H = 16f, GAP = 16f, CHEVRON = 24f, TEXT_GAP = 2f, ICON = 24f,
             HEADER_ICON = 56f, HEADER_ICON_RADIUS = 12f, PICTURE = 40f, PICTURE_RADIUS = 9f;
@@ -61,6 +65,10 @@ public final class DaySettingsRow extends DayFixed {
     private final long node;
     private String[] choices = new String[0];
     private int selected = -1;
+    /** A text row's value and its placeholder (`F_TEXT`). */
+    private String text = "", hint = "";
+    /** A number row's value, bounds and step (`F_NUMBER`). */
+    private double number, low, high, step = 1;
 
     private DaySettingsRow(Context c, String title, String caption, String iconName, int style,
                            int flags, boolean enabled, long node) {
@@ -124,7 +132,7 @@ public final class DaySettingsRow extends DayFixed {
         chevronPaint.setStrokeJoin(Paint.Join.ROUND);
         chevronPaint.setColor(onSurfaceVariant);
 
-        if ((flags & (F_RIPPLE | F_CHOICE)) != 0) {
+        if ((flags & (F_RIPPLE | F_CHOICE | F_TEXT | F_NUMBER)) != 0) {
             // The whole row is the tap target: the themed ripple says so. Day wires the click
             // itself when the Rust side attaches a tap; a choice row opens its dialog.
             TypedValue tv = new TypedValue();
@@ -156,7 +164,137 @@ public final class DaySettingsRow extends DayFixed {
                 }
             });
         }
+        if ((flags & (F_TEXT | F_NUMBER)) != 0) {
+            setClickable(true);
+            setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    if (!isEnabled()) return;
+                    if ((DaySettingsRow.this.flags & F_TEXT) != 0) editText();
+                    else editNumber();
+                }
+            });
+        }
         setRowEnabled(enabled);
+    }
+
+    /** The dialog's content inset: Material's 24 dp at the sides, 8 dp above the field. */
+    private android.widget.FrameLayout dialogBody(Context c, View editor) {
+        android.widget.FrameLayout body = new android.widget.FrameLayout(c);
+        int side = Math.round(24 * density), top = Math.round(8 * density);
+        body.setPadding(side, top, side, 0);
+        body.addView(editor, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return body;
+    }
+
+    /** The text preference's dialog: the row's title, a Material field holding the value
+     *  (selected, with the keyboard up), and Cancel and OK. OK, or the keyboard's Done, reports
+     *  the text; Cancel changes nothing. A secure row hides the characters behind the field's
+     *  show-password toggle. */
+    private void editText() {
+        com.google.android.material.dialog.MaterialAlertDialogBuilder builder =
+                new com.google.android.material.dialog.MaterialAlertDialogBuilder(getContext());
+        Context c = builder.getContext();
+        com.google.android.material.textfield.TextInputLayout box =
+                new com.google.android.material.textfield.TextInputLayout(c);
+        final com.google.android.material.textfield.TextInputEditText edit =
+                new com.google.android.material.textfield.TextInputEditText(box.getContext());
+        edit.setSingleLine(true);
+        edit.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        if ((flags & F_SECURE) != 0) {
+            edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                    | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            box.setEndIconMode(com.google.android.material.textfield.TextInputLayout.END_ICON_PASSWORD_TOGGLE);
+        }
+        // The box is a LinearLayout underneath and casts its field's params to that class.
+        box.addView(edit, new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // The dialog's title names the value, so the box floats no label of its own.
+        box.setHintEnabled(false);
+        edit.setHint(hint);
+        edit.setText(text);
+        edit.selectAll();
+        final androidx.appcompat.app.AlertDialog shown = builder
+                .setTitle(headline.getText())
+                .setView(dialogBody(c, box))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> commitText(edit))
+                .create();
+        edit.setOnEditorActionListener((view, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+            commitText(edit);
+            shown.dismiss();
+            return true;
+        });
+        if (shown.getWindow() != null) {
+            shown.getWindow().setSoftInputMode(
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        }
+        shown.show();
+        edit.requestFocus();
+    }
+
+    private void commitText(android.widget.EditText edit) {
+        String now = edit.getText() == null ? "" : edit.getText().toString();
+        if (!now.equals(text)) {
+            DayBridge.nativeOnEvent(node, DayBridge.K_TEXT_CHANGED, 0, now);
+        }
+    }
+
+    /** The number preference's dialog: the row's title over the platform's number wheel, at the
+     *  current value, and Cancel and OK. OK reports the value as a slider's release would. */
+    private void editNumber() {
+        com.google.android.material.dialog.MaterialAlertDialogBuilder builder =
+                new com.google.android.material.dialog.MaterialAlertDialogBuilder(getContext());
+        Context c = builder.getContext();
+        final android.widget.NumberPicker wheel = new android.widget.NumberPicker(c);
+        long count = step > 0 ? (long) Math.floor((high - low) / step) + 1 : 1;
+        // Whole steps of one pick the number itself; a larger step lists each value it reaches,
+        // up to a bound past which the wheel takes every number and OK rounds to a step.
+        final boolean listed = step != 1 && count <= MAX_STEPPED_VALUES;
+        if (listed) {
+            String[] shownValues = new String[(int) count];
+            for (int i = 0; i < count; i++) shownValues[i] = format(low + i * step);
+            wheel.setMinValue(0);
+            wheel.setMaxValue((int) count - 1);
+            wheel.setDisplayedValues(shownValues);
+            wheel.setValue((int) Math.max(0, Math.min(count - 1, Math.round((number - low) / step))));
+        } else {
+            wheel.setMinValue((int) Math.ceil(low));
+            wheel.setMaxValue((int) Math.floor(high));
+            wheel.setValue((int) Math.max(wheel.getMinValue(),
+                    Math.min(wheel.getMaxValue(), Math.round(number))));
+        }
+        wheel.setWrapSelectorWheel(false);
+        wheel.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        android.widget.FrameLayout body = new android.widget.FrameLayout(c);
+        body.setPadding(0, Math.round(8 * density), 0, 0);
+        body.addView(wheel, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.CENTER_HORIZONTAL));
+        builder.setTitle(headline.getText())
+                .setView(body)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                    double picked;
+                    if (listed) {
+                        picked = low + wheel.getValue() * step;
+                    } else if (step > 0 && step != 1) {
+                        picked = Math.min(high, low + Math.round((wheel.getValue() - low) / step) * step);
+                    } else {
+                        picked = wheel.getValue();
+                    }
+                    if (picked != number) {
+                        DayBridge.nativeOnEvent(node, DayBridge.K_VALUE_CHANGED, picked, null);
+                        DayBridge.nativeOnEvent(node, DayBridge.K_VALUE_COMMITTED, picked, null);
+                    }
+                })
+                .show();
+    }
+
+    /** A number as the row shows it: whole numbers without a fraction. */
+    private static String format(double v) {
+        return v == Math.rint(v) ? Long.toString((long) v) : Double.toString(v);
     }
 
     /** The radio glyph on each row of a single-choice dialog. Material's row layout names it
@@ -205,6 +343,24 @@ public final class DaySettingsRow extends DayFixed {
         DaySettingsRow r = (DaySettingsRow) v;
         r.choices = joined.isEmpty() ? new String[0] : joined.split("\n", -1);
         r.selected = selected;
+    }
+
+    /** A text row's value and placeholder (`F_TEXT`). */
+    public static void setRowText(View v, String text, String hint) {
+        if (!(v instanceof DaySettingsRow)) return;
+        DaySettingsRow r = (DaySettingsRow) v;
+        r.text = text == null ? "" : text;
+        r.hint = hint == null ? "" : hint;
+    }
+
+    /** A number row's value, bounds and step (`F_NUMBER`). */
+    public static void setRowNumber(View v, double value, double low, double high, double step) {
+        if (!(v instanceof DaySettingsRow)) return;
+        DaySettingsRow r = (DaySettingsRow) v;
+        r.number = value;
+        r.low = low;
+        r.high = high;
+        r.step = step;
     }
 
     public static void setRowTexts(View v, String title, String caption) {

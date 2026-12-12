@@ -4881,9 +4881,15 @@ pub(crate) mod conformance {
                 .id_of(move || day_core::id!(keyed_row, slot.field(|r| r.0)))
             },
         )
-        .row_height(RowHeight::Uniform(32.0))
-        .frame(240.0, 160.0)
+        // Rows no platform raises: a touch toolkit keeps a row at least its touch target
+        // (44 pt on iOS), and four rows show whole.
+        .row_height(RowHeight::Uniform(KEYED_ROW))
+        .frame(240.0, KEYED_LIST_HEIGHT)
     }
+
+    /// The keyed list's row height and its height: four rows and a little more.
+    const KEYED_ROW: f64 = 48.0;
+    const KEYED_LIST_HEIGHT: f64 = 200.0;
 
     fn keyed(rows: &[(u32, &str)]) -> Signal<Vec<Keyed>> {
         Signal::new(rows.iter().map(|(k, t)| (*k, (*t).to_owned())).collect())
@@ -4892,7 +4898,7 @@ pub(crate) mod conformance {
     /// Row `index` of the keyed list `id` shows the swatch `color`: sampled 40 points in,
     /// inside the swatch under every platform's row margin, at the row's middle.
     async fn row_shows(d: &Drive, id: &str, index: u32, color: &str) -> Result<(), Fail> {
-        let y = (f64::from(index) + 0.5) * 32.0 / 160.0;
+        let y = (f64::from(index) + 0.5) * KEYED_ROW / KEYED_LIST_HEIGHT;
         d.sample_pixel(id, 40.0 / 240.0, y, color).await
     }
 
@@ -5131,7 +5137,7 @@ pub(crate) mod conformance {
                 column((
                     label(move || format!("loads {}", loads.get())).id(day_core::id!(loads)),
                     names_list(rows)
-                        .on_end_reached(200.0, move || {
+                        .on_end_reached(400.0, move || {
                             loads.update(|n| *n += 1);
                             // A source with 12 rows in all: past them a call adds nothing.
                             rows.update(|v| {
@@ -5144,12 +5150,14 @@ pub(crate) mod conformance {
                 ))
             })
             .drive(|d: Drive| async move {
-                // Every page leaves the end within 200 pt of a 300 pt viewport (4 rows fit,
-                // 8 rows fit, 12 rows are 84 pt past it), so three calls come with no scroll:
-                // the third adds nothing, and nothing re-arms after it.
+                // Every page leaves the end within 400 pt of a 300 pt viewport, at any row height
+                // up to 56 pt, the tallest a platform's touch target makes a 32 pt row (4 rows
+                // fit, 8 rows end at most 148 pt past it, 12 rows at most 372 pt), so three calls
+                // come with no scroll: the third adds nothing, and nothing re-arms after it.
                 d.assert_text("loads", "loads 3").await?;
-                // A row of the third page, inside the viewport.
-                d.assert_text("conformance_row:Row%208", "Row 8").await?;
+                // A row the first call added, inside the viewport at any of those heights
+                // (the count already says the second call came).
+                d.assert_text("conformance_row:Row%204", "Row 4").await?;
                 d.pause(0.3).await?;
                 d.assert_text("loads", "loads 3").await
             })

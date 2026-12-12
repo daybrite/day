@@ -68,7 +68,8 @@ legend(entries).entry_id(|key| id!(series_legend, key))
 ```
 
 Framework-owned settings children use declared families such as `pref:<preference-key>`,
-`pref_increment:<encoded-control-id>`, `prefs_group:<group-key>` and `about_link:<index>`.
+`pref_increment:<encoded-control-id>` (a composed stepper row's buttons; an Android stepper row opens a
+dialog and has none), `prefs_group:<group-key>` and `about_link:<index>`.
 Document strips accept [`.strip_id(id!(documents))`](https://docs.rs/day-pieces/latest/day_pieces/struct.DocumentTabs.html#method.strip_id); library-owned tab, close and new buttons
 use `document_tab`, `document_close`, and `document_new` families with encoded host/row keys.
 Route, model, and preference keys are separate from element IDs.

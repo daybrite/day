@@ -138,7 +138,7 @@ the architecture-level view and the rationale.
 | SwiftUI embedding — local SwiftPM packages, generated `crate::swiftui::*` bindings + hosting glue, the macOS Swift build leg | [docs/swiftui.md](docs/swiftui.md) | [§15.2](#152-package-layout-and-aggregation) |
 | app extensions — `[[extensions]]` kind presets, generated targets, staged Info.plist/entitlements, per-extension signing, `day project add-extension` | [docs/app-extensions.md](docs/app-extensions.md) | [§17.4](#174-the-build-callback-flutters-pattern-exactly--including-the-details-flutter-learned-the-slow-way) |
 | reusable application commands — shared metadata, scope ownership, guarded invocation | [docs/commands.md](docs/commands.md) | [§5.1](#51-authoring-surface-functions-and-builders-no-macros) |
-| built-in controls — button styles and icons, picker, text field, text area | [docs/buttons.md](docs/buttons.md), [docs/picker.md](docs/picker.md), [docs/textfield.md](docs/textfield.md), [docs/textarea.md](docs/textarea.md) | [§5.3](#53-built-in-pieces-mvp-set) |
+| built-in controls — button styles and icons, picker, toggle styles, text field, text area | [docs/buttons.md](docs/buttons.md), [docs/picker.md](docs/picker.md), [docs/toggle.md](docs/toggle.md), [docs/textfield.md](docs/textfield.md), [docs/textarea.md](docs/textarea.md) | [§5.3](#53-built-in-pieces-mvp-set) |
 | styled text editing — `StyledText`, its Markdown/HTML/RTF codecs, and the editor piece over them | [docs/texteditor.md](docs/texteditor.md) | [B.5](#b5-richtext-tier-2--deep-native-control) |
 | HarmonyOS / OpenHarmony | [docs/harmonyos.md](docs/harmonyos.md) | [§9](#9-the-eight-toolkits-and-the-extra-combinations) |
 | web — the `web-dom` backend (wasm32 + DOM) | [docs/web.md](docs/web.md) | [§9](#9-the-eight-toolkits-and-the-extra-combinations) |
@@ -1009,6 +1009,7 @@ menu_button(text, entries | || entries) // a native pull-down: the press opens t
                                        //   .enabled(e), …); docs/menus.md "Menu buttons"
 toggle(on)                         // two-way bool; .enabled(e) on toggle, slider, text_field and
                                    //   picker too, constant or reactive (as on button)
+    .style(ToggleStyle::Checkbox)  //   a check box, not a switch (docs/toggle.md "Styles")
 slider(value).range(0.0..=100.0)   // two-way f64; .step(…)
 text_field(text).placeholder(p).on_submit(f)   // two-way String; focus via .focused(…) (docs/focus.md)
     .secure(s).read_only(r)                    // reactive: hidden characters, no edits (docs/textfield.md)
@@ -2199,7 +2200,9 @@ website-check failure to fail the gate and require API coverage to follow Rustdo
 > `origin_in_window(view) -> Option<Point>` (Material answers), which a layout reads through
 > `LayoutOps::origin_in_window` to place a split on the fold wherever its page sits.
 > `TextFieldProps::align` carries `TextField::align` to every toolkit
-> ([docs/textfield.md](docs/textfield.md) "Alignment").
+> ([docs/textfield.md](docs/textfield.md) "Alignment"). `ToggleProps::style` (`ToggleStyle`:
+> `Switch`, `Checkbox`) draws a toggle as a check box on every toolkit with one
+> ([docs/toggle.md](docs/toggle.md)).
 
 Evolution of pane's `Backend` (proven across six toolkits), extended for Day's pillars:
 

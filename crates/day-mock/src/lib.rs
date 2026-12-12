@@ -502,6 +502,8 @@ pub struct MockWidget {
     pub placeholder: String,
     /// A text field's alignment (`TextFieldProps::align`), probe-visible for tests.
     pub field_align: day_spec::props::TextAlign,
+    /// A toggle's style (`ToggleProps::style`), probe-visible for tests.
+    pub toggle_style: day_spec::props::ToggleStyle,
     /// A text field's last requested selection (`TextFieldPatch::Select`), in characters,
     /// probe-visible for tests. The mock has no focus to gate it on, so it keeps every request.
     pub selection: Option<day_spec::props::TextSelection>,
@@ -2102,6 +2104,7 @@ impl Toolkit for MockToolkit {
         } else if let Some(p) = props.downcast_ref::<ToggleProps>() {
             w.flag = p.on;
             w.enabled = p.enabled;
+            w.toggle_style = p.style;
         } else if let Some(p) = props.downcast_ref::<SliderProps>() {
             w.value = p.value;
             w.enabled = p.enabled;

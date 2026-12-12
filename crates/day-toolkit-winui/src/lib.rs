@@ -2430,7 +2430,14 @@ impl Toolkit for Xaml {
                     let Some(p) = props_of::<ToggleProps>(kind, "xaml", props) else {
                         return placeholder_handle(kind);
                     };
-                    let h = ffi::day_xaml_toggle_new(c_int::from(p.on), id.0, on_toggle);
+                    let h = match p.style {
+                        day_spec::props::ToggleStyle::Switch => {
+                            ffi::day_xaml_toggle_new(c_int::from(p.on), id.0, on_toggle)
+                        }
+                        day_spec::props::ToggleStyle::Checkbox => {
+                            ffi::day_xaml_checkbox_new(c_int::from(p.on), id.0, on_toggle)
+                        }
+                    };
                     ffi::day_xaml_enable_focus(h, id.0, on_focus);
                     ffi::day_xaml_set_enabled(h, c_int::from(p.enabled));
                     WinHandle(h)

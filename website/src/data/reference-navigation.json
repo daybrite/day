@@ -8,6 +8,7 @@
       "textfield",
       "textarea",
       "picker",
+      "toggle",
       "progress",
       "forms",
       "disclosure",

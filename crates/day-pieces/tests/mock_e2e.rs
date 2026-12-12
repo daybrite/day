@@ -6960,6 +6960,32 @@ fn toggle_enabled_false_renders_disabled() {
     );
 }
 
+/// A toggle is a switch unless asked to draw as a check box (docs/toggle.md "Styles"), and the
+/// check box reports and takes its state as the switch does.
+#[test]
+fn toggle_style_reaches_the_control() {
+    let on = Signal::new(false);
+    let probe = boot(move || {
+        column((
+            toggle(Signal::new(false)),
+            toggle(on)
+                .style(ToggleStyle::Checkbox)
+                .id(day_core::id!(check)),
+        ))
+        .any()
+    });
+    flush_sync();
+    let toggles = probe.find_by_kind("day.toggle");
+    assert_eq!(toggles[0].1.toggle_style, ToggleStyle::Switch);
+    assert_eq!(toggles[1].1.toggle_style, ToggleStyle::Checkbox);
+    probe.emit(NodeId(toggles[1].1.node), Event::ToggleChanged(true));
+    flush_sync();
+    assert!(on.get_untracked(), "a check box writes its binding");
+    on.set(false);
+    flush_sync();
+    assert!(!probe.widget(toggles[1].0).flag, "and follows it");
+}
+
 #[test]
 fn selectable_modifier_marks_the_node_and_is_opt_in() {
     // `.selectable()` calls the backend's set_selectable exactly once, on the label's node.

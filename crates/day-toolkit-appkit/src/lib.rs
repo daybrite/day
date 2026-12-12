@@ -142,6 +142,9 @@ day_core::tls_group! {
     /// Views the app gave an accessibility label (`set_a11y`): a button's title change must then
     /// leave the label alone (`apply_button_content`). Swept on release like the other tables.
     static APP_LABELED: SideTable<()> = SideTable::new();
+    /// Toggles drawn as a check box (`ToggleStyle::Checkbox`): an `NSButton`, which the
+    /// `action:` handler, the toggle patch and `read_native` must tell from a push button.
+    static TOGGLE_BOXES: SideTable<()> = SideTable::new();
     /// How each image view renders its glyph (docs/vectors.md "Tint", "Template"): whether it
     /// was realized as a template, and whether a tint is on it now. Template rendering is a
     /// property of the NSImage, so a source swap has to re-apply it, and a tint patch of `None`
@@ -1612,7 +1615,9 @@ define_class!(
         fn action(&self, sender: &NSControl) {
             ffi_guard::contain((), || {
                 let node = self.ivars().node;
-                if sender.downcast_ref::<NSSwitch>().is_some() {
+                if sender.downcast_ref::<NSSwitch>().is_some()
+                    || TOGGLE_BOXES.with(|t| t.contains(ptr_of(sender)))
+                {
                     emit(node, Event::ToggleChanged(sender.integerValue() != 0));
                 } else if sender.downcast_ref::<NSSlider>().is_some() {
                     let value = sender.doubleValue();
@@ -10995,11 +11000,29 @@ impl Toolkit for AppKit {
                     return placeholder_view(mtm, kind);
                 };
                 let target = DayTarget::new(mtm, id);
-                let sw = NSSwitch::new(mtm);
-                // SAFETY: the switch holds its target weakly; TARGETS keeps `target` until the
-                // switch is released. DayTarget implements `action:`; main thread.
+                let sw: Retained<NSControl> = match p.style {
+                    day_spec::props::ToggleStyle::Switch => {
+                        Retained::into_super(NSSwitch::new(mtm))
+                    }
+                    // A title-less check box: the row's label names it, as it names a switch.
+                    day_spec::props::ToggleStyle::Checkbox => {
+                        // SAFETY: an empty title and no target yet; main thread.
+                        let b = unsafe {
+                            NSButton::checkboxWithTitle_target_action(
+                                &NSString::new(),
+                                None,
+                                None,
+                                mtm,
+                            )
+                        };
+                        TOGGLE_BOXES.with(|t| t.insert(ptr_of(&b), ()));
+                        Retained::into_super(b)
+                    }
+                };
+                // SAFETY: the control holds its target weakly; TARGETS keeps `target` until the
+                // control is released. DayTarget implements `action:`; main thread.
                 unsafe {
-                    sw.setState(isize::from(p.on));
+                    sw.setIntegerValue(isize::from(p.on));
                     sw.setEnabled(p.enabled);
                     sw.setTarget(Some(&*target));
                     sw.setAction(Some(sel!(action:)));
@@ -12082,15 +12105,17 @@ impl Toolkit for AppKit {
                 }
             }
             kinds::TOGGLE => {
+                // A switch or a check box (`TOGGLE_BOXES`): both are controls whose integer
+                // value is the state.
                 if let (Some(p), Ok(sw)) = (
                     patch.downcast_ref::<TogglePatch>(),
-                    h.clone().downcast::<NSSwitch>(),
+                    h.clone().downcast::<NSControl>(),
                 ) {
                     match p {
                         TogglePatch::On(on) => {
                             let want = isize::from(*on);
-                            if sw.state() != want {
-                                sw.setState(want);
+                            if sw.integerValue() != want {
+                                sw.setIntegerValue(want);
                             }
                         }
                         TogglePatch::Enabled(e) => sw.setEnabled(*e),
@@ -14214,6 +14239,16 @@ impl Toolkit for AppKit {
                 number: native_number(h),
                 checked: if let Some(sw) = h.downcast_ref::<NSSwitch>() {
                     match sw.state() {
+                        s if s == NSControlStateValueOn => Some(true),
+                        s if s == NSControlStateValueOff => Some(false),
+                        // Mixed is neither on nor off.
+                        _ => None,
+                    }
+                } else if let Some(btn) = h
+                    .downcast_ref::<NSButton>()
+                    .filter(|b| TOGGLE_BOXES.with(|t| t.contains(ptr_of(b))))
+                {
+                    match btn.state() {
                         s if s == NSControlStateValueOn => Some(true),
                         s if s == NSControlStateValueOff => Some(false),
                         // Mixed is neither on nor off.

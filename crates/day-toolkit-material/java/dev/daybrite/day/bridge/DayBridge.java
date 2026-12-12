@@ -4120,8 +4120,12 @@ public final class DayBridge extends DayRuntime {
         }
     }
 
-    public static View makeToggle(final long id, boolean value, boolean enabled) {
-        MaterialSwitch s = new MaterialSwitch(ctx); // M3 switch
+    public static View makeToggle(final long id, boolean value, boolean enabled, boolean checkbox) {
+        // M3 switch, or M3 checkbox for `ToggleStyle::Checkbox`: both are CompoundButtons, so
+        // the listener, `setToggle` and `readNative` serve either.
+        CompoundButton s = checkbox
+                ? new com.google.android.material.checkbox.MaterialCheckBox(ctx)
+                : new MaterialSwitch(ctx);
         s.setChecked(value);
         s.setEnabled(enabled);
         s.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {

@@ -596,6 +596,10 @@ unsafe extern "C" {
     pub fn day_xaml_button_set_title(w: *mut c_void, title: *const c_char);
 
     pub fn day_xaml_toggle_new(on: c_int, id: u64, cb: extern "C" fn(u64, c_int)) -> *mut c_void;
+    /// A toggle drawn as a `CheckBox` (`ToggleStyle::Checkbox`); `cb` as for
+    /// `day_xaml_toggle_new`.
+    pub fn day_xaml_checkbox_new(on: c_int, id: u64, cb: extern "C" fn(u64, c_int)) -> *mut c_void;
+    /// Set a toggle's state, a `ToggleSwitch` or a `CheckBox`.
     pub fn day_xaml_toggle_set(w: *mut c_void, on: c_int);
 
     pub fn day_xaml_slider_new(

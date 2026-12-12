@@ -479,7 +479,8 @@ unsafe extern "C" fn receiver(ev: *mut ArkUI_NodeEvent) {
                         OH_ArkUI_NodeEvent_GetInputEvent(ev),
                     );
                 }
-                Ev::NODE_TOGGLE_ON_CHANGE => {
+                // A switch, or a toggle drawn as a check box: data[0].i32 is the new state.
+                Ev::NODE_TOGGLE_ON_CHANGE | Ev::NODE_CHECKBOX_EVENT_ON_CHANGE => {
                     let on = component(0).map_or(0.0, |v| f64::from(v.i32_));
                     crate::on_event(id, K::ToggleChanged as i32, on, "");
                 }

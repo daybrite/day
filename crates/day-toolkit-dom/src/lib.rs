@@ -2745,6 +2745,9 @@ impl Toolkit for Dom {
                 };
                 // SAFETY: ids and numbers only (crate note "Unsafe calls").
                 let el = unsafe { day_dom_create(EL_TOGGLE) };
+                if p.style == day_spec::props::ToggleStyle::Checkbox {
+                    class(el, "day-check", true);
+                }
                 // SAFETY: ids and numbers only (crate note "Unsafe calls").
                 unsafe { day_dom_set_checked(el, u32::from(p.on)) };
                 if !p.enabled {

@@ -46,6 +46,8 @@ pub const TEXT_INPUT: ArkUI_NodeType = ArkUI_NodeType::ARKUI_NODE_TEXT_INPUT;
 pub const TEXT_AREA: ArkUI_NodeType = ArkUI_NodeType::ARKUI_NODE_TEXT_AREA;
 pub const TEXT_PICKER: ArkUI_NodeType = ArkUI_NodeType::ARKUI_NODE_TEXT_PICKER;
 pub const TOGGLE: ArkUI_NodeType = ArkUI_NodeType::ARKUI_NODE_TOGGLE;
+/// A toggle drawn as a check box (`ToggleStyle::Checkbox`).
+pub const CHECKBOX: ArkUI_NodeType = ArkUI_NodeType::ARKUI_NODE_CHECKBOX;
 pub const SLIDER: ArkUI_NodeType = ArkUI_NodeType::ARKUI_NODE_SLIDER;
 pub const SCROLL: ArkUI_NodeType = ArkUI_NodeType::ARKUI_NODE_SCROLL;
 pub const COLUMN: ArkUI_NodeType = ArkUI_NodeType::ARKUI_NODE_COLUMN;
@@ -66,6 +68,8 @@ pub const EV_TEXT_AREA_CHANGE: ArkUI_NodeEventType = ArkUI_NodeEventType::NODE_T
 pub const EV_TEXT_PICKER_CHANGE: ArkUI_NodeEventType =
     ArkUI_NodeEventType::NODE_TEXT_PICKER_EVENT_ON_CHANGE;
 pub const EV_TOGGLE_CHANGE: ArkUI_NodeEventType = ArkUI_NodeEventType::NODE_TOGGLE_ON_CHANGE;
+pub const EV_CHECKBOX_CHANGE: ArkUI_NodeEventType =
+    ArkUI_NodeEventType::NODE_CHECKBOX_EVENT_ON_CHANGE;
 pub const EV_TOUCH: ArkUI_NodeEventType = ArkUI_NodeEventType::NODE_TOUCH_EVENT;
 pub const EV_KEY: ArkUI_NodeEventType = ArkUI_NodeEventType::NODE_ON_KEY_EVENT;
 /// A mouse wheel or touchpad axis event (API 17); gesture.rs turns it into a pan or a pinch.
@@ -1200,8 +1204,18 @@ pub fn set_picker_selected(n: Handle, selected: u32) {
     set_u32(n, Attr::NODE_TEXT_PICKER_OPTION_SELECTED, selected);
 }
 
+/// A toggle's state, on either node a toggle realizes as: a switch or a check box.
 pub fn set_toggle(n: Handle, on: bool) {
-    set_i32(n, Attr::NODE_TOGGLE_VALUE, i32::from(on));
+    set_i32(n, toggle_attr(n), i32::from(on));
+}
+
+/// The attribute that holds a toggle node's state.
+pub fn toggle_attr(n: Handle) -> Attr {
+    if node_type(n) == Some(CHECKBOX) {
+        Attr::NODE_CHECKBOX_SELECT
+    } else {
+        Attr::NODE_TOGGLE_VALUE
+    }
 }
 
 pub fn set_slider(n: Handle, v: f64) {

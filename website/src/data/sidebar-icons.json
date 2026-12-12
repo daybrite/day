@@ -9,6 +9,7 @@
   "/docs/reference/list": "format_list_bulleted",
   "/docs/reference/pager": "view_carousel",
   "/docs/reference/picker": "list_alt",
+  "/docs/reference/toggle": "check_box",
   "/docs/reference/progress": "linear_scale",
   "/docs/reference/pullrefresh": "refresh",
   "/docs/reference/scroll": "swipe_vertical",

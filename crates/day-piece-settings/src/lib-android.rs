@@ -7,10 +7,10 @@
 // a preference row with a headline, supporting text, an optional leading icon and a trailing
 // chevron; the category header above a group of rows; the footnote under one; the large About
 // header the root list starts with. Every tappable row (a group, About, navigate, link, action,
-// a toggle, a copyable value, a choice that opens its dialog) carries the theme's
+// a toggle, a copyable value, a choice, text or number that opens its dialog) carries the theme's
 // `selectableItemBackground` ripple. Each row is a container piece (docs/extending.md §5): the
-// Day control the composed row would build (the same `toggle`, `picker`, `slider`, `text_field`,
-// carrying the row's element id and `enabled`) is mounted as the row's child and placed by
+// Day control the composed row would build (the same `toggle` or `slider`, carrying the row's
+// element id and `enabled`) is mounted as the row's child and placed by
 // `RowLayout` at the trailing edge, or under the texts (a slider always, the SeekBarPreference
 // shape). The pages are full-bleed lists of these rows in a Day `scroll`, no cards: the shape
 // the platform's own Settings app has.
@@ -31,6 +31,9 @@ day_toolkit_material::java_class! {
         static fn makeRow(title: JString, caption: JString, icon: JString, style: jint,
             flags: jint, enabled: jboolean, node: jlong) -> android.view.View,
         static fn setRowChoice(view: android.view.View, choices: JString, selected: jint),
+        static fn setRowText(view: android.view.View, text: JString, hint: JString),
+        static fn setRowNumber(view: android.view.View, value: jdouble, low: jdouble,
+            high: jdouble, step: jdouble),
         static fn setRowTexts(view: android.view.View, title: JString, caption: JString),
         static fn setRowEnabled(view: android.view.View, on: jboolean),
         static fn setRowPicture(view: android.view.View, bytes: jbyte[]),
@@ -78,6 +81,9 @@ const F_TEMPLATE_ICON: i32 = 16;
 const F_FIRST: i32 = 32;
 const F_PICTURE: i32 = 64;
 const F_CHOICE: i32 = 128;
+const F_TEXT: i32 = 256;
+const F_SECURE: i32 = 512;
+const F_NUMBER: i32 = 1024;
 
 /// What a line of the page is (`DaySettingsRow.STYLE_*`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +113,11 @@ struct RowProps {
     /// A choice row's option labels, newline-joined, and the selected one (`F_CHOICE`).
     choices: String,
     selected: i32,
+    /// A text row's value and placeholder (`F_TEXT`).
+    text: String,
+    hint: String,
+    /// A number row's value, bounds and step (`F_NUMBER`).
+    number: [f64; 4],
 }
 
 /// A picture's encoded bytes. Debug prints the length, so a logged row does not print them.
@@ -126,6 +137,10 @@ enum RowPatch {
     Enabled(bool),
     /// A choice row's options (relocalized) and selection.
     Choice { choices: String, selected: i32 },
+    /// A text row's value and (relocalized) placeholder.
+    Text { text: String, hint: String },
+    /// A number row's value.
+    Number([f64; 4]),
 }
 
 // ---------------------------------------------------------------------------
@@ -151,6 +166,15 @@ fn make(_backend: &mut Material, p: &RowProps, id: NodeId) -> AHandle {
             let choices = JString::from_str(env, &p.choices)?;
             DaySettingsRow::setRowChoice(env, &row, &choices, p.selected)?;
         }
+        if p.flags & F_TEXT != 0 {
+            let text = JString::from_str(env, &p.text)?;
+            let hint = JString::from_str(env, &p.hint)?;
+            DaySettingsRow::setRowText(env, &row, &text, &hint)?;
+        }
+        if p.flags & F_NUMBER != 0 {
+            let [value, low, high, step] = p.number;
+            DaySettingsRow::setRowNumber(env, &row, value, low, high, step)?;
+        }
         if let Some(Picture(bytes)) = &p.picture {
             let bytes = env.byte_array_from_slice(bytes)?;
             DaySettingsRow::setRowPicture(env, &row, &bytes)?;
@@ -175,6 +199,18 @@ fn update(_backend: &mut Material, h: &AHandle, patch: &RowPatch) {
             java(|env| {
                 let choices = JString::from_str(env, choices)?;
                 DaySettingsRow::setRowChoice(env, h.0.as_obj(), &choices, *selected)
+            });
+        }
+        RowPatch::Text { text, hint } => {
+            java(|env| {
+                let text = JString::from_str(env, text)?;
+                let hint = JString::from_str(env, hint)?;
+                DaySettingsRow::setRowText(env, h.0.as_obj(), &text, &hint)
+            });
+        }
+        RowPatch::Number([value, low, high, step]) => {
+            java(|env| {
+                DaySettingsRow::setRowNumber(env, h.0.as_obj(), *value, *low, *high, *step)
             });
         }
     }
@@ -364,6 +400,22 @@ struct NativeRow {
     control: Option<AnyPiece>,
     /// A list preference: the options and the selection a tap on the row chooses between.
     choice: Option<(Vec<TextSource>, Signal<usize>)>,
+    /// A text or number preference: the value a tap on the row edits in a dialog.
+    editor: Option<Editor>,
+}
+
+/// The value a text or number row's dialog edits.
+enum Editor {
+    Text {
+        value: Signal<String>,
+        placeholder: Option<TextSource>,
+        secure: bool,
+    },
+    Number {
+        value: Signal<f64>,
+        range: std::ops::RangeInclusive<f64>,
+        step: f64,
+    },
 }
 
 impl NativeRow {
@@ -384,6 +436,7 @@ impl NativeRow {
             enabled: None,
             control: None,
             choice: None,
+            editor: None,
         }
     }
     /// A preference row for `r`: its title, caption and `enabled` condition.
@@ -472,6 +525,35 @@ impl NativeRow {
         self.choice = Some((labels, index));
         self
     }
+    /// The text or number preference: the current value as the supporting text (the row's own
+    /// caption while a text is empty, dots for a secure one), and a tap on the row opens the
+    /// dialog holding the editor.
+    fn editor(mut self, editor: Editor) -> Self {
+        let fallback = self.caption.clone();
+        let shown: Rc<dyn Fn() -> String> = match &editor {
+            Editor::Text { value, secure, .. } => {
+                let (value, secure) = (*value, *secure);
+                Rc::new(move || {
+                    let text = value.get();
+                    if text.is_empty() {
+                        fallback.as_ref().map_or_default(tracked)
+                    } else if secure {
+                        "\u{2022}".repeat(8)
+                    } else {
+                        text
+                    }
+                })
+            }
+            Editor::Number { value, .. } => {
+                let value = *value;
+                Rc::new(move || format_number(value.get()))
+            }
+        };
+        self.caption = Some(TextSource::Dyn(shown));
+        self.ripple = true;
+        self.editor = Some(editor);
+        self
+    }
     fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
         self.enabled = Some(Rc::new(f));
         self
@@ -491,6 +573,12 @@ impl Piece for NativeRow {
             (self.first, F_FIRST),
             (self.tile, F_PICTURE),
             (self.choice.is_some(), F_CHOICE),
+            (matches!(self.editor, Some(Editor::Text { .. })), F_TEXT),
+            (
+                matches!(self.editor, Some(Editor::Text { secure: true, .. })),
+                F_SECURE,
+            ),
+            (matches!(self.editor, Some(Editor::Number { .. })), F_NUMBER),
         ] {
             if on {
                 flags |= bit;
@@ -514,6 +602,34 @@ impl Piece for NativeRow {
             .map_or_else(Default::default, |(labels, index)| {
                 choice_now(labels, *index, false)
             });
+        let text_now = |value: Signal<String>, placeholder: &Option<TextSource>, track: bool| {
+            let hint = placeholder.as_ref().map_or_default(|p| {
+                if track { tracked(p) } else { p.initial() }
+            });
+            let text = if track {
+                value.get()
+            } else {
+                value.get_untracked()
+            };
+            (text, hint)
+        };
+        let number_now = |value: Signal<f64>, range: &std::ops::RangeInclusive<f64>, step: f64| {
+            [value.get(), *range.start(), *range.end(), step]
+        };
+        let (text, hint, number) = match &self.editor {
+            Some(Editor::Text {
+                value, placeholder, ..
+            }) => {
+                let (text, hint) = text_now(*value, placeholder, false);
+                (text, hint, [0.0; 4])
+            }
+            Some(Editor::Number { value, range, step }) => (
+                String::new(),
+                String::new(),
+                day_reactive::untrack(|| number_now(*value, range, *step)),
+            ),
+            None => (String::new(), String::new(), [0.0; 4]),
+        };
         let props = RowProps {
             title: title_src.initial(),
             caption: caption_initial.clone(),
@@ -527,6 +643,9 @@ impl Piece for NativeRow {
                 .is_none_or(|e| day_reactive::untrack(|| e())),
             choices,
             selected,
+            text,
+            hint,
+            number,
         };
         let node = cx.native(
             ROW_KIND,
@@ -579,6 +698,50 @@ impl Piece for NativeRow {
                 },
             );
         }
+        match self.editor {
+            // The dialog's OK, and dayscript's `input` on the row's id, arrive as the row's text.
+            Some(Editor::Text {
+                value, placeholder, ..
+            }) => {
+                cx.on(node, move |ev| {
+                    if let day_spec::Event::TextChanged(t) = ev {
+                        value.set_if_changed(t.clone());
+                    }
+                });
+                watch(
+                    move || text_now(value, &placeholder, true),
+                    move |(text, hint), _| {
+                        with_tree(|t| {
+                            t.patch(
+                                node,
+                                Box::new(RowPatch::Text {
+                                    text: text.clone(),
+                                    hint: hint.clone(),
+                                }),
+                                false,
+                            );
+                        });
+                    },
+                );
+            }
+            // The dialog's OK, and dayscript's `set_value` on the row's id, arrive as the
+            // row's value, held to the bounds.
+            Some(Editor::Number { value, range, step }) => {
+                let (lo, hi) = (*range.start(), *range.end());
+                cx.on(node, move |ev| {
+                    if let day_spec::Event::ValueChanged(v) = ev {
+                        value.set_if_changed(v.clamp(lo, hi));
+                    }
+                });
+                watch(
+                    move || number_now(value, &range, step),
+                    move |number, _| {
+                        with_tree(|t| t.patch(node, Box::new(RowPatch::Number(*number)), false));
+                    },
+                );
+            }
+            None => {}
+        }
         // A relocalized title or caption (a `Dyn` source re-resolves under the locale signal),
         // or a live value: patch the texts and let the row re-measure.
         let dynamic = matches!(title_src, TextSource::Dyn(_))
@@ -615,6 +778,16 @@ impl Piece for NativeRow {
             );
         }
         node
+    }
+}
+
+/// A number as a row shows it: whole numbers without a fraction, the way the stepper's label
+/// shows them.
+fn format_number(v: f64) -> String {
+    if v.fract() == 0.0 {
+        format!("{v:.0}")
+    } else {
+        format!("{v}")
     }
 }
 
@@ -668,7 +841,14 @@ pub(super) fn row_piece(inst: Rc<Installed>, r: &Row, _desktop: bool) -> Option<
         RowKind::Choice { labels, index, .. } => {
             // Material's list preference, whatever style the row asked for elsewhere: the
             // current option under the title, and a tap opens the single-choice dialog.
-            with_id(NativeRow::of(r).choice(labels.clone(), *index).any())
+            // Gated in Day too, so a script reads the row disabled and its picks are dropped.
+            with_id(
+                NativeRow::of(r)
+                    .choice(labels.clone(), *index)
+                    .any()
+                    .enabled(enabled_fn)
+                    .any(),
+            )
         }
         RowKind::Slider {
             value,
@@ -702,34 +882,34 @@ pub(super) fn row_piece(inst: Rc<Installed>, r: &Row, _desktop: bool) -> Option<
             // The SeekBarPreference: the slider spans the row under its title.
             NativeRow::of(r).stack().control(ctl).any()
         }
-        RowKind::Stepper { value, range, step } => {
-            let v = *value;
-            let (dec, inc) = stepper_buttons(v, range, *step, enabled_fn);
-            let (dec, inc) = (dec.compact(), inc.compact());
-            let ctl = stepper_control(v, dec, inc, id.as_ref());
-            NativeRow::of(r).control(ctl).any()
-        }
+        // A number and a text are edited in a dialog the row opens, the value shown under the
+        // title (docs/settings.md "Android"); dayscript's `set_value` and `input` reach the row.
+        RowKind::Stepper { value, range, step } => with_id(
+            NativeRow::of(r)
+                .editor(Editor::Number {
+                    value: *value,
+                    range: range.clone(),
+                    step: *step,
+                })
+                .any()
+                .enabled(enabled_fn)
+                .any(),
+        ),
         RowKind::Text {
             value,
             placeholder,
             secure,
-        } => {
-            let mut f = if *secure {
-                secure_field(*value)
-            } else {
-                text_field(*value)
-            };
-            if let Some(ph) = placeholder {
-                f = f.placeholder(text_source_fn(ph));
-            }
-            // The id on the field itself (see the slider): `input` must reach the EditText.
-            let f = f.enabled(enabled_fn);
-            let ctl = match &id {
-                Some(i) => f.id(i.clone()).grow(Dimension::Width).min_width(160.0).any(),
-                None => f.grow(Dimension::Width).min_width(160.0).any(),
-            };
-            NativeRow::of(r).control(ctl).any()
-        }
+        } => with_id(
+            NativeRow::of(r)
+                .editor(Editor::Text {
+                    value: *value,
+                    placeholder: placeholder.clone(),
+                    secure: *secure,
+                })
+                .any()
+                .enabled(enabled_fn)
+                .any(),
+        ),
         RowKind::Action {
             on,
             destructive,

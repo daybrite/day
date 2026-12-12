@@ -827,6 +827,10 @@
     "rounded_corner": {
       "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/rounded_corner/materialsymbolsoutlined/rounded_corner_24px.svg",
       "sha256": "996eb20445b90c289292d22380cad27de470659f2b1fd80a658f8b8fe996e2ca"
+    },
+    "check_box": {
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/check_box/materialsymbolsoutlined/check_box_24px.svg",
+      "sha256": "9c599b30ed93d5c24cbedae05f9d359290043ed92f7b20e41acbd7424b5127cb"
     }
   }
 }

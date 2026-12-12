@@ -8417,10 +8417,26 @@ pub mod props {
         Style(ButtonStyleSpec),
     }
 
+    /// How a toggle draws (`kinds::TOGGLE`, docs/toggle.md "Styles"), set once at build.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum ToggleStyle {
+        /// The platform's switch (`NSSwitch` / `UISwitch` / Material's switch / `GtkSwitch` /
+        /// `ToggleSwitch` / ArkUI's toggle): the control for a setting that applies at once.
+        #[default]
+        Switch,
+        /// A check box (`NSButton` check box / Material's checkbox / `GtkCheckButton` /
+        /// `CheckBox` / ArkUI's checkbox / an `<input type="checkbox">`): the control for
+        /// picking items from a list. iOS has no check box and keeps its switch; Qt draws every
+        /// toggle as a `QCheckBox`.
+        Checkbox,
+    }
+
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct ToggleProps {
         pub on: bool,
         pub enabled: bool,
+        /// Switch or check box; fixed at realize.
+        pub style: ToggleStyle,
     }
     #[derive(Clone, Debug, PartialEq)]
     pub enum TogglePatch {

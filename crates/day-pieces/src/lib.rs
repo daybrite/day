@@ -205,6 +205,7 @@ pub mod prelude {
     pub use day_spec::props::NavPresentation;
     pub use day_spec::props::PickerStyle;
     pub use day_spec::props::RowHeight;
+    pub use day_spec::props::ToggleStyle;
     // Lists and scroll views (docs/list.md, docs/scroll.md): where a row lands, what a scroll
     // view does with the keyboard, and where user-driven scrolling stands.
     pub use crate::{Lanes, RowTarget, lanes};

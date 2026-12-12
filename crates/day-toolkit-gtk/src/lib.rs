@@ -8484,6 +8484,17 @@ impl Toolkit for Gtk {
                 let Some(p) = props_of::<ToggleProps>(kind, "gtk", props) else {
                     return placeholder_label(kind);
                 };
+                if p.style == day_spec::props::ToggleStyle::Checkbox {
+                    // A label-less check button: the row's label names it.
+                    let check = gtk4::CheckButton::new();
+                    check.set_active(p.on);
+                    check.set_sensitive(p.enabled);
+                    check.connect_active_notify(move |c| {
+                        ffi_guard::contain((), || emit(id, Event::ToggleChanged(c.is_active())));
+                    });
+                    wire_focus(&check, id);
+                    return check.upcast();
+                }
                 let sw = gtk4::Switch::new();
                 sw.set_active(p.on);
                 sw.set_sensitive(p.enabled);
@@ -9868,6 +9879,18 @@ impl Toolkit for Gtk {
                             }
                         }
                         TogglePatch::Enabled(e) => sw.set_sensitive(*e),
+                    }
+                } else if let (Some(p), Some(check)) = (
+                    patch.downcast_ref::<TogglePatch>(),
+                    h.downcast_ref::<gtk4::CheckButton>(),
+                ) {
+                    match p {
+                        TogglePatch::On(on) => {
+                            if check.is_active() != *on {
+                                check.set_active(*on);
+                            }
+                        }
+                        TogglePatch::Enabled(e) => check.set_sensitive(*e),
                     }
                 }
             }

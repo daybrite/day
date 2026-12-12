@@ -3160,6 +3160,34 @@ pub mod conformance {
             })
             .drive(|d: Drive| async move {
                 let count = day_core::id!(pref, "conformance.count");
+                if cfg!(all(feature = "material", target_os = "android")) {
+                    // Android's row shows the value and opens a dialog holding the editor
+                    // (docs/settings.md): the row itself is gated, and takes the value.
+                    d.assert_enabled(count.as_str(), false).await?;
+                    d.tap("settings::enable").await?;
+                    d.wait_idle().await?;
+                    d.assert_enabled(count.as_str(), true).await?;
+                    let initial = COUNT.get_untracked();
+                    let next = if initial < 10 {
+                        initial + 1
+                    } else {
+                        initial - 1
+                    };
+                    #[expect(clippy::cast_precision_loss, reason = "a count within 0..=10")]
+                    d.set_value(count.as_str(), next as f64).await?;
+                    d.wait_idle().await?;
+                    if COUNT.get_untracked() != next {
+                        return Err(format!("the count did not take {next}").into());
+                    }
+                    d.set_value(count.as_str(), 99.0).await?;
+                    d.wait_idle().await?;
+                    let now = COUNT.get_untracked();
+                    return if now == 10 {
+                        Ok(())
+                    } else {
+                        Err(format!("the count reads {now}, not the upper bound 10").into())
+                    };
+                }
                 let increment = day_core::id!(pref_increment, count.as_str());
                 let decrement = day_core::id!(pref_decrement, count.as_str());
                 d.assert_enabled(increment.as_str(), false).await?;
