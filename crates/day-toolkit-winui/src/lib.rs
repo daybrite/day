@@ -3018,6 +3018,7 @@ impl Toolkit for Xaml {
                             | NavPatch::ListInStack(_)
                             | NavPatch::SectionBack(_)
                             | NavPatch::SidebarYields(_)
+                            | NavPatch::TitleMode(_)
                             | NavPatch::RowActivated => None,
                         };
                         if let Some(title) = title {

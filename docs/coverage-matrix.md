@@ -186,3 +186,4 @@ An app branches on this rather than on the target name.
 | `NavDrawer` | – | – | – | – | – | N | – | – |
 | `FormTrailing` | – | N | – | – | – | N | – | – |
 | `FieldLabel` | – | – | – | – | – | N | – | – |
+| `NavLargeTitle` | – | N | – | – | – | N | N | – |

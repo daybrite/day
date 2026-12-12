@@ -10,6 +10,7 @@
 
 use std::sync::{Mutex, OnceLock};
 use std::thread::ThreadId;
+use std::time::{Duration, Instant};
 
 use napi_ohos::bindgen_prelude::{FnArgs, Function, JsObjectValue, Unknown};
 use napi_ohos::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
@@ -86,6 +87,7 @@ pub fn post_delayed(ms: u32, job: Job) {
         post_delayed(STEP, Box::new(move || post_delayed(ms - STEP, job)));
         return;
     }
+    let deadline = Instant::now() + Duration::from_millis(u64::from(ms));
     post(Box::new(move || {
         let ticket = NEXT_DELAYED.with(|n| {
             let t = n.get();
@@ -93,7 +95,7 @@ pub fn post_delayed(ms: u32, job: Job) {
             t
         });
         DELAYED.with(|d| d.borrow_mut().insert(ticket, job));
-        if arm_timeout(ticket, ms).is_none()
+        if arm_timeout(ticket, ms, deadline).is_none()
             && let Some(job) = DELAYED.with(|d| d.borrow_mut().remove(&ticket))
         {
             log::warn!("day-toolkit-arkui: no setTimeout for a delayed post; running it now");
@@ -106,10 +108,21 @@ pub fn post_delayed(ms: u32, job: Job) {
 type SetTimeout<'a> = Function<'a, FnArgs<(Function<'a, (), ()>, f64)>, Unknown<'a>>;
 
 /// `globalThis.setTimeout(fire(ticket), ms)` on the JS thread; `None` when any step fails.
-fn arm_timeout(ticket: u64, ms: u32) -> Option<()> {
+///
+/// The runtime's event loop measures a timer from its own clock, read once per loop turn in
+/// whole milliseconds, so a timer armed late in a turn can fire a millisecond or more before
+/// `ms` have passed. A timer that fires before `deadline` arms another for the rest.
+fn arm_timeout(ticket: u64, ms: u32, deadline: Instant) -> Option<()> {
     let env = crate::host_api::env()?;
     let fire = env
         .create_function_from_closure("dayDelayed", move |_| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                let rest = u32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(u32::MAX);
+                if arm_timeout(ticket, rest, deadline).is_some() {
+                    return Ok(());
+                }
+            }
             if let Some(job) = DELAYED.with(|d| d.borrow_mut().remove(&ticket)) {
                 // Timer callbacks run app code inside the runtime's frame: contained, like a post.
                 day_spec::ffi_guard::contain((), job);

@@ -30,6 +30,7 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.fragment.app.FragmentActivity;
 import androidx.fragment.app.FragmentManager;
 import com.google.android.material.appbar.AppBarLayout;
+import com.google.android.material.appbar.CollapsingToolbarLayout;
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.transition.MaterialSharedAxis;
 
@@ -143,6 +144,8 @@ public class DayNavHost extends LinearLayout {
     private View scrollingContent;
     private int chromeOffset;
     private boolean scrollingSearchShown;
+    private boolean largeTitle;
+    private CollapsingToolbarLayout collapsingTitle;
     final FrameLayout pages;
     /// The menu host's frame (see the class comment): the page column as its content and
     /// {@link #sheet} as its start drawer. NULL for a host that is a stack at every size (a
@@ -572,8 +575,8 @@ public class DayNavHost extends LinearLayout {
             // Tiled, the list it filters never leaves the screen, so the field stays too.
             boolean show = depth == 0 || !stacked();
             searchField.setVisibility(show ? View.VISIBLE : View.GONE);
-            if (scrollingChrome != null) {
-                syncToolbarPlacement(depth);
+            if (searchView != null) {
+                if (collapsingTitle == null) syncToolbarPlacement(depth);
                 boolean scroll = show && !searchEditing();
                 int flags = scroll ? AppBarLayout.LayoutParams.SCROLL_FLAG_SCROLL
                         | AppBarLayout.LayoutParams.SCROLL_FLAG_ENTER_ALWAYS
@@ -1010,34 +1013,7 @@ public class DayNavHost extends LinearLayout {
             return true;
         });
 
-        scrollingContent = ownerSlot;
-        removeView(appBar);
-        removeView(scrollingContent);
-        scrollingChrome = new androidx.coordinatorlayout.widget.CoordinatorLayout(ctx);
-        androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams contentParams =
-                new androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        contentParams.setBehavior(new AppBarLayout.ScrollingViewBehavior());
-        scrollingChrome.addView(scrollingContent, contentParams);
-        androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams barParams =
-                new androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        barParams.setBehavior(new AppBarLayout.Behavior() {
-            @Override public boolean onStartNestedScroll(
-                    androidx.coordinatorlayout.widget.CoordinatorLayout parent, AppBarLayout child,
-                    View directTargetChild, View target, int axes, int type) {
-                View feedPage = rootList();
-                View current = target;
-                while (current != feedPage && current.getParent() instanceof View) {
-                    current = (View) current.getParent();
-                }
-                return current == feedPage && (depth() == 0 || !stacked())
-                        && searchField.getVisibility() == View.VISIBLE
-                        && !searchEditing()
-                        && super.onStartNestedScroll(parent, child, directTargetChild, target, axes, type);
-            }
-        });
-        scrollingChrome.addView(appBar, barParams);
+        installScrollingChrome();
         AppBarLayout.LayoutParams searchParams = new AppBarLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         searchParams.setMargins(pad, pad / 2, pad, pad / 2);
@@ -1046,12 +1022,6 @@ public class DayNavHost extends LinearLayout {
         scrollingChrome.addView(view, new androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         view.setupWithSearchBar(bar);
-        addView(scrollingChrome, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        appBar.addOnOffsetChangedListener((b, offset) -> {
-            chromeOffset = offset;
-            sizeScrollingContent();
-        });
-        scrollingChrome.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> sizeScrollingContent());
         view.addTransitionListener((sv, previous, now) -> {
             switch (now) {
                 case SHOWING:
@@ -2132,12 +2102,111 @@ public class DayNavHost extends LinearLayout {
         return null;
     }
 
+    // Both the root search bar and the large title use Material nested scrolling.
+    // The content slot must keep its actual visible height for Day's pinned footers.
+    private void installScrollingChrome() {
+        if (scrollingChrome != null) return;
+        Context ctx = getContext();
+        scrollingContent = ownerSlot;
+        chrome.removeView(appBar);
+        chrome.removeView(scrollingContent);
+        scrollingChrome = new androidx.coordinatorlayout.widget.CoordinatorLayout(ctx);
+        androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams contentParams =
+                new androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        contentParams.setBehavior(new AppBarLayout.ScrollingViewBehavior());
+        scrollingChrome.addView(scrollingContent, contentParams);
+        androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams barParams =
+                new androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        barParams.setBehavior(new AppBarLayout.Behavior() {
+            @Override public boolean onStartNestedScroll(
+                    androidx.coordinatorlayout.widget.CoordinatorLayout parent, AppBarLayout child,
+                    View directTargetChild, View target, int axes, int type) {
+                View feedPage = collapsingTitle != null ? pages : rootList();
+                View current = target;
+                while (current != feedPage && current.getParent() instanceof View) {
+                    current = (View) current.getParent();
+                }
+                return current == feedPage && (collapsingTitle != null
+                        || (searchView != null && depth() == 0 && searchField.getVisibility() == View.VISIBLE))
+                        && !searchEditing()
+                        && super.onStartNestedScroll(parent, child, directTargetChild, target, axes, type);
+            }
+        });
+        scrollingChrome.addView(appBar, barParams);
+        chrome.addView(scrollingChrome, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        appBar.addOnOffsetChangedListener((b, offset) -> {
+            chromeOffset = offset;
+            sizeScrollingContent();
+        });
+        scrollingChrome.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> sizeScrollingContent());
+    }
+
+    void setLargeTitle(boolean large) {
+        changePage(() -> {
+            largeTitle = large;
+            syncChrome();
+        });
+    }
+
+    private void syncTitle(String title) {
+        // A drawer's first destination is the root visible above its content.
+        // An immersive overlay owns the entire screen and cannot lend out its toolbar.
+        boolean expand = largeTitle && !DayActivity.edgeToEdge && !title.isEmpty()
+                && depth() <= (stacked() ? 0 : 1);
+        if (expand && collapsingTitle == null) {
+            installScrollingChrome();
+            ((ViewGroup) toolbar.getParent()).removeView(toolbar);
+            collapsingTitle = new CollapsingToolbarLayout(getContext());
+            collapsingTitle.setExpandedTitleTextAppearance(
+                    com.google.android.material.R.style.TextAppearance_Material3_HeadlineMedium);
+            collapsingTitle.setCollapsedTitleTextAppearance(
+                    com.google.android.material.R.style.TextAppearance_Material3_TitleLarge);
+            int inset = getResources().getDimensionPixelSize(
+                    com.google.android.material.R.dimen.m3_appbar_expanded_title_margin_horizontal);
+            int bottom = getResources().getDimensionPixelSize(
+                    com.google.android.material.R.dimen.m3_appbar_expanded_title_margin_bottom);
+            collapsingTitle.setExpandedTitleMargin(inset, 0, inset, bottom);
+            // The title helper inserts a match-parent dummy view into the toolbar.
+            // WRAP_CONTENT would then measure to the full expanded height, leaving
+            // zero scroll range and a permanently transparent title in fade mode.
+            int compact = getResources().getDimensionPixelSize(
+                    com.google.android.material.R.dimen.m3_appbar_size_compact);
+            CollapsingToolbarLayout.LayoutParams bar = new CollapsingToolbarLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, compact);
+            bar.setCollapseMode(CollapsingToolbarLayout.LayoutParams.COLLAPSE_MODE_PIN);
+            toolbar.setTitle(null);
+            toolbar.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+            collapsingTitle.addView(toolbar, bar);
+            AppBarLayout.LayoutParams lp = new AppBarLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, getResources().getDimensionPixelSize(
+                            com.google.android.material.R.dimen.m3_appbar_size_large));
+            lp.setScrollFlags(AppBarLayout.LayoutParams.SCROLL_FLAG_SCROLL
+                    | AppBarLayout.LayoutParams.SCROLL_FLAG_EXIT_UNTIL_COLLAPSED
+                    | AppBarLayout.LayoutParams.SCROLL_FLAG_SNAP);
+            appBar.addView(collapsingTitle, 0, lp);
+            appBar.setExpanded(true, false);
+        } else if (!expand && collapsingTitle != null) {
+            // Remove Material's title placeholder before reusing the toolbar for a detail.
+            collapsingTitle.setTitleEnabled(false);
+            collapsingTitle.removeView(toolbar);
+            appBar.removeView(collapsingTitle);
+            collapsingTitle = null;
+            AppBarLayout.LayoutParams lp = new AppBarLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setScrollFlags(0);
+            appBar.addView(toolbar, 0, lp);
+            appBar.setExpanded(true, false);
+        }
+        if (collapsingTitle != null) collapsingTitle.setTitle(title);
+        else toolbar.setTitle(title);
+    }
+
     private void syncChrome() {
-        // Selection-only transactions intentionally do not enter FragmentManager history.
-        // Reconcile search/scrolling here too, on EVERY navigation path, not just resync().
+        syncTitle(titles.isEmpty() ? rootTitle : titles.get(titles.size() - 1));
         syncSearchVisibility(depth());
         refreshLift();
-        toolbar.setTitle(titles.isEmpty() ? rootTitle : titles.get(titles.size() - 1));
         if (drawer == null) {
             showUpArrow(!titles.isEmpty());
         } else if (titles.size() > 1) {

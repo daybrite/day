@@ -14,6 +14,7 @@ class NavigationModel {
   rootKey: number = 0;
   rootContent: NodeContent = new NodeContent();
   rootTitle: string = '';
+  largeTitle: boolean = false;
   stack: NavPathStack = new NavPathStack();
   contents: Map<number, NodeContent> = new Map();
   titles: Map<number, string> = new Map();
@@ -148,7 +149,7 @@ struct DayNavigation {
     }
     .title(this.model.rootTitle)
     .hideTitleBar(this.model.rootTitle.length === 0 && this.model.rootMenus.length === 0)
-    .titleMode(NavigationTitleMode.Mini).hideBackButton(true)
+    .titleMode(this.model.largeTitle ? NavigationTitleMode.Free : NavigationTitleMode.Mini).hideBackButton(true)
     .menus(this.rootToolbar).navDestination(this.destination)
     .mode(this.model.adaptive ? NavigationMode.Auto : NavigationMode.Stack)
     // A sidebar's width beside the detail; Auto tiles once navBarWidth + minContentWidth fit.
@@ -262,6 +263,7 @@ export const dayNavigation: DayPieceModule = {
     if (model !== undefined && command === 'day.frame') {
       const size = arg.split(','); model.width = Number(size[0]); model.height = Number(size[1]);
     }
+    if (model !== undefined && command === 'day.largeTitle') model.largeTitle = arg === '1';
     if (model !== undefined && command === 'day.adaptive') model.adaptive = arg === '1';
   },
   dispose: (id: number): void => {

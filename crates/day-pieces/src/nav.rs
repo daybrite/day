@@ -12,9 +12,23 @@ use std::rc::Rc;
 
 use day_core::*;
 use day_reactive::{AnyBinding, Scope, Signal, bind, bind_seeded};
+pub use day_spec::props::NavTitleMode;
 use day_spec::{Event, Proposal, Rect, Size, kinds};
 
 use crate::*;
+
+fn bind_title_mode(host: RNode, mode: Reactive<NavTitleMode>, seed: NavTitleMode) {
+    if let Reactive::Dyn(read) = mode {
+        bind_seeded(
+            seed,
+            move || read(),
+            move |value| {
+                let patch = day_spec::props::NavPatch::TitleMode(*value);
+                with_tree(|t| t.patch(host, Box::new(patch), false));
+            },
+        );
+    }
+}
 
 /// Which row is home, given the rows a nav has now (`Nav::home`, else the first).
 type Landing<K> = Rc<dyn Fn(&[K]) -> Option<K>>;
@@ -1983,6 +1997,7 @@ pub struct Nav<S: Binding<K>, K: Route = String> {
     on_activate: Option<ActivateHandler<K>>,
     refresh: Option<RefreshSource>,
     style: NavStyle,
+    title_mode: Reactive<NavTitleMode>,
     title: TextSource,
     header: Option<Box<dyn FnOnce() -> AnyPiece>>,
     footer: Option<Box<dyn FnOnce() -> AnyPiece>>,
@@ -2691,6 +2706,7 @@ pub fn nav<K: Route, S: Binding<K>>(selection: S) -> Nav<S, K> {
         on_activate: None,
         refresh: None,
         style: NavStyle::default(),
+        title_mode: Reactive::Const(NavTitleMode::Automatic),
         sidebar_toggle: true,
         title: TextSource::Static(String::new()),
         header: None,
@@ -2885,6 +2901,14 @@ impl<K: Route, S: Binding<K>> Nav<S, K> {
     /// The sidebar / window title (Sidebar style).
     pub fn title<M>(mut self, t: impl IntoText<M>) -> Self {
         self.title = t.into_text();
+        self
+    }
+
+    /// Set the host's root title presentation, optionally from a signal or closure.
+    /// Pushed pages keep their own titles. A merged stack uses its enclosing page's
+    /// chrome. Toolkits without collapsing titles keep their normal presentation.
+    pub fn title_mode<M>(mut self, mode: impl IntoReactive<NavTitleMode, M>) -> Self {
+        self.title_mode = mode.into_reactive();
         self
     }
     /// A section: `content` (one item, a tuple, an `Option`, a [`nav_items`] block, or a mix)
@@ -3371,6 +3395,7 @@ fn gated_detail_nested<K: Route>(cfg: GatedDetail<K>) -> impl Piece {
             &NavProps {
                 documents: None,
                 title: cfg.title.clone(),
+                title_mode: NavTitleMode::Automatic,
                 // A permanent stack, like the `nav_stack()` piece: the chrome above already
                 // adapts, so this host must never try to.
                 presentation: NavPresentation::Stack,
@@ -3887,6 +3912,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     let routed = participates_in_app_route();
     let restore = sel.restore;
     let title_s = sel.title.initial();
+    let initial_mode = sel.title_mode.get_untracked();
     // This host's toolbar items (docs/toolbars.md). They land on the sidebar page's chrome
     // below, which is the sidebar column while split and the root list while collapsed, the two
     // shapes of "the chrome over the list".
@@ -3967,6 +3993,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         kinds::NAV,
         &NavProps {
             documents: sel.documents.clone(),
+            title_mode: initial_mode,
             title: title_s.clone(),
             presentation: lowered,
             adaptive,
@@ -4022,6 +4049,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         &sizes,
     );
     sidebar_cell.set(Some(root_page));
+    bind_title_mode(host, sel.title_mode, initial_mode);
 
     // Search, both directions (docs/search.md). The app's writes patch the live field; the user's
     // edits arrive as events against this host and write the app's own signals. Nothing here
@@ -5751,6 +5779,7 @@ impl BackRequest {
 #[must_use]
 pub struct NavStack<S: Binding<Vec<K>>, K: Route = String> {
     path: S,
+    title_mode: Reactive<NavTitleMode>,
     title: TextSource,
     root: AnyPiece,
     destination: Rc<dyn Fn(&K) -> AnyPiece>,
@@ -5766,6 +5795,7 @@ pub struct NavStack<S: Binding<Vec<K>>, K: Route = String> {
 pub fn nav_stack<K: Route, S: Binding<Vec<K>>>(path: S, root: impl Piece) -> NavStack<S, K> {
     NavStack {
         path,
+        title_mode: Reactive::Const(NavTitleMode::Automatic),
         title: TextSource::Static(String::new()),
         root: AnyPiece::new(root),
         destination: Rc::new(|_| {
@@ -5782,6 +5812,14 @@ pub fn nav_stack<K: Route, S: Binding<Vec<K>>>(path: S, root: impl Piece) -> Nav
 impl<K: Route, S: Binding<Vec<K>>> NavStack<S, K> {
     pub fn title<M>(mut self, t: impl IntoText<M>) -> Self {
         self.title = t.into_text();
+        self
+    }
+
+    /// Set the host's root title presentation, optionally from a signal or closure.
+    /// Pushed pages keep their own titles. A merged stack uses its enclosing page's
+    /// chrome. Toolkits without collapsing titles keep their normal presentation.
+    pub fn title_mode<M>(mut self, mode: impl IntoReactive<NavTitleMode, M>) -> Self {
+        self.title_mode = mode.into_reactive();
         self
     }
     /// Declare toolbar items on this stack's root page chrome (docs/toolbars.md): the commands
@@ -5837,6 +5875,7 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
         use day_spec::props::{NavPageProps, NavPatch, NavPresentation, NavProps, Pane};
         let NavStack {
             path,
+            title_mode,
             title,
             root,
             destination: dest,
@@ -5914,10 +5953,12 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
             // Standalone: create the native host + root page (an app-root stack, or a nested stack
             // under a split/desktop host).
             sizes = Rc::default();
+            let initial_mode = title_mode.get_untracked();
             host = cx.native(
                 kinds::NAV,
                 &NavProps {
                     documents: None,
+                    title_mode: initial_mode,
                     // A stack is a stack at every size: it has no sidebar pane to re-home, so
                     // there is nothing for a size-class change to re-present.
                     title: title_s.clone(),
@@ -5954,6 +5995,7 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
                 guards: Rc::default(),
                 nested: Rc::default(),
             };
+            bind_title_mode(host, title_mode, initial_mode);
             let root_page = nav_page(
                 host,
                 &NavPageProps {

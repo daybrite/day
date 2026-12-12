@@ -4251,12 +4251,14 @@ pub enum Cap {
     /// ([`props::TextFieldProps::label`]) and draws none beside it; the field takes the whole
     /// row. Everywhere else the label stays beside the control.
     FieldLabel,
+    /// A root navigation title can expand at the scroll edge and collapse into the bar.
+    NavLargeTitle,
 }
 
 impl Cap {
     /// Every capability, in declaration order: what a conformance run asks the toolkit about,
     /// so the evidence can be held against the declared coverage matrix (docs/testing.md).
-    pub const ALL: [Cap; 108] = [
+    pub const ALL: [Cap; 109] = [
         Cap::DragDrop,
         Cap::DragExternalImport,
         Cap::DragExternalExport,
@@ -4365,6 +4367,7 @@ impl Cap {
         Cap::NavDrawer,
         Cap::FormTrailing,
         Cap::FieldLabel,
+        Cap::NavLargeTitle,
     ];
 
     /// The capability's place in [`Cap::ALL`]. Exhaustive, so a new variant fails to compile
@@ -4480,6 +4483,7 @@ impl Cap {
             Cap::NavDrawer => 105,
             Cap::FormTrailing => 106,
             Cap::FieldLabel => 107,
+            Cap::NavLargeTitle => 108,
         }
     }
 }
@@ -8971,9 +8975,23 @@ pub mod props {
         }
     }
 
+    /// Preferred presentation of the navigation host's root title.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub enum NavTitleMode {
+        /// Keep the toolkit's existing presentation, including searchable sidebars.
+        #[default]
+        Automatic,
+        /// Keep the title in the compact toolbar.
+        Inline,
+        /// Expand at the top and collapse with scrolling where supported.
+        Large,
+    }
+
     /// Navigation host (docs/navigation.md).
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct NavProps {
+        /// The root's preference survives pushes and changes in presentation.
+        pub title_mode: NavTitleMode,
         /// Document-tab chrome, independent of navigation destinations.
         pub documents: Option<DocumentTabsConfig>,
         pub title: String,
@@ -9106,6 +9124,8 @@ pub mod props {
         Popped,
         /// Current top-of-stack title changed.
         Title(String),
+        /// Change the root preference without retitling or replacing the current page.
+        TitleMode(NavTitleMode),
         /// The top page has a back guard (`NavStack::on_back`, docs/navigation.md): while `true`,
         /// the toolkit must not auto-pop on a native back gesture/button but route it to
         /// Day as `Event::NavBack { already_popped: false }` so the app's guard decides. On

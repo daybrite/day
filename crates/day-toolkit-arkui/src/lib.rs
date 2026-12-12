@@ -3616,6 +3616,9 @@ mod imp {
                         return host;
                     }
                     let n = piece::make("day.navigation.stack", id, &p.title);
+                    if p.title_mode == day_spec::props::NavTitleMode::Large {
+                        piece::update(&n, "day.largeTitle", "1");
+                    }
                     NAV_HOSTS.with(|m| m.borrow_mut().insert(n.0 as usize, id.0));
                     // An adaptive host follows the window: ArkUI's Navigation runs in Auto
                     // mode, tiling the rows beside the detail where both fit (a tablet, a wide
@@ -3814,6 +3817,16 @@ mod imp {
                             NavPatch::Title(t) => {
                                 if let Some(owner) = owner {
                                     crate::host_api::nav_set_title(owner, t);
+                                }
+                            }
+                            NavPatch::TitleMode(mode) => {
+                                if owner.is_some() {
+                                    let large = *mode == day_spec::props::NavTitleMode::Large;
+                                    piece::update(
+                                        h,
+                                        "day.largeTitle",
+                                        if large { "1" } else { "0" },
+                                    );
                                 }
                             }
                             NavPatch::GuardTop(on) => {
@@ -5438,7 +5451,7 @@ mod imp {
                 Cap::NavHeader => Support::Native,
                 // `Navigation` in `NavigationMode.Auto` tiles the nav bar (the sidebar rows)
                 // beside the content where both fit: a native split (docs/size-classes.md).
-                Cap::NavSplit => Support::Native,
+                Cap::NavSplit | Cap::NavLargeTitle => Support::Native,
                 // `Emulated`: Auto mode decides at layout, so the platform owns the presentation
                 // and Day observes it through `Event::NavPresentationChanged` rather than
                 // pushing one in, the Android/UIKit policy.

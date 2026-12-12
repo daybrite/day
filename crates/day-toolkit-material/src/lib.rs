@@ -2506,6 +2506,7 @@ mod imp {
         static fn navSetSectionBack(host: android.view.View, on: jboolean),
         static fn navSetSidebarYields(host: android.view.View, on: jboolean),
         static fn navToggleMenu(host: android.view.View) -> jboolean,
+        static fn navSetLargeTitle(host: android.view.View, large: jboolean),
         static fn navSetTitle(host: android.view.View, title: JString),
         static fn navTake(key: JString) -> JString,
         static fn openUrl(url: JString),
@@ -4967,6 +4968,7 @@ mod imp {
                 // rows are a modal navigation drawer behind the app bar's menu button
                 // (docs/navigation.md "The navigation menu").
                 | Cap::NavDrawer
+                | Cap::NavLargeTitle
                 // Settings rows as Material sets them (docs/forms.md "Rows by platform"): a
                 // control ends its row, and a text field carries the row's label as its own
                 // floating label.
@@ -5370,6 +5372,9 @@ mod imp {
                                 env.exception_clear();
                             }
                         });
+                    }
+                    if p.title_mode == day_spec::props::NavTitleMode::Large {
+                        bridge(|env| DayBridge::navSetLargeTitle(env, host.0.as_obj(), true));
                     }
                     host
                 }
@@ -6062,6 +6067,13 @@ mod imp {
                                 let _ = java_in(env, |env| {
                                     DayBridge::navSetTitle(env, h.0.as_obj(), &s)
                                 });
+                            }),
+                            NavPatch::TitleMode(mode) => bridge(|env| {
+                                DayBridge::navSetLargeTitle(
+                                    env,
+                                    h.0.as_obj(),
+                                    *mode == day_spec::props::NavTitleMode::Large,
+                                )
                             }),
                             NavPatch::GuardTop(on) => with_env(|env| {
                                 let _ = java_in(env, |env| {

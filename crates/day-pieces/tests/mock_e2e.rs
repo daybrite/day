@@ -2110,6 +2110,62 @@ fn nav_sidebar_deep_link_at_startup() {
     );
 }
 
+#[test]
+fn nav_title_mode_updates_root_without_replacing_pushed_pages() {
+    let path = Signal::new(Vec::<String>::new());
+    let mode = Signal::new(NavTitleMode::Large);
+    let probe = boot(move || {
+        nav_stack(path, label("root"))
+            .title("Home")
+            .title_mode(mode)
+            .destination(|key| label(key.clone()))
+            .any()
+    });
+    let host = || probe.find_by_kind("day.nav").pop().unwrap();
+    let (id, initial) = host();
+    assert_eq!(initial.nav_title_mode, NavTitleMode::Large);
+    path.set(vec!["detail".to_owned()]);
+    flush_sync();
+    mode.set(NavTitleMode::Inline);
+    flush_sync();
+    let (same, current) = host();
+    assert_eq!(id, same);
+    assert_eq!(current.nav_title_mode, NavTitleMode::Inline);
+    assert_eq!(current.nav_depth, 1);
+    assert_eq!(current.text, "detail");
+    assert!(nav_back());
+    flush_sync();
+    assert_eq!(host().1.nav_title_mode, NavTitleMode::Inline);
+}
+
+#[test]
+fn nav_title_mode_sidebar_tracks_user_preference_with_search() {
+    let large = Signal::new(false);
+    let probe = boot(move || {
+        nav(Signal::new(String::new()))
+            .style(NavStyle::Sidebar)
+            .title("Home")
+            .title_mode(move || {
+                if large.get() {
+                    NavTitleMode::Large
+                } else {
+                    NavTitleMode::Automatic
+                }
+            })
+            .searchable(Search::new(Signal::new(String::new())))
+            .item("about", "About", || label("about"))
+            .any()
+    });
+    let mode = || probe.find_by_kind("day.nav")[0].1.nav_title_mode;
+    assert_eq!(mode(), NavTitleMode::Automatic);
+    large.set(true);
+    flush_sync();
+    assert_eq!(mode(), NavTitleMode::Large);
+    large.set(false);
+    flush_sync();
+    assert_eq!(mode(), NavTitleMode::Automatic);
+}
+
 fn nav_stack_root(path: Signal<Vec<String>>) -> AnyPiece {
     nav_stack(path, label("home-content"))
         .destination(|key| label(format!("detail:{key}")))
@@ -2121,6 +2177,10 @@ fn nav_stack_root(path: Signal<Vec<String>>) -> AnyPiece {
 fn nav_stack_pushes_pops_and_reconciles_to_path() {
     let path = Signal::new(Vec::<String>::new());
     let probe = boot(move || nav_stack_root(path));
+    assert_eq!(
+        probe.find_by_kind("day.nav")[0].1.nav_title_mode,
+        NavTitleMode::Automatic
+    );
     assert_eq!(probe.find_by_kind("day.nav_page").len(), 1, "root only");
     assert!(
         probe

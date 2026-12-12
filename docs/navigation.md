@@ -312,6 +312,35 @@ across the page swap its own key press caused: a detail pane can contain an elem
 focuses as soon as it appears (a `<video>`, a web view's iframe), and without that the sidebar
 would answer one arrow and then go quiet.
 
+### Navigation title size
+
+Use [`.title_mode()`](https://docs.rs/day-pieces/latest/day_pieces/struct.NavStack.html#method.title_mode)
+on a stack or [a sidebar](https://docs.rs/day-pieces/latest/day_pieces/struct.Nav.html#method.title_mode)
+to choose how its root title appears. A signal or closure can change the setting while
+the app runs. The current selection and navigation path stay in place.
+
+```rust
+nav_stack(path, scroll(meetings))
+    .title(res::str::daily_scrums())
+    .title_mode(NavTitleMode::Large)
+    .destination(meeting_detail)
+```
+
+| [`NavTitleMode`](https://docs.rs/day-spec/latest/day_spec/props/enum.NavTitleMode.html) | Behavior |
+| --- | --- |
+| `Automatic` | The default. Keeps the platform's existing behavior, including large searchable sidebars on iOS. |
+| `Inline` | Keeps the title in the compact bar. |
+| `Large` | Expands the title at the top and collapses it as the user scrolls, where supported. |
+
+On iOS, put the list or vertical scroll view at the top of the page so UIKit can track
+its scroll position. On Android, the title belongs to the root of the selected drawer
+destination or standalone stack. The edge-to-edge overlay keeps its compact toolbar.
+On HarmonyOS, ArkUI collapses the title when the content fills more than one screen.
+
+Pushed pages keep compact titles. A stack merged into an enclosing page uses that page's
+bar. Tabs and toolkits without a collapsing bar keep their usual presentation. Check
+`Cap::NavLargeTitle` before offering a title size setting.
+
 ### Immersive items ([`.immersive()`](https://docs.rs/day-pieces/latest/day_pieces/struct.NavItem.html#method.immersive))
 
 [`item`](https://docs.rs/day-pieces/latest/day_pieces/fn.item.html)`(key, title)`[`.immersive`](https://docs.rs/day-pieces/latest/day_pieces/struct.NavItem.html#method.immersive)`()` marks that destination as an immersive-chrome page: on

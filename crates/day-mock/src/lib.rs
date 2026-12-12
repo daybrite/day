@@ -601,6 +601,8 @@ pub struct MockWidget {
     /// Pages a nav host holds above its root (`NavPatch::Pushed` less `Popped`), what the
     /// mock's [`Toolkit::native_back`] pops first.
     pub nav_depth: usize,
+    /// Root presentation request, independent of the current stack depth.
+    pub nav_title_mode: day_spec::props::NavTitleMode,
     /// A nav host's back guard (`NavPatch::GuardTop`): the native back asks Day instead of
     /// popping.
     pub nav_guarded: bool,
@@ -2138,6 +2140,7 @@ impl Toolkit for MockToolkit {
             detail = format!(" value={:?}", p.value);
         } else if let Some(p) = props.downcast_ref::<NavProps>() {
             w.text.clone_from(&p.title);
+            w.nav_title_mode = p.title_mode;
             w.flag = p.presentation.is_split();
             w.presentation = Some(p.presentation);
             // The content-list pane's realize-time state, so a test can see the shape the host
@@ -2446,6 +2449,10 @@ impl Toolkit for MockToolkit {
                     // they arrive solely in tests that force `Cap::NavDrawer`.
                     NavPatch::SectionBack(v) => format!("nav section-back={v}"),
                     NavPatch::SidebarYields(v) => format!("nav sidebar-yields={v}"),
+                    NavPatch::TitleMode(mode) => {
+                        w.nav_title_mode = *mode;
+                        format!("nav title-mode={mode:?}")
+                    }
                     NavPatch::RowActivated => "nav row-activated".to_string(),
                 }
             } else if let Some(p) = patch.downcast_ref::<CoverPatch>() {

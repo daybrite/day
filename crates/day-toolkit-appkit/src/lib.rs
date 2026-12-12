@@ -12593,7 +12593,7 @@ impl Toolkit for AppKit {
                             NavPatch::ListInStack(_)
                             | NavPatch::SectionBack(_)
                             | NavPatch::SidebarYields(_)
-                            | NavPatch::RowActivated => {}
+                            | NavPatch::TitleMode(_) | NavPatch::RowActivated => {}
                         }
                     });
                 }

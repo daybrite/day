@@ -2160,6 +2160,7 @@ public final class DayBridge extends DayRuntime {
                 }
             };
         }
+        if (!horizontal) sv.setNestedScrollingEnabled(true);
         track[0] = new ScrollTrack(sv, node, flags, snapPx, horizontal);
         if (sv instanceof ScrollView) ((ScrollView) sv).setFillViewport(false);
         else ((HorizontalScrollView) sv).setFillViewport(false);
@@ -4690,6 +4691,9 @@ public final class DayBridge extends DayRuntime {
     }
     public static void navPush(View host, String title, boolean immersive) { ((DayNavHost) host).push(title, immersive); }
     public static void navPop(View host) { ((DayNavHost) host).pop(); }
+    public static void navSetLargeTitle(View host, boolean large) {
+        if (host instanceof DayNavHost) ((DayNavHost) host).setLargeTitle(large);
+    }
     public static void navSetTitle(View host, String title) {
         // Tab/rail suites have no title bar; their selected destination owns its own host.
         if (host instanceof DayNavHost) ((DayNavHost) host).retitle(title);

@@ -5334,6 +5334,7 @@ fn nav_patch(el: u32, p: &NavPatch) {
             | NavPatch::ListInStack(_)
             | NavPatch::SectionBack(_)
             | NavPatch::SidebarYields(_)
+            | NavPatch::TitleMode(_)
             | NavPatch::RowActivated => {}
             // Resident-page switch (docs/navigation.md): every page stays in the DOM and only
             // one is displayed, so a tab switch costs a `display` flip and keeps the other

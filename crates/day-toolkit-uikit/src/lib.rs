@@ -2798,13 +2798,10 @@ mod imp {
     /// end, away from the list it searches.
     fn configure_sidebar_search(
         item: &objc2_ui_kit::UINavigationItem,
-        nav: &DayNavController,
         hides: bool,
         initially_hidden: bool,
     ) {
         item.setHidesSearchBarWhenScrolling(hides || initially_hidden);
-        item.setLargeTitleDisplayMode(objc2_ui_kit::UINavigationItemLargeTitleDisplayMode::Always);
-        nav.navigationBar().setPrefersLargeTitles(true);
         if os_at_least(16) {
             item.setPreferredSearchBarPlacement(
                 objc2_ui_kit::UINavigationItemSearchBarPlacement::Stacked,
@@ -6051,6 +6048,9 @@ mod imp {
     }
 
     struct NavState {
+        // Keep the actual root even while a detail is on top or a split is collapsed.
+        root_page: Option<Retained<UIViewController>>,
+        title_mode: day_spec::props::NavTitleMode,
         nav: Retained<DayNavController>,
         host_node: NodeId,
         /// `Some` for the adaptive (Split-lowered) host, `None` for a plain stack host.
@@ -6075,6 +6075,79 @@ mod imp {
             Retained<objc2_ui_kit::UISearchController>,
             Retained<DaySearchUpdater>,
         )>,
+    }
+
+    // Set the page's mode before UIKit installs its item. Keep large titles enabled
+    // on the bar: each pushed page explicitly opts out, including in a collapsed split.
+    fn root_title_mode(
+        page: &UIViewController,
+        nav: &DayNavController,
+        primary: Option<&DayNavController>,
+        mode: day_spec::props::NavTitleMode,
+    ) {
+        use day_spec::props::NavTitleMode;
+        use objc2_ui_kit::UINavigationItemLargeTitleDisplayMode as Display;
+        let item = page.navigationItem();
+        let large = match mode {
+            NavTitleMode::Automatic => item.searchController().is_some(),
+            NavTitleMode::Inline => false,
+            NavTitleMode::Large => true,
+        };
+        if large {
+            nav.navigationBar().setPrefersLargeTitles(true);
+            if let Some(primary) = primary {
+                primary.navigationBar().setPrefersLargeTitles(true);
+            }
+            page.setEdgesForExtendedLayout(objc2_ui_kit::UIRectEdge::All);
+            page.setExtendedLayoutIncludesOpaqueBars(true);
+        }
+        item.setLargeTitleDisplayMode(if large {
+            Display::Always
+        } else {
+            Display::Never
+        });
+    }
+
+    // UIKit can start a short list at the inline inset even when the navigation
+    // item requests a large title. Once the bar is on screen, cross its scroll
+    // edge by one point, then read the new inset. Never move a scrolled list or
+    // reveal a search field that is meant to be hidden until a pull.
+    fn settle_root_title(page: &UIViewController) {
+        let item = page.navigationItem();
+        if item.largeTitleDisplayMode()
+            != objc2_ui_kit::UINavigationItemLargeTitleDisplayMode::Always
+            || item.searchController().is_some()
+            || immersive_page(page)
+        {
+            return;
+        }
+        let Some(view) = page.viewIfLoaded().filter(|v| v.window().is_some()) else {
+            return;
+        };
+        let Some(scroll) = first_content_scroll(&view, 12) else {
+            return;
+        };
+        let mut offset = scroll.contentOffset();
+        let top = -scroll.adjustedContentInset().top;
+        if (offset.y - top).abs() > 0.5 || scroll.isDragging() || scroll.isDecelerating() {
+            return;
+        }
+        offset.y = top - 1.0;
+        scroll.setContentOffset(offset);
+        if let Some(container) = page
+            .navigationController()
+            .and_then(|nav| nav.viewIfLoaded())
+        {
+            container.layoutIfNeeded();
+        }
+        offset.y = -scroll.adjustedContentInset().top;
+        scroll.setContentOffset(offset);
+    }
+
+    fn tracks_title_scroll(item: &objc2_ui_kit::UINavigationItem) -> bool {
+        item.searchController().is_some()
+            || item.largeTitleDisplayMode()
+                == objc2_ui_kit::UINavigationItemLargeTitleDisplayMode::Always
     }
 
     impl NavState {
@@ -7071,7 +7144,7 @@ mod imp {
                 for vc in &nav.viewControllers() {
                     let item = vc.navigationItem();
                     if item.searchController().is_some() {
-                        configure_sidebar_search(&item, nav, hides_on_scroll, initially_hidden);
+                        configure_sidebar_search(&item, hides_on_scroll, initially_hidden);
                     }
                 }
             }
@@ -8509,6 +8582,13 @@ mod imp {
         unsafe impl NSObjectProtocol for DayPageVC {}
 
         impl DayPageVC {
+            #[unsafe(method(viewDidAppear:))]
+            fn view_did_appear(&self, animated: bool) {
+                // SAFETY: This override forwards the original BOOL to UIViewController.
+                let _: () = unsafe { msg_send![super(self), viewDidAppear: animated] };
+                day_spec::ffi_guard::contain((), || settle_root_title(self));
+            }
+
             #[unsafe(method(preferredStatusBarStyle))]
             fn preferred_status_bar_style(&self) -> objc2_ui_kit::UIStatusBarStyle {
                 if immersive_page(self) {
@@ -8558,7 +8638,7 @@ mod imp {
                 // (`viewDidLayoutSubviews` is after that decision). Headers and a pinned
                 // footer make this a multi-child page, so UIKit's own single-scroll-view
                 // discovery through the wrapper hierarchy finds nothing.
-                if self.navigationItem().searchController().is_some()
+                if tracks_title_scroll(&self.navigationItem())
                     && let Some(view) = self.viewIfLoaded()
                     && let Some(scroll) = first_content_scroll(&view, 12)
                 {
@@ -8606,7 +8686,7 @@ mod imp {
                     // appears (`configure_sidebar_search`), and UIKit reads the scroll edge
                     // state from this association at that moment. Without it the bar reads as
                     // scrolled, and the title and search collapse the instant the flag lands.
-                    if item.searchController().is_some() {
+                    if tracks_title_scroll(&item) {
                         // Headers and a pinned sync footer make this a multi-child page.
                         // Explicitly identify its list instead of relying on UIKit's
                         // single-scroll-view discovery through the wrapper hierarchy.
@@ -17167,6 +17247,7 @@ mod imp {
                 // Every page rides a UINavigationController, whose UINavigationBar names the
                 // destination — content needn't repeat the title (docs/navigation.md).
                 | Cap::NavHeader
+                | Cap::NavLargeTitle
                 | Cap::TextEditable
                 // A number on the home-screen icon, gated on the notification grant
                 // (docs/badge.md). Text and Dot have no iOS equivalent.
@@ -17539,6 +17620,8 @@ mod imp {
                         m.borrow_mut().insert(
                             ptr_of(&host),
                             NavState {
+                                root_page: None,
+                                title_mode: p.title_mode,
                                 nav,
                                 host_node: id,
                                 split,
@@ -18697,6 +18780,12 @@ mod imp {
                         // the delegate synchronously, which re-borrows NAV_STATE.
                         enum Act {
                             Title(Retained<UIViewController>, String),
+                            TitleMode(
+                                Retained<UIViewController>,
+                                Retained<DayNavController>,
+                                Option<Retained<DayNavController>>,
+                                day_spec::props::NavTitleMode,
+                            ),
                             /// Show/hide the supplementary column (expanded triple only).
                             Column,
                             /// Collapsed triple only: the content list joins or leaves the
@@ -18725,6 +18814,18 @@ mod imp {
                                     reason = "each group of no-op patches keeps its own arm and the comment saying why"
                                 )]
                                 NavPatch::Pushed { .. } | NavPatch::Popped => Act::None,
+                                // The root can be behind a detail or in the split's primary column.
+                                NavPatch::TitleMode(mode) => {
+                                    state.title_mode = *mode;
+                                    state.root_page.as_ref().map_or(Act::None, |page| {
+                                        Act::TitleMode(
+                                            page.clone(),
+                                            state.nav.clone(),
+                                            state.split.as_ref().map(|p| p.primary_nav.clone()),
+                                            *mode,
+                                        )
+                                    })
+                                }
                                 // Retitle the TOP page's controller — the navigation bar
                                 // mirrors the top item's title live.
                                 NavPatch::Title(t) => current_top(ptr_of(h), &state.active_nav())
@@ -18780,6 +18881,10 @@ mod imp {
                         // instant a (scripted) dialog dismissal starts races the dismissal
                         // transition and wedges the navigation controller.
                         match act {
+                            Act::TitleMode(page, nav, primary, mode) => {
+                                root_title_mode(&page, &nav, primary.as_deref(), mode);
+                                settle_root_title(&page);
+                            }
                             Act::Title(vc, t) => {
                                 vc.setTitle(Some(&NSString::from_str(&t)));
                             }
@@ -19445,26 +19550,24 @@ mod imp {
                     item.setSearchController(Some(sc));
                     configure_sidebar_search(
                         &item,
-                        &state.nav,
                         state.search_hides_on_scroll,
                         state.search_initially_hidden,
                     );
-                    if let Some(parts) = state.split.as_ref() {
-                        configure_sidebar_search(
-                            &item,
-                            &parts.primary_nav,
-                            state.search_hides_on_scroll,
-                            state.search_initially_hidden,
-                        );
-                    }
                     vc.setEdgesForExtendedLayout(objc2_ui_kit::UIRectEdge::All);
                     vc.setExtendedLayoutIncludesOpaqueBars(true);
-                } else if !is_sidebar {
-                    {
-                        vc.navigationItem().setLargeTitleDisplayMode(
-                            objc2_ui_kit::UINavigationItemLargeTitleDisplayMode::Never,
-                        );
-                    };
+                }
+                if state.root_page.is_none() {
+                    state.root_page = Some(vc.clone());
+                    root_title_mode(
+                        &vc,
+                        &state.nav,
+                        state.split.as_ref().map(|p| &*p.primary_nav),
+                        state.title_mode,
+                    );
+                } else {
+                    vc.navigationItem().setLargeTitleDisplayMode(
+                        objc2_ui_kit::UINavigationItemLargeTitleDisplayMode::Never,
+                    );
                 }
                 if is_sidebar && let Some(parts) = state.split.as_ref() {
                     let arr = objc2_foundation::NSArray::from_retained_slice(&[vc]);

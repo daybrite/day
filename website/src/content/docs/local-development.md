@@ -113,7 +113,13 @@ part of it is not the code you are editing. The table is also hard to keep right
   and a hand-maintained table is out of date, with no error to tell you so.
 
 After writing the table, the command verifies it: it asks cargo for the resolved graph of
-every platform and fails if a crate from a patched repository still comes from crates.io.
+every platform and fails if a crate from a patched repository still comes from crates.io. If any
+step fails, `day patch` puts `.cargo/config.toml` and `Cargo.lock` back the way they were.
+
+Every later `day build`, `day launch`, `day test` and `day pack` asks the same question. When
+you add a dependency on another crate from a checkout the table already uses, the build adds it
+to the table from the same checkouts and prints `Repatched`. A table written by `--git` or
+`--main` gets a warning instead, because it is committed or written by CI.
 
 Cargo uses a `[patch]` entry only when its version is one the app accepts. Two cases fail the
 check, and it reports both versions:

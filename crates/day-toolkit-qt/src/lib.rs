@@ -4626,7 +4626,7 @@ impl Toolkit for Qt {
                                 NavPatch::ListInStack(_)
                                 | NavPatch::SectionBack(_)
                                 | NavPatch::SidebarYields(_)
-                                | NavPatch::RowActivated => {}
+                                | NavPatch::TitleMode(_) | NavPatch::RowActivated => {}
                             }
                         });
                         if let Some((pane, shown, place)) = list_apply {
