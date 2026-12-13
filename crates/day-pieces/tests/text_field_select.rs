@@ -403,6 +403,29 @@ fn an_app_write_after_typing_survives_focus_loss() {
     assert_eq!(address.get_untracked(), "docs.rs");
 }
 
+/// Plain changes the field's frame independently of entry traits and decoration order.
+#[test]
+fn plain_is_opt_in_for_text_and_secure_fields() {
+    let probe = boot(|| text_field(Signal::new(String::new())).any());
+    let entry = probe.find_by_kind("day.text_field")[0].0;
+    assert!(!probe.widget(entry).field_plain);
+
+    let probe = boot(|| {
+        text_field(Signal::new(String::new()))
+            .padding(4.)
+            .plain()
+            .any()
+    });
+    let entry = probe.find_by_kind("day.text_field")[0].0;
+    assert!(probe.widget(entry).field_plain);
+
+    let probe = boot(|| secure_field(Signal::new(String::new())).plain().any());
+    let entry = probe.find_by_kind("day.text_field")[0].0;
+    let widget = probe.widget(entry);
+    assert!(widget.field_plain);
+    assert!(widget.input_traits.is_some_and(|traits| traits.secure));
+}
+
 /// `TextField::align` reaches the realized field, and the composed stepper centers its number
 /// between the buttons (docs/textfield.md "Alignment").
 #[test]

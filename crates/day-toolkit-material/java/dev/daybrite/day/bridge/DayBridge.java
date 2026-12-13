@@ -3864,7 +3864,7 @@ public final class DayBridge extends DayRuntime {
         applyFieldTexts((TextInputLayout) v);
     }
 
-    public static View makeTextField(final long id, String value, String placeholder, String label) {
+    public static View makeTextField(final long id, String value, String placeholder, String label, boolean plain) {
         // M3 text box: TextInputLayout (the theme's default box style) wrapping a
         // TextInputEditText. Rust talks to the outer view; setters reach the editable.
         TextInputLayout box = new TextInputLayout(ctx);
@@ -3909,6 +3909,10 @@ public final class DayBridge extends DayRuntime {
         box.addView(e, new TextInputLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         applyFieldTexts(box);
+        if (plain) {
+            box.setBoxStrokeWidth(0);
+            box.setBoxStrokeWidthFocused(0);
+        }
         return box;
     }
     public static void setTextField(View v, String value) {

@@ -336,7 +336,9 @@ uploads, waits for App Store Connect to process the build, and submits the versi
 with export compliance answered as exempt; once approved it goes live on its own, unless the
 listing's `apple-release = "manual"` keeps it for the Release button in App Store Connect
 (`day store stage` writes that choice into the tree's `.env.default` as
-`DAY_ASC_MANUAL_RELEASE`, which the lanes read). `DAY_IPA` and `DAY_AAB` name the artifact outright, which is how the
+`DAY_ASC_MANUAL_RELEASE`, which the lanes read). App Store Connect keeps one version per
+platform in review, so the Apple lanes that submit (`release` and `submit`) first cancel a
+submission still waiting there: a newer release replaces it. `DAY_IPA` and `DAY_AAB` name the artifact outright, which is how the
 release workflow hands each lane the file it downloaded; without them the lanes glob
 `build/day/dist/`. The Mac App Store's lanes are the iOS lanes over the `.pkg` (`mac validate`,
 `mac upload`, `mac submit`, `mac release`, with `deliver`'s `platform: "osx"`): `DAY_PKG` names

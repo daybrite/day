@@ -8693,6 +8693,8 @@ pub mod props {
         /// number between a stepper's buttons (docs/textfield.md "Alignment"). A field reads
         /// `Justified` as `Leading`.
         pub align: TextAlign,
+        /// Omit the field's own border inside an app-drawn surface. Set at realization.
+        pub plain: bool,
     }
     #[derive(Clone, Debug, PartialEq)]
     pub enum TextFieldPatch {

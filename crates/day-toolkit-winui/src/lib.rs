@@ -2469,6 +2469,9 @@ impl Toolkit for Xaml {
                     );
                     ffi::day_xaml_enable_focus(h, id.0, on_focus);
                     ffi::day_xaml_set_enabled(h, c_int::from(p.enabled));
+                    if p.plain {
+                        ffi::day_xaml_textbox_set_plain(h);
+                    }
                     let align = label_align_code(p.align.single_line());
                     if align != 0 {
                         ffi::day_xaml_label_set_align(h, align);

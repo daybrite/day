@@ -1353,6 +1353,7 @@ pub struct TextField<S: Binding<String>> {
     enabled: Reactive<bool>,
     select: Option<(day_reactive::Trigger, Rc<dyn Fn() -> TextSelection>)>,
     align: day_spec::props::TextAlign,
+    plain: bool,
 }
 
 pub fn text_field<S: Binding<String>>(value: S) -> TextField<S> {
@@ -1368,6 +1369,7 @@ pub fn text_field<S: Binding<String>>(value: S) -> TextField<S> {
         enabled: Reactive::Const(true),
         select: None,
         align: day_spec::props::TextAlign::Leading,
+        plain: false,
     }
 }
 
@@ -1385,6 +1387,14 @@ pub fn secure_field<S: Binding<String>>(value: S) -> TextField<S> {
 
 #[day_macros::builder(TextFieldBuilder)]
 impl<S: Binding<String>> TextField<S> {
+    /// Omit the native border when a surrounding surface frames the field.
+    /// The editor keeps its input traits and native sizing. Supply a visible focus
+    /// cue on the surrounding surface if the platform uses the border for focus.
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
+        self
+    }
+
     /// Whether the field takes input (default `true`); a constant or a reactive `bool`. A
     /// disabled field neither edits nor focuses; [`TextField::read_only`] keeps it selectable.
     pub fn enabled<M>(mut self, v: impl IntoReactive<bool, M>) -> Self {
@@ -1509,6 +1519,7 @@ impl<S: Binding<String>> Piece for TextField<S> {
                     .as_ref()
                     .map_or_default(super::sources::TextSource::initial),
                 align: self.align,
+                plain: self.plain,
             },
             Flex {
                 grow_w: true,

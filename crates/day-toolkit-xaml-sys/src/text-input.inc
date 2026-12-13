@@ -176,6 +176,9 @@ void* day_xaml_textbox_new(const char* text, const char* placeholder, unsigned l
                             void (*cb)(unsigned long long, const char*)) {
     return field_new(false, hs(text), hs(placeholder), id, cb);
 }
+void day_xaml_textbox_set_plain(void* h) {
+    guard([&] { elem(h).as<WUXC::Control>().BorderThickness(WUX::Thickness{}); });
+}
 void day_xaml_textbox_set_text(void* h, const char* t) {
     // Write only a real change, so a value day already holds raises no change event for it.
     if (auto tb = elem(h).try_as<WUXC::TextBox>()) {
@@ -348,6 +351,13 @@ void* day_xaml_field_set_secure(void* h, int secure, unsigned long long id,
 
         // Each group on its own, so one property a degraded control refuses costs only itself.
         guard([&] { nc.IsEnabled(oc.IsEnabled()); });
+        // Preserve an explicit plain frame across a secure-field swap. Leave theme
+        // defaults alone when the previous field did not set a local thickness.
+        guard([&] {
+            auto property = WUXC::Control::BorderThicknessProperty();
+            auto thickness = oc.ReadLocalValue(property);
+            if (thickness != WUX::DependencyProperty::UnsetValue()) nc.SetValue(property, thickness);
+        });
         guard([&] {
             // NaN is Auto and carries over as itself: a field day has not framed yet stays unframed.
             nc.Width(oc.Width());

@@ -2667,6 +2667,9 @@ platform :mac do
       skip_binary_upload: true,
       metadata_path: File.expand_path("metadata", __dir__),
       submit_for_review: true,
+      # App Store Connect holds one version per platform in review and locks its screenshots
+      # and metadata, so an earlier submission still waiting is cancelled before this one.
+      reject_if_possible: true,
       automatic_release: ENV["DAY_ASC_MANUAL_RELEASE"].to_s.empty?,
       force: true,
       skip_screenshots: true,
@@ -2688,6 +2691,9 @@ platform :mac do
       pkg: day_pkg,
       metadata_path: File.expand_path("metadata", __dir__),
       submit_for_review: true,
+      # App Store Connect holds one version per platform in review and locks its screenshots
+      # and metadata, so an earlier submission still waiting is cancelled before this one.
+      reject_if_possible: true,
       automatic_release: ENV["DAY_ASC_MANUAL_RELEASE"].to_s.empty?,
       submission_information: {
         export_compliance_uses_encryption: false,
@@ -2784,6 +2790,9 @@ platform :ios do
       skip_binary_upload: true,
       metadata_path: File.expand_path("metadata", __dir__),
       submit_for_review: true,
+      # App Store Connect holds one version per platform in review and locks its screenshots
+      # and metadata, so an earlier submission still waiting is cancelled before this one.
+      reject_if_possible: true,
       automatic_release: ENV["DAY_ASC_MANUAL_RELEASE"].to_s.empty?,
       force: true,
       skip_screenshots: true,
@@ -2806,6 +2815,9 @@ platform :ios do
       ipa: day_ipa,
       metadata_path: File.expand_path("metadata", __dir__),
       submit_for_review: true,
+      # App Store Connect holds one version per platform in review and locks its screenshots
+      # and metadata, so an earlier submission still waiting is cancelled before this one.
+      reject_if_possible: true,
       automatic_release: ENV["DAY_ASC_MANUAL_RELEASE"].to_s.empty?,
       submission_information: {
         export_compliance_uses_encryption: false,
@@ -4093,6 +4105,23 @@ mod tests {
                 lanes.contains(&glob),
                 "the {ext} lanes pick by glob without the reject: {lanes}"
             );
+        }
+    }
+
+    /// Every Apple lane that submits cancels a submission still waiting for review, whose locked
+    /// screenshots refused a newer release's (Day-Showcase 0.7.0 on the Mac App Store); the
+    /// lanes that only validate or upload leave a pending review alone.
+    #[test]
+    fn submitting_apple_lanes_replace_a_pending_review() {
+        for lanes in [apple_fastfile_text(), mac_fastfile_text()] {
+            for lane in lanes.split("  lane :").skip(1) {
+                let submits = lane.contains("submit_for_review: true,");
+                assert_eq!(
+                    lane.contains("reject_if_possible: true,"),
+                    submits,
+                    "lane {lane}"
+                );
+            }
         }
     }
 

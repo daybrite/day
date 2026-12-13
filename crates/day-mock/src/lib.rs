@@ -502,6 +502,8 @@ pub struct MockWidget {
     pub placeholder: String,
     /// A text field's alignment (`TextFieldProps::align`), probe-visible for tests.
     pub field_align: day_spec::props::TextAlign,
+    /// Whether the text field requested a borderless editor.
+    pub field_plain: bool,
     /// A toggle's style (`ToggleProps::style`), probe-visible for tests.
     pub toggle_style: day_spec::props::ToggleStyle,
     /// A text field's last requested selection (`TextFieldPatch::Select`), in characters,
@@ -2115,6 +2117,7 @@ impl Toolkit for MockToolkit {
             w.placeholder.clone_from(&p.placeholder);
             w.enabled = p.enabled;
             w.field_align = p.align;
+            w.field_plain = p.plain;
         } else if let Some(p) = props.downcast_ref::<CanvasProps>() {
             w.ops.clone_from(&p.ops);
         } else if let Some(p) = props.downcast_ref::<ContainerProps>() {

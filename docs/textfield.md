@@ -62,6 +62,19 @@ prompt and [`.on_submit(_)`](https://docs.rs/day-pieces/latest/day_pieces/trait.
 `bool`, turns input off altogether: a disabled field neither edits nor takes focus, where
 [`.read_only(_)`](https://docs.rs/day-pieces/latest/day_pieces/trait.TextFieldBuilder.html#tymethod.read_only) keeps it focusable and selectable.
 
+## Plain fields
+
+Use [`.plain()`](https://docs.rs/day-pieces/latest/day_pieces/trait.TextFieldBuilder.html#tymethod.plain)
+when the enclosing view already frames the editor, such as a search bar with a leading icon.
+It removes the field’s own border. Choose it when building a regular or secure field.
+Omitting it keeps the platform style.
+
+The field still handles editing, selection, focus and submission. Native padding and background
+can vary by toolkit. Android removes the focused and unfocused strokes and keeps the form
+label. If the border normally indicates focus, use the field’s
+[`.focused(…)`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.focused)
+binding to highlight the surrounding surface.
+
 ## Alignment
 
 [`.align(_)`](https://docs.rs/day-pieces/latest/day_pieces/trait.TextFieldBuilder.html#tymethod.align) sets where the text sits across the field, with the same

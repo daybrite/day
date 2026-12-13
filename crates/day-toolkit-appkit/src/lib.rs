@@ -2158,10 +2158,15 @@ fn text_field_node(v: &NSView) -> Option<NodeId> {
         })
 }
 
-/// Build a `text_field`'s view, plain or secure, with its delegate wired and registered.
+/// Build a `text_field`'s view, regular or secure, with its delegate wired and registered.
 /// `realize` and the class swap in `set_input_traits` both come through here, so both classes
 /// report text, submit and focus the same way against the same node.
-fn new_text_field(mtm: MainThreadMarker, node: NodeId, secure: bool) -> Retained<NSTextField> {
+fn new_text_field(
+    mtm: MainThreadMarker,
+    node: NodeId,
+    secure: bool,
+    plain: bool,
+) -> Retained<NSTextField> {
     let target = DayTarget::new(mtm, node);
     // Up to `NSTextField` (the declared superclass of both), so the AsRef<NSView> bound on
     // `view_of` resolves and every `NSTextField` downcast sees either class.
@@ -2174,7 +2179,11 @@ fn new_text_field(mtm: MainThreadMarker, node: NodeId, secure: bool) -> Retained
     // alive until the field is released. Main thread.
     unsafe {
         tf.setEditable(true);
-        tf.setBezeled(true);
+        tf.setBezeled(!plain);
+        if plain {
+            tf.setBordered(false);
+            tf.setDrawsBackground(false);
+        }
         tf.setDelegate(Some(ProtocolObject::from_ref(&*target)));
     }
     TARGETS.with(|m| m.borrow_mut().insert(ptr_of(&tf), target));
@@ -9792,7 +9801,7 @@ impl AppKit {
         node: NodeId,
         secure: bool,
     ) -> Retained<NSTextField> {
-        let new = new_text_field(self.mtm, node, secure);
+        let new = new_text_field(self.mtm, node, secure, !old.isBezeled());
         let (old_key, new_key) = (ptr_of(h), ptr_of(&new));
         // Focus and selection first: reading them is only meaningful while the old field
         // still edits. `stringValue` below answers the field editor's live text.
@@ -11145,7 +11154,7 @@ impl Toolkit for AppKit {
                 let Some(p) = props_of::<TextFieldProps>(kind, "appkit", props) else {
                     return placeholder_view(mtm, kind);
                 };
-                let tf = new_text_field(mtm, id, false);
+                let tf = new_text_field(mtm, id, false, p.plain);
                 tf.setStringValue(&NSString::from_str(&p.text));
                 tf.setPlaceholderString(Some(&NSString::from_str(&p.placeholder)));
                 tf.setAlignment(nstextalign(

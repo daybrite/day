@@ -61,11 +61,14 @@ fn main() {
             placeholder: String::new(),
             enabled: true,
             align: day_spec::props::TextAlign::Leading,
+            plain: node == PLAIN,
         };
         let handle = toolkit.realize(kinds::TEXT_FIELD, &props, node);
         handle.setFrame(NSRect::new(NSPoint::new(0.0, y), NSSize::new(400.0, 24.0)));
         content.addSubview(&handle);
         let field = handle.downcast_ref::<NSTextField>().unwrap();
+
+        assert_eq!(field.isBezeled(), node != PLAIN);
 
         // An unfocused field has no field editor and so no selection: the request is a no-op.
         let set_text = |toolkit: &mut AppKit, text: &str| {
@@ -153,7 +156,26 @@ fn main() {
 
         // SAFETY: unaudited Apple API; live operands on the main thread (day-toolkit-appkit's "Unsafe calls" note).
         unsafe { window.endEditingFor(None) };
+
+        // AppKit replaces the native control on each secure-entry change. The new
+        // control must still use the frame chosen at realization in both directions.
+        let mut current = handle;
+        for secure in [true, false] {
+            let traits = day_spec::InputTraits {
+                secure,
+                ..Default::default()
+            };
+            current = toolkit
+                .set_input_traits(&current, &traits)
+                .expect("secure entry changes the class of the field");
+            let replacement = current.downcast_ref::<NSTextField>().unwrap();
+            assert_eq!(replacement.isBezeled(), node != PLAIN);
+            if node == PLAIN {
+                assert!(!replacement.isBordered());
+                assert!(!replacement.drawsBackground());
+            }
+        }
     }
     window.close();
-    println!("native text field: selection and claimed keys passed");
+    println!("native text field: selection, claimed keys and secure-entry framing passed");
 }

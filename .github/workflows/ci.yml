@@ -583,7 +583,10 @@ jobs:
           export ANDROID_USER_HOME="$HOME/.android"
           "$DAY_BIN" build --target android-material
           APP_BUILD=build/android/app/build
-          "$ANDROID_HOME/platform-tools/adb" -s "$ANDROID_SERIAL" install -r "$APP_BUILD/outputs/apk/debug/app-debug.apk"
+          # Pushed, not streamed: a streamed install on the API 24 emulator can wait forever with
+          # no output, which ran this job out of its time on four pushes in a row. `day launch`
+          # pushes there for the same reason (PUSH_INSTALL_API in crates/day-cli/src/mobile.rs).
+          "$ANDROID_HOME/platform-tools/adb" -s "$ANDROID_SERIAL" install -r --no-streaming "$APP_BUILD/outputs/apk/debug/app-debug.apk"
           python3 "$GITHUB_WORKSPACE/crates/day-toolkit-material/tests/android/run-native.py" \
             --test NavHost --serial "$ANDROID_SERIAL" --package dev.daybrite.showcase \
             --classes "$APP_BUILD/intermediates/javac/debug/compileDebugJavaWithJavac/classes"

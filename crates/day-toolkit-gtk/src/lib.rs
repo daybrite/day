@@ -8555,6 +8555,9 @@ impl Toolkit for Gtk {
                 };
                 let entry = gtk4::Entry::new();
                 entry.set_text(&p.text);
+                if p.plain {
+                    gtk4::prelude::EntryExt::set_has_frame(&entry, false);
+                }
                 entry.set_placeholder_text(Some(&p.placeholder));
                 // GTK reverses the xalign in a right-to-left entry, so 0 is always leading.
                 let xalign = match p.align.single_line() {

@@ -18212,7 +18212,11 @@ mod imp {
                         tf.setText(Some(&NSString::from_str(&p.text)));
                         tf.setPlaceholder(Some(&NSString::from_str(&p.placeholder)));
                         tf.setTextAlignment(ns_alignment(p.align.single_line(), None));
-                        tf.setBorderStyle(UITextBorderStyle::RoundedRect);
+                        tf.setBorderStyle(if p.plain {
+                            UITextBorderStyle::None
+                        } else {
+                            UITextBorderStyle::RoundedRect
+                        });
                         // The delegate answers for `read_only` (`set_input_traits`).
                         tf.setDelegate(Some(ProtocolObject::from_ref(&*target)));
                         let tobj: &AnyObject = target.as_ref();

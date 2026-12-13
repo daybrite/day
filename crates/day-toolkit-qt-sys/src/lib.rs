@@ -290,6 +290,7 @@ unsafe extern "C" {
         id: u64,
         cb: extern "C" fn(u64, *const c_char),
     ) -> *mut c_void;
+    pub fn day_qt_lineedit_set_plain(w: *mut c_void);
     pub fn day_qt_lineedit_set_text(w: *mut c_void, text: *const c_char);
     /// 0 leading, 1 center, 2 trailing; leading and trailing follow the field's direction.
     pub fn day_qt_lineedit_set_align(w: *mut c_void, align: c_int);

@@ -1012,6 +1012,7 @@ toggle(on)                         // two-way bool; .enabled(e) on toggle, slide
     .style(ToggleStyle::Checkbox)  //   a check box, not a switch (docs/toggle.md "Styles")
 slider(value).range(0.0..=100.0)   // two-way f64; .step(…)
 text_field(text).placeholder(p).on_submit(f)   // two-way String; focus via .focused(…) (docs/focus.md)
+text_field(text).plain()                      // omit the border inside an app-drawn surface
     .secure(s).read_only(r)                    // reactive: hidden characters, no edits (docs/textfield.md)
     .input_purpose(InputPurpose::Email)        // keyboard, capitalization, autofill
     .submit_label(SubmitLabel::Go).max_length(64)
@@ -2194,7 +2195,13 @@ website-check failure to fail the gate and require API coverage to follow Rustdo
 > `origin_in_window(view) -> Option<Point>` (Material answers), which a layout reads through
 > `LayoutOps::origin_in_window` to place a split on the fold wherever its page sits.
 > `TextFieldProps::align` carries `TextField::align` to every toolkit
-> ([docs/textfield.md](docs/textfield.md) "Alignment"). `ToggleProps::style` (`ToggleStyle`:
+> ([docs/textfield.md](docs/textfield.md) "Alignment"). `TextFieldProps::plain` is a
+> creation-time preference for an editor without its own border, including a secure field.
+> It defaults to false. Input traits, subscriptions and focus stay on the ordinary field
+> path. AppKit and WinUI preserve the choice when changing security replaces the control.
+> Material removes both stroke widths while retaining the floating label. Native fills,
+> insets and focus cues can differ. See [Plain fields](docs/textfield.md#plain-fields).
+> `ToggleProps::style` (`ToggleStyle`:
 > `Switch`, `Checkbox`) draws a toggle as a check box on every toolkit with one
 > ([docs/toggle.md](docs/toggle.md)).
 

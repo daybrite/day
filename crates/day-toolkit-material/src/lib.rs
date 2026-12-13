@@ -2478,7 +2478,7 @@ mod imp {
         static fn makeProgress(determinate: jboolean, fraction: jdouble) -> android.view.View,
         static fn makeScroll(horizontal: jboolean, flags: jint, snap_px: jfloat, node: jlong) -> android.view.View,
         static fn makeSlider(id: jlong, value: jdouble, min: jdouble, max: jdouble) -> android.view.View,
-        static fn makeTextField(id: jlong, value: JString, placeholder: JString, label: JString) -> android.view.View,
+        static fn makeTextField(id: jlong, value: JString, placeholder: JString, label: JString, plain: jboolean) -> android.view.View,
         static fn setTextFieldLabel(v: android.view.View, label: JString),
         static fn setTextFieldAlignment(v: android.view.View, align: jint),
         static fn makeToggle(
@@ -5638,7 +5638,7 @@ mod imp {
                         let ph = jstr(env, &p.placeholder);
                         let label = jstr(env, &p.label);
                         let view = bridge_view(env, "makeTextField", |env| {
-                            DayBridge::makeTextField(env, idj, &v, &ph, &label)
+                            DayBridge::makeTextField(env, idj, &v, &ph, &label, p.plain)
                         });
                         let align = crate::text_wire::align_code(p.align.single_line());
                         if align != 0 {

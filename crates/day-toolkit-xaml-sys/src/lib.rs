@@ -633,6 +633,7 @@ unsafe extern "C" {
         id: u64,
         cb: extern "C" fn(u64, *const c_char),
     ) -> *mut c_void;
+    pub fn day_xaml_textbox_set_plain(w: *mut c_void);
     pub fn day_xaml_textbox_set_text(w: *mut c_void, text: *const c_char);
     pub fn day_xaml_textbox_set_placeholder(w: *mut c_void, text: *const c_char);
     /// Select characters (Unicode scalar values) `start..end`, held to the text, caret at `end`

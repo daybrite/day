@@ -2687,6 +2687,9 @@ void *day_qt_lineedit_new(const char *text, const char *ph, uint64_t id,
     });
     return e;
 }
+void day_qt_lineedit_set_plain(void *w) {
+    static_cast<QLineEdit *>(w)->setFrame(false);
+}
 void day_qt_lineedit_set_text(void *w, const char *text) {
     QLineEdit *e = static_cast<QLineEdit *>(w);
     QString s = QString::fromUtf8(text);
