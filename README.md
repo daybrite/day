@@ -1,75 +1,83 @@
-<h1 align="center">
-  <a href="https://daybrite.dev">
-    <img width="120" alt="Day" src="website/public/favicon.svg" />
-  </a>
-  <br />
-  Day
-</h1>
+# <img width="36" alt="" src="website/public/favicon.svg" /> Day
+
+**Day is a Rust framework for building desktop and mobile apps with the platform-native toolkits.**
+
+Day is a complete solution for creating cross-platform apps from a single Rust codebase. It features a declarative and reactive API for building UI components that are rendered using the underlying first-party platform-native toolkit: AppKit on macOS, UIKit on iOS, Material on Android, WinUI on Windows, and GTK4 or Qt for Linux. Applications created with Day are indistinguishable from apps created by the platform vendor.
+
+Day is a "batteries-included" framework and includes tools for localization, testing, continuous integration, release packaging, screenshot and landing page generation, and app store deployment.
 
 <p align="center">
-
-[![Crates.io](https://img.shields.io/crates/v/day-cli.svg)](https://crates.io/crates/day-cli)
-[![Build Status](https://github.com/daybrite/day/actions/workflows/ci.yml/badge.svg)](https://github.com/daybrite/day/actions/workflows/ci.yml)
-[![Rust Version](https://img.shields.io/badge/rust-1.100%2B-blue.svg)](https://www.rust-lang.org)
-[![Edition](https://img.shields.io/badge/edition-2024-blue.svg)](https://doc.rust-lang.org/edition-guide/rust-2024/)
-[![Examples](https://img.shields.io/badge/Day-Examples-purple.svg)](https://daybrite.dev/examples/)
-
+  <a href="#run-it-locally">Quick start</a> ·
+  <a href="https://daybrite.dev/docs/">Docs</a> ·
+  <a href="https://daybrite.dev/gallery/">App gallery</a> ·
+  <a href="https://docs.rs/day-app">Rust API</a>
 </p>
 
-# Day
+<a href="https://daybrite.dev/showcase/"><img src="https://media.daybrite.cloud/reels/candidate-07-full-4k/poster.jpg" width="864" alt="Watch Day Showcase running on iPhone, Android, HarmonyOS, macOS, Linux, and Windows" /></a>
 
-Day is a Rust framework for building desktop and mobile apps with a platform-native user interface. Day apps are truly native apps, using the same underlying toolkits as the first-party apps created by the OS vendor. That is to say: on macOS it uses AppKit, UIKit on iOS, GTK or Qt on Linux, WinUI on Windows, and Material views on Android.
+<p align="center">
+  <a href="https://daybrite.dev/showcase/"><strong>▶ Watch Day Showcase (5:26)</strong></a> ·
+  <a href="https://showcase.daybrite.dev/webapp/">Run Day Showcase in the browser</a>
+</p>
 
-The goal of the Day project is to facilitate the creation of apps that are indistinguishable — both in look and in feel — from the platform-native apps that come pre-installed with the operating system. In addition to being familiar to the user and efficient (both in terms of memory, application size, and battery use), Day apps also benefit from automatic platform integration and accessibility support.
+<p align="center">
+  <a href="https://apps.apple.com/app/id6802801331"><img src="website/public/badges/apple-app-store.svg" alt="Download Day Showcase on the App Store" height="40" align="middle" /></a>
+  <a href="https://play.google.com/store/apps/details?id=dev.daybrite.showcase"><img src="website/public/badges/google-play-store.svg" alt="Get Day Showcase on Google Play" height="60" align="middle" /></a>
+</p>
 
-Read the [introductory post](https://daybrite.dev/blog/new-day/) for more details about the motivation behind Day, and where it fits into the broader Rust ecosystem.
+## Run it locally
 
-[Documentation](https://daybrite.dev/docs/) · [App Gallery](https://daybrite.dev/gallery/) · [Rust API](https://docs.rs/day-app)
+<a href="https://crates.io/crates/day-cli"><img alt="Crates.io" src="https://img.shields.io/crates/v/day-cli.svg" /></a>
+<a href="https://github.com/daybrite/day/actions/workflows/ci.yml"><img alt="Build status" src="https://github.com/daybrite/day/actions/workflows/ci.yml/badge.svg" /></a>
+<a href="https://rustup.rs/"><img alt="Rust version" src="https://img.shields.io/badge/rust-1.100%2B-blue.svg" /></a>
 
-## Run your first app
-
-Day requires Rust 1.100 or newer, which can be installed with [`rustup`](https://rustup.rs). The [system requirements](https://daybrite.dev/docs/reference/system-requirements) vary by both host and target platforms.
+Install the Day CLI with [Rust 1.100 or newer](https://rustup.rs/). `day doctor` checks for missing [platform tools](https://daybrite.dev/docs/reference/system-requirements/) and tells you how to install them.
 
 ```sh
-cargo install day-cli
+cargo install day-cli --locked
 day doctor
-day new app hello-day
+```
+
+Run Day Showcase on your desktop. Day prints the path to the checkout so you can open it in your editor.
+
+```sh
+day launch --git https://github.com/daybrite/Day-Showcase.git
+```
+
+Add `--script dayscript/walkthrough.yaml` to replay the test from the video.
+
+## Super-Quick Start
+
+Create a project from the [starter app](https://github.com/daybrite/Day-Rise).
+
+```sh
+day new app hello-day --no-input
 cd hello-day
 day launch
 ```
 
-The starter app opens in a new window with a list you can add to and edit. Its navigation is in `src/lib.rs` and its screens are in `src/pages.rs`. You can also browse the source for a freshly-created app in the [Day-Rise](https://github.com/daybrite/Day-Rise) repository.
-
-## API tour
-
-Day provides a reactive and declarative API atop the underlying imperative toolkit, which enables the same code to define the user interface across mobile and desktop platforms. It is conceptually similar to SwiftUI for iOS and macOS or Jetpack Compose for Android.
-
-In the following example, a signal holds a "count" value and each press updates the signal and the label displays its new value. For localization, Day generates the text accessors from two messages in `resource/locales/en/app.ftl`.
-
-```fluent
-counter_value = Count: { $count }
-add_one = Add one
-```
+To put the calendar on the welcome page, replace `welcome` in `src/pages.rs`.
 
 ```rust
-pub fn root() -> impl Piece {
-    let count = Signal::new(0i64);
+pub(crate) fn welcome() -> impl Piece {
+    use day::datetime::{DayDate, date_picker};
+
+    let date = Signal::new(DayDate::today_local());
 
     column((
-        label(res::str::counter_value(count)),
-        button(res::str::add_one())
-            .action(move || count.update(|n| *n = n.saturating_add(1))),
+        date_picker(date).inline(),
+        date_picker(date),
     ))
     .spacing(Space::M)
     .padding(Space::L)
 }
 ```
 
-The [step-by-step tutorial](https://daybrite.dev/docs/tutorials/state/) includes the surrounding code and a walkthrough that presses the button and checks the result.
+Run `day launch` again. Use the field below the calendar to pick a date next month. The calendar flips to that month because both pickers read and write the same [`Signal<DayDate>`](https://daybrite.dev/docs/tutorials/state/).
 
-## Platforms
+The platform-specific code lives in Day. You can follow `date_picker` down to the [Android dialog](crates/day-toolkit-material/controls/datetime/src/DayDateTime.java), [Mac stepper](crates/day-toolkit-appkit/src/controls/datetime.rs), or [iPhone popover](crates/day-toolkit-uikit/src/controls/datetime.rs).
 
-Day supports a variety of platforms, each with a "Tier" for their current level of support:
+## Platform Support
 
 | Platform | UI toolkit | Support |
 | --- | --- | --- |
@@ -81,10 +89,16 @@ Day supports a variety of platforms, each with a "Tier" for their current level 
 | HarmonyOS | ArkUI | Experimental |
 | Web | Browser DOM | Experimental |
 
-Tier 2 targets receive less testing than Tier 1. The [platform reference](https://daybrite.dev/docs/reference/platforms) lists package formats and known limitations for each toolkit.
+Tier 2 is less thoroughly tested than Tier 1. The [platform notes](https://daybrite.dev/docs/reference/platforms/) cover known limitations and package formats. Day is still at 0.x, so APIs can change between releases.
 
-## Getting involved
+You can also [reuse a SwiftUI view](https://daybrite.dev/docs/how-to/guide-swiftui/) on macOS and iOS. Day generates a Rust constructor for each view you expose from your Swift package.
 
-Use the [discussions forum](https://github.com/daybrite/day/discussions) for questions. For [bug reports](https://github.com/daybrite/day/issues), include the Day version, target toolkit, and steps to reproduce the problem. Code contributions are currently [by invitation](CONTRIBUTING.md).
+## Get involved
+
+If you build something with Day, [show us](https://github.com/daybrite/day/discussions). We’d especially like to hear where you had to call the platform toolkit directly and why.
+
+When you [report a bug](https://github.com/daybrite/day/issues), please include your Day version, the toolkit, and steps to reproduce it. A short [DayScript walkthrough](https://daybrite.dev/docs/how-to/dayscript/) is particularly helpful. [Code contributions](CONTRIBUTING.md) are currently by invitation.
+
+If Day looks useful to you, we’d appreciate a star.
 
 Day is licensed under the [Mozilla Public License 2.0](LICENSE).
