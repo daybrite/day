@@ -115,8 +115,9 @@ matching `-sys` crate (`crates/day-toolkit-qt-sys/src/shim-picker.cpp`,
 through the `day_xaml_box`/`day_xaml_unbox` functions. [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")'s Java factory
 (`crates/day-toolkit-material/java/dev/daybrite/day/piece/picker/DayPicker.java`) rides the framework shim.
 On [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") the
-**Menu** button is the system's pop-up button: the plain configuration with the pop-up
-indicator, the current value beside up-down chevrons. In a grouped
+**Menu** button shows the current value beside up-down chevrons. It uses
+[UIKit’s pop-up indicator](https://developer.apple.com/documentation/uikit/uibutton/configuration-swift.struct/indicator-swift.property)
+on iOS 16 and later, and a trailing SF Symbol on iOS 15. In a grouped
 [`section`](https://docs.rs/day-pieces/latest/day_pieces/fn.section.html) its value takes the
 secondary label color, as Settings shows it. On
 [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")

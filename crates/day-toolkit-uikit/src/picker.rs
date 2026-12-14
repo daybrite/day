@@ -172,7 +172,15 @@ fn make_menu(
     // control; a bare titled button read as a link. No side insets, so the value starts and
     // the chevrons end on the edges the row gives the control.
     let config = objc2_ui_kit::UIButtonConfiguration::plainButtonConfiguration(mtm);
-    config.setIndicator(objc2_ui_kit::UIButtonConfigurationIndicator::Popup);
+    if config.respondsToSelector(sel!(setIndicator:)) {
+        config.setIndicator(objc2_ui_kit::UIButtonConfigurationIndicator::Popup);
+    } else {
+        // iOS 15 has button configurations but no pop-up indicator property.
+        let chevrons = UIImage::systemImageNamed(&NSString::from_str("chevron.up.chevron.down"));
+        config.setImage(chevrons.as_deref());
+        config.setImagePlacement(objc2_ui_kit::NSDirectionalRectEdge::Trailing);
+        config.setImagePadding(4.0);
+    }
     config.setContentInsets(objc2_ui_kit::NSDirectionalEdgeInsets {
         top: 7.0,
         leading: 0.0,

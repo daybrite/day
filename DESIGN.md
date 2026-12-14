@@ -9460,6 +9460,10 @@ styles and other backends retain their ordinary ungrouped options. Native regres
 in `native_applications` checks duplicate titles, separator placement, patches, and the reverse
 selection callback. See [picker](docs/picker.md).
 
+UIKit menu pickers show the selected title on a button that opens the options.
+On iOS 16 and later, the button uses [UIKit’s pop-up indicator](https://developer.apple.com/documentation/uikit/uibutton/configuration-swift.struct/indicator-swift.property).
+On iOS 15, the same button displays a trailing SF Symbol for the chevrons.
+
 UIKit navigation reads `UISplitViewController.isCollapsed` when choosing the active column
 and applying queued page operations. Initial presentation callbacks can precede navigation
 state registration, so caching their answer can strand a phone destination in a hidden
