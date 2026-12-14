@@ -673,6 +673,7 @@ impl Piece for NativeRow {
         if let Some((labels, index)) = self.choice {
             // The dialog's pick, and dayscript's `select` on the row's id, arrive as the
             // row's selection.
+            with_tree(|t| t.set_probe_selected(node, usize::try_from(selected).ok()));
             let count = labels.len();
             cx.on(node, move |ev| {
                 if let day_spec::Event::SelectionChanged(i) = ev
@@ -686,6 +687,7 @@ impl Piece for NativeRow {
                 move || choice_now(&labels, index, true),
                 move |(choices, selected), _| {
                     with_tree(|t| {
+                        t.set_probe_selected(node, usize::try_from(*selected).ok());
                         t.patch(
                             node,
                             Box::new(RowPatch::Choice {

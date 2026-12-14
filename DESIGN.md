@@ -1354,6 +1354,10 @@ connectivity, sensors, clipboard, preferences, haptics, sound, wakelock, http, f
 keychain, biometrics, location, local notifications, permissions, downloads) and external parts
 such as auth, push and Bluetooth. [§15](#15-extensibility-pieces-parts-and-tweaks) has the extension model.
 
+On Android a settings choice row opens a native single-choice dialog. Its DayScript
+ID reports the zero-based selected index on creation and whenever the preference changes,
+so `assert_value` can verify both a saved choice and a subsequent `select`.
+
 A page can put optional content in `disclosure_group(title, || content)`. It starts
 collapsed, or takes a two-way boolean binding with `.expanded(binding)`. Opening
 builds the body in a child scope. Closing disposes it and releases its layout space.

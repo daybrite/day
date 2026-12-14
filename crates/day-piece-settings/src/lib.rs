@@ -3062,14 +3062,20 @@ pub mod conformance {
             .drive(move |d: Drive| {
                 let store = store.clone();
                 async move {
-                    d.select(day_core::id!(theme_picker).as_str(), 1).await?;
+                    let picker = day_core::id!(theme_picker);
+                    APPEARANCE.reset();
                     d.wait_idle().await?;
+                    d.assert_value(picker.as_str(), 2.0).await?;
+                    d.select(picker.as_str(), 1).await?;
+                    d.wait_idle().await?;
+                    d.assert_value(picker.as_str(), 1.0).await?;
                     d.check(
                         store.get("day.appearance").as_deref() == Some("dark"),
                         "dark not saved",
                     )?;
-                    d.select(day_core::id!(theme_picker).as_str(), 2).await?;
+                    d.select(picker.as_str(), 2).await?;
                     d.wait_idle().await?;
+                    d.assert_value(picker.as_str(), 2.0).await?;
                     d.check(
                         store.get("day.appearance").is_none(),
                         "System (the default) did not clear the key",
