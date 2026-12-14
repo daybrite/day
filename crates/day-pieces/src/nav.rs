@@ -3844,7 +3844,9 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     // stacks at every size (a pinned request, a toolkit that cannot split, the `nav_stack()` piece),
     // which a backend may take literally: nesting an adaptive container inside a pane is exactly
     // what breaks (docs/size-classes.md). `adaptive` carries whether it may morph at all.
-    let adaptive = requested.is_none();
+    // Both a presentation pin and the tabs-only style rule out the native
+    // tab-to-sidebar switch. A sidebar still collapses in compact windows.
+    let adaptive = requested.is_none() && style != NavStyle::Tabs;
     let lowered =
         if toolkit_drives && adaptive && can_tabs && adaptive_tabs && style != NavStyle::Sidebar {
             // The toolkit has an adaptive container that wears both chromes itself; iOS 18's
@@ -3861,7 +3863,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
             // puts a bar under every page and (below iOS 18, where there is no sidebar mode to
             // switch to) leaves it there.
             NavPresentation::Tabs
-        } else if toolkit_drives && adaptive && can_split && style != NavStyle::Tabs {
+        } else if toolkit_drives && adaptive && can_split {
             NavPresentation::Split
         } else {
             presentation

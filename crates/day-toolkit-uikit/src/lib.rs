@@ -17454,7 +17454,12 @@ mod imp {
                         // shipped what, and it degrades to a plain tab bar — an iOS 17 app's own
                         // shape — instead of dying, on any runtime that really lacks it.
                         if tabbar.respondsToSelector(objc2::sel!(setMode:)) {
-                            tabbar.setMode(objc2_ui_kit::UITabBarControllerMode::TabSidebar);
+                            let mode = if p.adaptive {
+                                objc2_ui_kit::UITabBarControllerMode::TabSidebar
+                            } else {
+                                objc2_ui_kit::UITabBarControllerMode::TabBar
+                            };
+                            tabbar.setMode(mode);
                         }
                         if let Some(root_vc) = &root_vc {
                             root_vc.addChildViewController(&tabbar);

@@ -4698,6 +4698,11 @@ async function boot(wasmUrl) {
     },
     exports: () => wasm,
   };
+  // wasm-bindgen's JavaScript (docs/extending.md "wasm-bindgen"), when a crate needs it: its import
+  // object joins `env`, and after instantiation it binds the instance and runs its start
+  // function before any Rust code here does. Loaded first, so a failure stops the boot with
+  // its own message.
+  const bindgen = window.__DAY_BINDGEN ? await import(window.__DAY_BINDGEN) : null;
   const starters = [];
   for (const url of window.__DAY_MODULES ?? []) {
     try {
@@ -4720,7 +4725,10 @@ async function boot(wasmUrl) {
   } catch {
     module = await WebAssembly.compile(await (await fetch(wasmUrl)).arrayBuffer());
   }
-  wasm = nonTailExports((await WebAssembly.instantiate(module, foreignStubs(module, { env }))).exports);
+  const imports = bindgen ? bindgen.__wbg_get_imports() : {};
+  imports.env = env;
+  const instance = await WebAssembly.instantiate(module, foreignStubs(module, imports));
+  wasm = nonTailExports(bindgen ? bindgen.__wbg_finalize_init(instance, module) : instance.exports);
   const resourcesReady = installResources();
   const started = Promise.all(starters.map(async ([url, start]) => {
     try {

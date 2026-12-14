@@ -93,8 +93,10 @@ pub fn build_web(
     cmd.env("RUSTFLAGS", rustflags);
     if profile == Profile::Release {
         // Debug symbols are most of a release wasm's bytes and no browser tool reads them
-        // from a stripped build; keep the shipped module small.
-        cmd.args(["--", "-Cstrip=symbols"]);
+        // from a stripped build; keep the shipped module small. Debug info goes here; the
+        // symbols go below once the build knows whether wasm-bindgen runs, because that strip
+        // also takes the `target_features` section wasm-bindgen reads.
+        cmd.args(["--", "-Cstrip=debuginfo"]);
     } else {
         // Debug keeps the `name` section (browser backtraces read it) but drops DWARF, which
         // no browser reads and which multiplies the module several times over; the page and
@@ -127,7 +129,18 @@ pub fn build_web(
     // with a hand-written browser half declares its own in `[package.metadata.day.web]`.
     let mut modules =
         crate::bridge::write_js(&dist, &crate::bridge::stage(project, "web", &["dom"]))?;
-    modules.extend(stage_web_modules(project, &dist)?);
+    let (crate_modules, bindgen) = stage_web_modules(project, &dist)?;
+    modules.extend(crate_modules);
+    // A crate that needs wasm-bindgen (docs/extending.md "wasm-bindgen") gets the matching CLI now,
+    // before the long compile, so a missing tool fails fast.
+    let bindgen = match bindgen {
+        Some(b) => Some((wasm_bindgen_tool(&b)?, b)),
+        None => None,
+    };
+    // The later `-C` wins. With wasm-bindgen, its `--remove-name-section` drops the symbols.
+    if profile == Profile::Release && bindgen.is_none() {
+        cmd.arg("-Cstrip=symbols");
+    }
     let mut css = HOST_CSS.to_string();
     if let Some(tint) = project.manifest.resolve(target.name).tint {
         css.push_str(&tint_css(tint));
@@ -299,10 +312,33 @@ pub fn build_web(
         ));
     }
 
-    std::fs::copy(&wasm, dist.join("app.wasm")).map_err(|e| format!("{}: {e}", wasm.display()))?;
+    let bindgen_js = dist.join(BINDGEN_JS);
+    if let Some((tool, b)) = &bindgen {
+        status(
+            "Binding",
+            &format!(
+                "wasm-bindgen {} (for {})",
+                b.version,
+                b.requested_by.join(", ")
+            ),
+        );
+        run_wasm_bindgen(
+            tool,
+            &wasm,
+            &cargo_dir.join("wasm-bindgen"),
+            &dist,
+            profile == Profile::Release,
+        )?;
+    } else {
+        std::fs::copy(&wasm, dist.join("app.wasm"))
+            .map_err(|e| format!("{}: {e}", wasm.display()))?;
+        if bindgen_js.exists() {
+            std::fs::remove_file(&bindgen_js).map_err(|e| format!("{BINDGEN_JS}: {e}"))?;
+        }
+    }
 
     // Bind browser-document URLs to the module that owns their bytes, including across tabs.
-    let module_bytes = std::fs::read(&wasm).map_err(|e| e.to_string())?;
+    let module_bytes = std::fs::read(dist.join("app.wasm")).map_err(|e| e.to_string())?;
     let bundle = day_process::sha256::Sha256::digest(&module_bytes)
         .iter()
         .fold(String::new(), |mut out, byte| {
@@ -310,9 +346,16 @@ pub fn build_web(
             out
         });
     let index = std::fs::read_to_string(dist.join("index.html")).map_err(|e| e.to_string())?;
+    let bindgen_url = if bindgen.is_some() {
+        format!("\"./{BINDGEN_JS}\"")
+    } else {
+        "null".to_string()
+    };
     std::fs::write(
         dist.join("index.html"),
-        index.replace("/*day:bundle*/ \"\"", &format!("{bundle:?}")),
+        index
+            .replace("/*day:bundle*/ \"\"", &format!("{bundle:?}"))
+            .replace("/*day:bindgen*/ null", &bindgen_url),
     )
     .map_err(|e| e.to_string())?;
 
@@ -652,14 +695,20 @@ fn attr_escape(s: &str) -> String {
 /// and return the module URLs for the shim to import (docs/web.md "Web modules"). One
 /// directory per crate is what lets a module name a sibling relative to itself, and keeps two
 /// crates' files apart. A crate that stops contributing loses its directory on the next build.
-fn stage_web_modules(project: &Project, dist: &Path) -> Result<Vec<String>, String> {
+/// Stage the crates' browser halves under `dist/modules/`, returning the module URLs the page
+/// imports and the wasm-bindgen run the build needs, if any crate asks for one.
+fn stage_web_modules(
+    project: &Project,
+    dist: &Path,
+) -> Result<(Vec<String>, Option<crate::pieces::WasmBindgen>), String> {
     let root = dist.join("modules");
     // The SQL worker used to be a host file at the dist root; day-sqlite-worker ships it now.
     let _ = std::fs::remove_file(dist.join("day-sql-worker.js"));
-    let contributions = crate::pieces::contributed_web(project)?;
+    let plan = crate::pieces::contributed_web(project)?;
+    let contributions = plan.crates;
     if contributions.is_empty() {
         let _ = std::fs::remove_dir_all(&root);
-        return Ok(Vec::new());
+        return Ok((Vec::new(), plan.wasm_bindgen));
     }
     let mut expected = std::collections::HashSet::new();
     let mut urls = Vec::new();
@@ -683,7 +732,149 @@ fn stage_web_modules(project: &Project, dist: &Path) -> Result<Vec<String>, Stri
         }
     }
     crate::pieces::prune_except(&root, &expected);
-    Ok(urls)
+    Ok((urls, plan.wasm_bindgen))
+}
+
+// ---------------------------------------------------------------------------
+// wasm-bindgen (docs/extending.md "wasm-bindgen"): for an app with a crate that reaches the browser
+// through wasm-bindgen, such as wgpu's WebGPU backend. The CLI binds the app's module, and the
+// shim loads the generated JavaScript beside its own imports, so Day's `env` imports and
+// wasm-bindgen's coexist in one module.
+// ---------------------------------------------------------------------------
+
+/// The generated JavaScript's name in `dist/`.
+const BINDGEN_JS: &str = "bindgen.js";
+
+/// The `wasm-bindgen` CLI for `b.version`: one on `PATH` of exactly that version, else Day's
+/// cached copy, installed there with `cargo install` the first time a version is needed. The
+/// CLI and the crate must match exactly; they agree on a private format.
+fn wasm_bindgen_tool(b: &crate::pieces::WasmBindgen) -> Result<PathBuf, String> {
+    let wanted = format!("wasm-bindgen {}", b.version);
+    let version_of = |tool: &Path| {
+        Command::new(tool)
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    if version_of(Path::new("wasm-bindgen")).as_deref() == Some(wanted.as_str()) {
+        return Ok(PathBuf::from("wasm-bindgen"));
+    }
+    let root = crate::git::cache_dir()?
+        .join("tools")
+        .join(format!("wasm-bindgen-{}", b.version));
+    let tool = root
+        .join("bin")
+        .join(format!("wasm-bindgen{}", std::env::consts::EXE_SUFFIX));
+    if version_of(&tool).as_deref() == Some(wanted.as_str()) {
+        return Ok(tool);
+    }
+    status(
+        "Installing",
+        &format!(
+            "wasm-bindgen-cli {} into {} (once per version; {} needs it)",
+            b.version,
+            root.display(),
+            b.requested_by.join(", ")
+        ),
+    );
+    let ok = Command::new("cargo")
+        .args(["install", "wasm-bindgen-cli", "--locked", "--version"])
+        .arg(format!("={}", b.version))
+        .arg("--root")
+        .arg(&root)
+        .status()
+        .map_err(|e| format!("cargo install wasm-bindgen-cli: {e}"))?
+        .success();
+    if !ok || version_of(&tool).as_deref() != Some(wanted.as_str()) {
+        return Err(format!(
+            "could not install wasm-bindgen-cli {}, which {} needs; install it yourself with \
+             `cargo install wasm-bindgen-cli --locked --version ={}` so that `wasm-bindgen` on \
+             PATH reports that version",
+            b.version,
+            b.requested_by.join(", "),
+            b.version
+        ));
+    }
+    Ok(tool)
+}
+
+/// Bind `wasm` into `dist/app.wasm` and `dist/bindgen.js`, through `work` for wasm-bindgen's
+/// own output. A release build loses the name section, as the build without wasm-bindgen does.
+fn run_wasm_bindgen(
+    tool: &Path,
+    wasm: &Path,
+    work: &Path,
+    dist: &Path,
+    release: bool,
+) -> Result<(), String> {
+    if work.exists() {
+        std::fs::remove_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
+    }
+    let mut cmd = Command::new(tool);
+    cmd.arg(wasm).arg("--out-dir").arg(work).args([
+        "--target",
+        "web",
+        "--no-typescript",
+        "--out-name",
+        "app",
+    ]);
+    if release {
+        cmd.arg("--remove-name-section");
+    }
+    let ok = cmd
+        .status()
+        .map_err(|e| format!("{}: {e}", tool.display()))?
+        .success();
+    if !ok {
+        return Err("wasm-bindgen failed — see its output above".to_string());
+    }
+    let js = std::fs::read_to_string(work.join("app.js")).map_err(|e| format!("app.js: {e}"))?;
+    std::fs::write(dist.join(BINDGEN_JS), adapt_bindgen_js(&js)?)
+        .map_err(|e| format!("{BINDGEN_JS}: {e}"))?;
+    std::fs::copy(work.join("app_bg.wasm"), dist.join("app.wasm"))
+        .map_err(|e| format!("app_bg.wasm: {e}"))?;
+    Ok(())
+}
+
+/// Shape wasm-bindgen's `--target web` JavaScript for the shim, which instantiates the module
+/// itself. The generated file imports the module's `env` imports as an ES module named `env`,
+/// which no browser can resolve; the shim supplies `env`, so those imports and the entries that
+/// name them go. The shim also needs the two functions the generated loader uses internally:
+/// the import object, and the step that binds the instance and runs wasm-bindgen's start.
+fn adapt_bindgen_js(js: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(js.len());
+    for line in js.split_inclusive('\n') {
+        let t = line.trim();
+        let env_import = t.starts_with("import * as ")
+            && (t.ends_with("from \"env\"") || t.ends_with("from \"env\";"));
+        let env_entry = t.starts_with("\"env\": import") && t.ends_with(',');
+        if !env_import && !env_entry {
+            out.push_str(line);
+        }
+    }
+    for needed in [
+        "function __wbg_get_imports(",
+        "function __wbg_finalize_init(",
+    ] {
+        if !out.contains(needed) {
+            return Err(format!(
+                "this wasm-bindgen's JavaScript has no `{needed}…)`; the web build knows the \
+                 loader of wasm-bindgen 0.2.130 and its neighbors"
+            ));
+        }
+    }
+    if out.contains("from \"env\"") || out.contains("from 'env'") {
+        return Err(
+            "wasm-bindgen's JavaScript still imports `env` in a form the web build does \
+                    not recognize"
+                .to_string(),
+        );
+    }
+    out.push_str("\n// Added by day build: the shim instantiates the module itself.\n");
+    out.push_str("export { __wbg_get_imports, __wbg_finalize_init };\n");
+    Ok(out)
 }
 
 /// Every file under `dist` as `(relative path with '/' separators, bytes)`, sorted by path:
@@ -1570,6 +1761,27 @@ mod home_screen_tests {
         let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["assets/images/a.png", "index.html"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bindgen_js_loses_its_env_imports_and_exports_the_loader_steps() {
+        // The shape wasm-bindgen 0.2.130 writes for a module with `env` imports.
+        let js = "import * as import1 from \"env\"\nimport * as import2 from \"env\"\n\
+                  function __wbg_get_imports() {\n    const import0 = {};\n    return {\n        \
+                  __proto__: null,\n        \"./app_bg.js\": import0,\n        \
+                  \"env\": import1,\n        \"env\": import2,\n    };\n}\n\
+                  function __wbg_finalize_init(instance, module) {}\n\
+                  export { initSync, __wbg_init as default };\n";
+        let out = super::adapt_bindgen_js(js).unwrap();
+        assert!(!out.contains("env"), "{out}");
+        assert!(out.contains("\"./app_bg.js\": import0,"));
+        assert!(out.ends_with("export { __wbg_get_imports, __wbg_finalize_init };\n"));
+
+        // A loader without the steps the shim calls is refused, not shipped half-working.
+        assert!(super::adapt_bindgen_js("export default 1;\n").is_err());
+        // So is an `env` import in a form the adaptation does not know.
+        let odd = format!("{js}import {{ x }} from 'env';\n");
+        assert!(super::adapt_bindgen_js(&odd).is_err());
     }
 
     #[test]

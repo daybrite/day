@@ -3268,7 +3268,8 @@ custom-backend hook from the shim's `crypto.getRandomValues` import (entropy for
 without wasm-bindgen), and the shim + day-sql worker satisfy import modules besides `env`
 (a dependency's UNREACHED wasm-bindgen placeholders — chrono's default `wasmbind`, dragged in
 by feed parsers) with throw-on-call stubs, so instantiation survives and only an actual call
-into the missing runtime fails, diagnosably. One known limit: a DEBUG persistence app can
+into the missing runtime fails, diagnosably. A crate that needs the runtime for real asks for a
+wasm-bindgen run (2026-12, [§15.2](#152-package-layout-and-aggregation)). One known limit: a DEBUG persistence app can
 exhaust WebKit's machine stack opening its store (unoptimized SQLite frames; Chromium copes,
 release fits everywhere) — scripted WebKit runs build `--profile release`, as CI always has.
 
@@ -3573,6 +3574,16 @@ pre-reserved spec hooks did their job: it landed later as a defaulted duty with 
 change. `scroll(column(each(…)))` remains the honest choice for small collections.
 
 ### §10.5 Navigation and presentation
+
+`NavStyle::Tabs` pins the tab bar at every width. Like a direct presentation pin,
+it clears `NavProps::adaptive` when Day builds the host. UIKit uses this bit to
+choose between tab-only and sidebar-adaptable modes on controllers supporting
+`setMode:`. A tab can therefore contain its own list and detail panes without
+offering a second sidebar for choosing tabs. Automatic navigation keeps the adaptive
+mode. Older systems retain the classic tab controller and the same selection and
+page lifetimes. See `automatic_is_the_default_style` and
+`a_pinned_tab_bar_still_draws_on_a_desktop_idiom` in the
+[mock navigation suite](crates/day-pieces/tests/mock_e2e.rs).
 
 The [root title preference](docs/navigation.md#navigation-title-size) belongs to the
 navigation host. `Nav::title_mode` and `NavStack::title_mode` accept a constant, a signal or a
@@ -5039,6 +5050,8 @@ assets = ["web"]                           # data-asset dirs staged into every a
 modules = ["web/day-sql.js"]               # ES modules the web-dom host page imports before it
                                            # instantiates the app (docs/web.md "Web modules")
 files = ["web/day-sql-worker.js"]          # staged beside them, for the modules to load
+wasm-bindgen = true                        # the crate needs the wasm-bindgen runtime; `day build`
+                                           # binds the app's module (docs/extending.md "wasm-bindgen")
 
 [package.metadata.day.permissions]
 uses = ["camera"]                          # PORTABLE permissions this crate needs (docs/permissions.md)
@@ -5078,6 +5091,16 @@ value = "ffmpeg"
 > wasm imports, and `start(rt, module)` gets the compiled app module and is awaited before the
 > app's entry point. day-sqlite-worker is the first user; the SQL channel and worker script moved
 > out of day-cli's host page into it ([docs/web.md](docs/web.md)).
+
+> [!NOTE]
+> **wasm-bindgen on request (2026-12).** A crate that sets `wasm-bindgen = true` in
+> `[package.metadata.day.web]` makes `day build -t web-dom` run the wasm-bindgen CLI (the exact
+> version of the resolved `wasm-bindgen` crate, from `PATH` or installed once into the CLI's
+> cache under `tools/`) over the app's module. The generated loader is staged as `bindgen.js`
+> with its `env` imports removed, `window.__DAY_BINDGEN` names it, and the shim merges its
+> import object with `env` and calls its finish step after instantiation. Apps without the key
+> build exactly as before. The first user is day-piece-gpu-surface's wgpu companion (WebGPU in
+> the browser) ([docs/extending.md](docs/extending.md)).
 
 > [!NOTE]
 > **Localized reasons (2026-09).** A reason is a catalog message (`permission_<name>` in

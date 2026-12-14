@@ -596,6 +596,8 @@ pub struct MockWidget {
     /// assert which of the four a morph landed on. `flag` carries only split-ness, which cannot
     /// tell `Tabs` from `Rail` from `Stack`; both are kept because the older tests read `flag`.
     pub presentation: Option<day_spec::props::NavPresentation>,
+    /// Whether the native container may switch presentations as its window resizes.
+    pub nav_adaptive: bool,
     /// The resident detail page index a `NavPatch::Select` last chose (docs/navigation.md).
     /// `None` until the host is asked to select one, which only happens in a presentation whose
     /// rows are chrome; a stacked host pushes and pops instead.
@@ -2144,6 +2146,7 @@ impl Toolkit for MockToolkit {
         } else if let Some(p) = props.downcast_ref::<NavProps>() {
             w.text.clone_from(&p.title);
             w.nav_title_mode = p.title_mode;
+            w.nav_adaptive = p.adaptive;
             w.flag = p.presentation.is_split();
             w.presentation = Some(p.presentation);
             // The content-list pane's realize-time state, so a test can see the shape the host

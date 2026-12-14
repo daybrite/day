@@ -138,6 +138,9 @@ pub(crate) struct Package {
     dependencies: Vec<PackageDependency>,
     id: String,
     pub(crate) name: String,
+    /// The resolved version, as `cargo metadata` reports it.
+    #[serde(default)]
+    pub(crate) version: String,
     pub(crate) manifest_path: String,
     #[serde(default)]
     pub(crate) metadata: Option<serde_json::Value>,
@@ -904,6 +907,29 @@ struct WebMeta {
     /// script, a data file.
     #[serde(default)]
     files: Vec<String>,
+    /// The crate reaches the browser through wasm-bindgen (wgpu's WebGPU backend does), so the
+    /// build runs the wasm-bindgen CLI over the app's module and the page loads its JavaScript.
+    #[serde(default, rename = "wasm-bindgen")]
+    wasm_bindgen: bool,
+}
+
+/// What the app's web build needs from its dependencies' `[package.metadata.day.web]` tables.
+#[derive(Debug, PartialEq, Default)]
+pub(crate) struct WebPlan {
+    /// The browser halves to stage, sorted by crate name.
+    pub crates: Vec<WebContribution>,
+    /// Set when some crate declares `wasm-bindgen = true`.
+    pub wasm_bindgen: Option<WasmBindgen>,
+}
+
+/// The wasm-bindgen run a web build needs.
+#[derive(Debug, PartialEq)]
+pub(crate) struct WasmBindgen {
+    /// The `wasm-bindgen` crate version the build resolved. The CLI must be this exact version,
+    /// because the two agree on a private format.
+    pub version: String,
+    /// The crates that asked for it, sorted, for messages.
+    pub requested_by: Vec<String>,
 }
 
 /// One crate's browser half, as declared in `[package.metadata.day.web]`.
@@ -917,12 +943,13 @@ pub(crate) struct WebContribution {
     pub files: Vec<std::path::PathBuf>,
 }
 
-/// Every browser half the app's dependency closure declares, sorted by crate name.
+/// Every browser half the app's dependency closure declares, sorted by crate name, and whether
+/// the build needs wasm-bindgen.
 ///
 /// The closure is the wasm target's, not every platform's: an app that keeps a crate out of
 /// its web build with a `cfg(not(target_arch = "wasm32"))` dependency table does not link that
 /// crate's wasm half, so the page must not import its browser half either.
-pub(crate) fn contributed_web(project: &Project) -> Result<Vec<WebContribution>, String> {
+pub(crate) fn contributed_web(project: &Project) -> Result<WebPlan, String> {
     let mut features = vec!["dom".to_string()];
     features.extend(feature_union(project, "dom"));
     let refs: Vec<&str> = features.iter().map(String::as_str).collect();
@@ -936,9 +963,10 @@ pub(crate) fn contributed_web(project: &Project) -> Result<Vec<WebContribution>,
 
 /// A declaration that cannot be staged fails the build here. The page would otherwise meet it
 /// as a wasm import nobody supplies, and refuse to start with nothing naming the crate.
-fn web_contributions(meta: &Metadata) -> Result<Vec<WebContribution>, String> {
+fn web_contributions(meta: &Metadata) -> Result<WebPlan, String> {
     let reachable = closure(meta);
     let mut out = Vec::new();
+    let mut bindgen_requests = Vec::new();
     for pkg in meta.packages.iter().filter(|p| reachable.contains(&p.id)) {
         let Some(table) = pkg
             .metadata
@@ -986,6 +1014,9 @@ fn web_contributions(meta: &Metadata) -> Result<Vec<WebContribution>, String> {
         };
         let modules = resolve("modules", &declared.modules)?;
         let files = resolve("files", &declared.files)?;
+        if declared.wasm_bindgen {
+            bindgen_requests.push(pkg.name.clone());
+        }
         if !modules.is_empty() || !files.is_empty() {
             out.push(WebContribution {
                 krate: pkg.name.clone(),
@@ -995,7 +1026,31 @@ fn web_contributions(meta: &Metadata) -> Result<Vec<WebContribution>, String> {
         }
     }
     out.sort_by(|a, b| a.krate.cmp(&b.krate));
-    Ok(out)
+    let wasm_bindgen = if bindgen_requests.is_empty() {
+        None
+    } else {
+        bindgen_requests.sort();
+        let version = meta
+            .packages
+            .iter()
+            .find(|p| p.name == "wasm-bindgen" && reachable.contains(&p.id))
+            .map(|p| p.version.clone())
+            .ok_or_else(|| {
+                format!(
+                    "{} declare[s] `wasm-bindgen = true` in [package.metadata.day.web], but the \
+                     app's web build has no wasm-bindgen crate",
+                    bindgen_requests.join(", ")
+                )
+            })?;
+        Some(WasmBindgen {
+            version,
+            requested_by: bindgen_requests,
+        })
+    };
+    Ok(WebPlan {
+        crates: out,
+        wasm_bindgen,
+    })
 }
 
 /// Every `[package.metadata.day.permissions].uses` in the app's dependency closure, as
@@ -3016,13 +3071,14 @@ mod tests {
         };
         // The unreachable crate's table is never read, missing file and all.
         assert_eq!(
-            collect(&data).unwrap(),
+            collect(&data).unwrap().crates,
             [super::WebContribution {
                 krate: "engine".into(),
                 modules: vec![tmp.join("engine/web/page.js")],
                 files: vec![tmp.join("engine/web/worker.js")],
             }]
         );
+        assert_eq!(collect(&data).unwrap().wasm_bindgen, None);
 
         let web = "/packages/1/metadata/day/web";
         *data.pointer_mut(&format!("{web}/modules/0")).unwrap() = "web/gone.js".into();
@@ -3043,6 +3099,36 @@ mod tests {
 
         *data.pointer_mut(web).unwrap() = serde_json::json!({"scripts":[]});
         assert!(collect(&data).unwrap_err().contains("invalid"));
+
+        // wasm-bindgen: asked for with nothing to bind is an error; with the crate in the
+        // closure, the plan names its exact version.
+        *data.pointer_mut(web).unwrap() = serde_json::json!({"wasm-bindgen": true});
+        assert!(
+            collect(&data)
+                .unwrap_err()
+                .contains("no wasm-bindgen crate")
+        );
+        data["packages"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!(
+                {"id":"wb", "name":"wasm-bindgen", "version":"0.2.127",
+                 "manifest_path":manifest("wasm-bindgen")}
+            ));
+        data["resolve"]["nodes"][1]["deps"] = serde_json::json!([{"pkg":"wb"}]);
+        data["resolve"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"id":"wb", "deps":[]}));
+        let plan = collect(&data).unwrap();
+        assert!(plan.crates.is_empty(), "the flag alone stages no files");
+        assert_eq!(
+            plan.wasm_bindgen,
+            Some(super::WasmBindgen {
+                version: "0.2.127".into(),
+                requested_by: vec!["engine".into()],
+            })
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

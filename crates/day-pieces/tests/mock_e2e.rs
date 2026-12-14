@@ -9118,6 +9118,7 @@ fn automatic_is_the_default_style() {
     let sel = Signal::new("one".to_string());
     let probe = boot(move || adaptive_selector(sel, None));
     assert_eq!(presentation_of(&probe), Some(NP::Tabs));
+    assert!(probe.find_by_kind("day.nav")[0].1.nav_adaptive);
     assert_eq!(
         sel.get_untracked(),
         "one",
@@ -9417,6 +9418,7 @@ fn a_pinned_tab_bar_still_draws_on_a_desktop_idiom() {
         move || adaptive_selector(sel, Some(NavStyle::Tabs)),
     );
     assert_eq!(presentation_of(&probe), Some(NP::Tabs), "pinned wins");
+    assert!(!probe.find_by_kind("day.nav")[0].1.nav_adaptive);
 }
 
 /// Switching sections repeatedly must keep working. A split host tears the old detail down and

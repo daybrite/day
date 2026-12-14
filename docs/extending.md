@@ -629,6 +629,34 @@ reports that it could not start.
 [day-sqlite-worker](persistence.md#the-web) is the reference: its module supplies the
 `day_sql_*` imports and starts the SQL worker.
 
+#### wasm-bindgen
+
+Day's web build has no wasm-bindgen runtime of its own. A crate that reaches the browser
+through a wasm-bindgen library, such as wgpu's WebGPU backend, asks for one:
+
+```toml
+[package.metadata.day.web]
+wasm-bindgen = true
+```
+
+When any crate in the web build sets it, `day build -t web-dom` runs the wasm-bindgen CLI over
+the app's module after cargo, and the page loads the generated JavaScript as `bindgen.js`. The
+shim adds wasm-bindgen's imports to its own before instantiation and lets wasm-bindgen finish
+its setup before the app's entry point runs, so Day's imports and wasm-bindgen's work side by
+side in one module.
+
+The CLI must be the exact version of the `wasm-bindgen` crate the build resolved. Day uses a
+`wasm-bindgen` on `PATH` of that version if there is one. Otherwise it installs that version
+with `cargo install` into its cache (`tools/wasm-bindgen-<version>` under `$XDG_CACHE_HOME/day`,
+or the platform's cache directory), once per version. If a crate sets the key but nothing in the
+build depends on `wasm-bindgen`, the build fails and names the crate.
+
+Without the key, a dependency's unused wasm-bindgen imports are filled with stubs that throw when
+called, as before. Those stubs also serve a second instance of the module that a web module
+starts itself: day-persistence's SQL worker runs the app's module without wasm-bindgen's
+JavaScript, so code that runs in that worker must not call into wasm-bindgen. [day-piece-gpu-surface](https://github.com/daybrite/day-piece-gpu-surface)'s
+wgpu companion is the first crate to set it.
+
 ### The Android bridging contract
 
 These are the guarantees a part or piece can rely on when its Rust calls its Java sidecar (all

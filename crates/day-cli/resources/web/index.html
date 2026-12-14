@@ -19,6 +19,10 @@
        declare in [package.metadata.day.web], imported by shim.js before instantiation. Empty
        in an app whose crates ship no browser half. -->
   <script>window.__DAY_MODULES = [/*day:modules*/];</script>
+  <!-- wasm-bindgen's JavaScript (docs/extending.md "wasm-bindgen"), for an app with a crate that
+       declares `wasm-bindgen = true`: the shim merges its imports with its own before
+       instantiation. null in every other app. -->
+  <script>window.__DAY_BINDGEN = /*day:bindgen*/ null;</script>
   <script type="module">
     import { start } from './shim.js';
     /*day:startup*/start('app.wasm');
