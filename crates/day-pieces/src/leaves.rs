@@ -903,6 +903,7 @@ pub fn link<M>(text: impl IntoText<M>, url: impl Into<String>) -> Label {
 
 #[must_use]
 pub struct Button {
+    content: Option<AnyPiece>,
     title: TextSource,
     icon: Reactive<Option<day_spec::Icon>>,
     icon_only: bool,
@@ -918,6 +919,7 @@ pub struct Button {
 
 pub fn button<M>(title: impl IntoText<M>) -> Button {
     Button {
+        content: None,
         title: title.into_text(),
         icon: Reactive::Const(None),
         icon_only: false,
@@ -932,6 +934,14 @@ pub fn button<M>(title: impl IntoText<M>) -> Button {
 
 #[day_macros::builder(ButtonBuilder)]
 impl Button {
+    /// Size this button to custom artwork or a layout. The title remains its
+    /// accessible name. Supply only passive content and put separate actions
+    /// beside this button. Content replaces the standard icon and styling.
+    pub fn content(mut self, visual: impl Piece) -> Self {
+        self.content = Some(visual.any());
+        self
+    }
+
     /// Show a platform symbol. A signal or closure updates it without replacing the button.
     pub fn icon<M>(mut self, symbol: impl IntoReactive<day_spec::Symbol, M>) -> Self {
         let symbol = symbol.into_reactive();
@@ -1051,8 +1061,80 @@ impl Button {
     }
 }
 
+struct ButtonLayout;
+impl Layout for ButtonLayout {
+    fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], proposal: Proposal) -> Size {
+        children
+            .first()
+            .map_or(Size::ZERO, |&visual| cx.measure_child(visual, proposal))
+    }
+    fn place(&self, cx: &mut dyn LayoutOps, children: &[RNode], bounds: Rect) {
+        for &child in children {
+            cx.place_child(child, Rect::from_size(bounds.size));
+        }
+    }
+}
+
+impl Button {
+    fn build_content(mut self, visual: AnyPiece, cx: &mut BuildCx) -> RNode {
+        // A control owns the entire hit region. Keep the visual subtree out of
+        // accessibility traversal and size the control after measuring the artwork.
+        let name = std::mem::replace(&mut self.title, TextSource::Static(String::new()));
+        self.native_style = ButtonStyleSpec::Plain;
+        self.tint = None;
+        self.icon = Reactive::Const(None);
+        self.icon_only = false;
+        self.destructive = false;
+        let enabled = self.enabled.clone();
+        // Report selection through accessibility. A native selected style (for
+        // example UIKit's filled configuration) would cover the artwork.
+        let selected = std::mem::replace(&mut self.selected, Reactive::Const(false));
+        let pressed = day_reactive::Signal::new(false);
+        let outer = cx.native(
+            kinds::CONTAINER,
+            &ContainerProps::default(),
+            Rc::new(ButtonLayout),
+            Flex::default(),
+            Boundary::No,
+        );
+        cx.under(outer, |cx| {
+            visual
+                .opacity(move || {
+                    if !enabled.get() {
+                        0.45
+                    } else if pressed.get() {
+                        0.65
+                    } else {
+                        1.
+                    }
+                })
+                .a11y(A11yBuilder::hidden)
+                .build(cx);
+            let native = piece_fn(move |cx| self.build_native(cx, true))
+                .a11y(move |a| {
+                    a.role(Role::Button)
+                        .label(name)
+                        .selected(move || selected.get())
+                })
+                .on_pressed(move |down| pressed.set_if_changed(down))
+                .build(cx);
+            with_tree(|t| t.set_element_target(outer, native));
+        });
+        outer
+    }
+}
+
 impl Piece for Button {
-    fn build(self, cx: &mut BuildCx) -> RNode {
+    fn build(mut self, cx: &mut BuildCx) -> RNode {
+        if let Some(visual) = self.content.take() {
+            return self.build_content(visual, cx);
+        }
+        self.build_native(cx, false)
+    }
+}
+
+impl Button {
+    fn build_native(self, cx: &mut BuildCx, custom_content: bool) -> RNode {
         let initial = self.title.initial();
         // A tint is the most specific style ask, so it wins over bordered/prominent.
         let style = match &self.tint {
@@ -1062,6 +1144,7 @@ impl Piece for Button {
         let node = cx.leaf(
             kinds::BUTTON,
             &ButtonProps {
+                custom_content,
                 title: initial.clone(),
                 icon: self.icon.get_untracked(),
                 icon_only: self.icon_only,

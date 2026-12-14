@@ -3493,15 +3493,28 @@ mod imp {
     /// strip over a gray page. The hairline belongs to the scrolled state alone, where it
     /// says content has gone under the bar, and from iOS 26 the system draws none at all.
     fn configure_navigation_bar(bar: &UINavigationBar, mtm: MainThreadMarker) {
+        let (appearance, edge) =
+            navigation_appearances(mtm, &UIColor::systemGroupedBackgroundColor());
+        bar.setStandardAppearance(&appearance);
+        bar.setCompactAppearance(Some(&appearance));
+        bar.setScrollEdgeAppearance(Some(&edge));
+        bar.setCompactScrollEdgeAppearance(Some(&edge));
+        bar.setTranslucent(false);
+    }
+
+    fn navigation_appearances(
+        mtm: MainThreadMarker,
+        color: &UIColor,
+    ) -> (
+        Retained<UINavigationBarAppearance>,
+        Retained<UINavigationBarAppearance>,
+    ) {
         let appearance = UINavigationBarAppearance::new(mtm);
         appearance.configureWithOpaqueBackground();
-        // A dynamic system color follows both system appearance and a window theme override.
-        appearance.setBackgroundColor(Some(&UIColor::systemGroupedBackgroundColor()));
+        appearance.setBackgroundColor(Some(color));
         if os_at_least(26) {
             appearance.setShadowColor(None);
         }
-        bar.setStandardAppearance(&appearance);
-        bar.setCompactAppearance(Some(&appearance));
         // From iOS 26 UIKit draws the large title inside the scroll view, behind the bar, so an
         // opaque bar at the scroll edge paints over it and the list's top shows an empty band.
         // A transparent scroll-edge bar is the system's own look there.
@@ -3510,12 +3523,10 @@ mod imp {
             edge.configureWithTransparentBackground();
         } else {
             edge.configureWithOpaqueBackground();
-            edge.setBackgroundColor(Some(&UIColor::systemGroupedBackgroundColor()));
+            edge.setBackgroundColor(Some(color));
             edge.setShadowColor(None);
         }
-        bar.setScrollEdgeAppearance(Some(&edge));
-        bar.setCompactScrollEdgeAppearance(Some(&edge));
-        bar.setTranslucent(false);
+        (appearance, edge)
     }
 
     /// A window without a navigation host lends its content holder to a single native
@@ -6078,8 +6089,8 @@ mod imp {
     }
 
     // Set the page's mode before UIKit installs its item. Keep large titles enabled
-    // on the bar: each pushed page explicitly opts out, including in a collapsed split.
-    fn root_title_mode(
+    // on the bar. Each pushed page chooses its own display mode, even in a collapsed split.
+    fn apply_title_mode(
         page: &UIViewController,
         nav: &DayNavController,
         primary: Option<&DayNavController>,
@@ -6174,6 +6185,7 @@ mod imp {
     }
 
     struct NavPageIvars {
+        content_only: Cell<bool>,
         node: NodeId,
         immersive: bool,
     }
@@ -6371,7 +6383,11 @@ mod imp {
 
     impl DayNavPageView {
         fn new(mtm: MainThreadMarker, node: NodeId, immersive: bool) -> Retained<Self> {
-            let this = Self::alloc(mtm).set_ivars(NavPageIvars { node, immersive });
+            let this = Self::alloc(mtm).set_ivars(NavPageIvars {
+                node,
+                immersive,
+                content_only: Cell::new(false),
+            });
             // SAFETY: `this` is a fresh DayNavPageView with ivars set; UIView's `init` takes no
             // arguments and returns the initialized view.
             let v: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -8544,6 +8560,9 @@ mod imp {
 
     fn first_content_scroll(view: &UIView, depth: usize) -> Option<Retained<UIScrollView>> {
         if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
+            if DayScrollDelegate::of(scroll).is_some_and(|d| d.ivars().horizontal) {
+                return None;
+            }
             return Some(scroll.retain());
         }
         if depth == 0 {
@@ -8610,6 +8629,12 @@ mod imp {
                     let _: () = msg_send![super(self), viewWillAppear: animated];
                 }
                 if let Some(nav) = self.navigationController() {
+                    let content_only = self.viewIfLoaded().is_some_and(|v|
+                        v.downcast_ref::<DayNavPageView>().is_some_and(|page| page.ivars().content_only.get())
+                    );
+                    if content_only || nav.isNavigationBarHidden() {
+                        nav.setNavigationBarHidden_animated(content_only, animated);
+                    }
                     let bar = nav.navigationBar();
                     if immersive_page(self) {
                         let appearance = UINavigationBarAppearance::new(self.mtm());
@@ -13452,7 +13477,13 @@ mod imp {
             sv.addSubview(&content);
             content
         });
-        if p.track_offset || p.track_phase || interval.is_some() || zoom_content.is_some() {
+        // The title search must also recognize an unobserved horizontal carousel.
+        if p.horizontal
+            || p.track_offset
+            || p.track_phase
+            || interval.is_some()
+            || zoom_content.is_some()
+        {
             let delegate = DayScrollDelegate::alloc(mtm).set_ivars(ScrollIvars {
                 node: id,
                 horizontal: p.horizontal,
@@ -17653,6 +17684,7 @@ mod imp {
                         return placeholder_view(kind);
                     };
                     let outer = DayNavPageView::new(mtm, id, p.immersive);
+                    outer.ivars().content_only.set(p.style.content_only);
                     let content = UIView::new(mtm);
                     outer.addSubview(&content);
                     // SAFETY: DayPageVC has no ivars; UIViewController's `init` on the fresh
@@ -17661,6 +17693,24 @@ mod imp {
                         Retained::into_super(unsafe { msg_send![DayPageVC::alloc(mtm), init] });
                     vc.setView(Some(&outer));
                     vc.setTitle(Some(&NSString::from_str(&p.title)));
+                    if p.style.title_mode == day_spec::props::NavTitleMode::Large {
+                        vc.navigationItem().setLargeTitleDisplayMode(
+                            objc2_ui_kit::UINavigationItemLargeTitleDisplayMode::Always,
+                        );
+                    }
+                    if let Some(ink) = p.style.background {
+                        let color = uiink(ink);
+                        outer.setBackgroundColor(Some(&color));
+                        content.setBackgroundColor(Some(&color));
+                        if !p.immersive {
+                            let (bar, edge) = navigation_appearances(mtm, &color);
+                            let item = vc.navigationItem();
+                            item.setStandardAppearance(Some(&bar));
+                            item.setScrollEdgeAppearance(Some(&edge));
+                            item.setCompactAppearance(Some(&bar));
+                            item.setCompactScrollEdgeAppearance(Some(&edge));
+                        }
+                    }
                     let handle = view_of(&content);
                     PAGE_VCS.with(|m| m.borrow_mut().insert(ptr_of(&handle), vc));
                     NAV_PAGES.with(|set| set.borrow_mut().insert(ptr_of(&handle)));
@@ -18891,7 +18941,7 @@ mod imp {
                         // transition and wedges the navigation controller.
                         match act {
                             Act::TitleMode(page, nav, primary, mode) => {
-                                root_title_mode(&page, &nav, primary.as_deref(), mode);
+                                apply_title_mode(&page, &nav, primary.as_deref(), mode);
                                 settle_root_title(&page);
                             }
                             Act::Title(vc, t) => {
@@ -19567,15 +19617,25 @@ mod imp {
                 }
                 if state.root_page.is_none() {
                     state.root_page = Some(vc.clone());
-                    root_title_mode(
+                    apply_title_mode(
                         &vc,
                         &state.nav,
                         state.split.as_ref().map(|p| &*p.primary_nav),
                         state.title_mode,
                     );
                 } else {
-                    vc.navigationItem().setLargeTitleDisplayMode(
-                        objc2_ui_kit::UINavigationItemLargeTitleDisplayMode::Never,
+                    let mode = if vc.navigationItem().largeTitleDisplayMode()
+                        == objc2_ui_kit::UINavigationItemLargeTitleDisplayMode::Always
+                    {
+                        day_spec::props::NavTitleMode::Large
+                    } else {
+                        day_spec::props::NavTitleMode::Inline
+                    };
+                    apply_title_mode(
+                        &vc,
+                        &state.nav,
+                        state.split.as_ref().map(|p| &*p.primary_nav),
+                        mode,
                     );
                 }
                 if is_sidebar && let Some(parts) = state.split.as_ref() {

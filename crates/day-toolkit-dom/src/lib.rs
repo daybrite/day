@@ -453,6 +453,7 @@ fn apply_button_style(el: u32, style: ButtonStyleSpec) {
     class(el, "bordered", false);
     class(el, "tinted", false);
     class(el, "compact", false);
+    class(el, "plain", false);
     match style {
         ButtonStyleSpec::Prominent => class(el, "prominent", true),
         ButtonStyleSpec::Bordered => class(el, "bordered", true),
@@ -482,7 +483,8 @@ fn apply_button_style(el: u32, style: ButtonStyleSpec) {
             );
             class(el, "tinted", true);
         }
-        ButtonStyleSpec::Automatic | ButtonStyleSpec::Plain => {}
+        ButtonStyleSpec::Plain => class(el, "plain", true),
+        ButtonStyleSpec::Automatic => {}
     }
 }
 
@@ -2741,6 +2743,7 @@ impl Toolkit for Dom {
                     text(el, &p.title);
                 }
                 apply_button_style(el, p.style);
+                class(el, "custom-content", p.custom_content);
                 set_button_selected(el, p.selected);
                 if !p.enabled {
                     attr(el, "disabled", "-");

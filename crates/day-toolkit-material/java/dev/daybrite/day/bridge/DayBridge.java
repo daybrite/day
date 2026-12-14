@@ -4678,8 +4678,12 @@ public final class DayBridge extends DayRuntime {
         }
     }
 
-    public static View makeNavPage(final long id, boolean immersive) {
+    public static View makeNavPage(final long id, boolean immersive, boolean large,
+                                   boolean contentOnly, boolean hasColor, int color) {
         DayFixed page = new DayFixed(ctx);
+        page.largePageTitle = large;
+        page.contentOnly = contentOnly;
+        if (hasColor) page.setBackgroundColor(color);
         page.immersivePage = immersive;
         page.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override public void onLayoutChange(View v, int l, int t, int r, int b,

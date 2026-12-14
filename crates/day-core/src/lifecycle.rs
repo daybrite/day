@@ -30,8 +30,8 @@ day_reactive::tls_slots! {
         RefCell::new(std::collections::HashSet::new());
 }
 
-/// `DidExit` was delivered (it is delivered once). Process-global rather than thread-local:
-/// the delivery from `atexit` can run after the thread-locals are gone.
+/// `DidExit` was delivered for this launch. Process-global because
+/// delivery from `atexit` can run after the thread-locals are gone.
 static EXITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// What the exit line names: the app's display name, its version, and when it launched.
 /// Process-global for the same reason.
@@ -247,6 +247,10 @@ pub fn resident_memory() -> Option<u64> {
 pub fn reset_handlers() {
     HANDLERS.with(|h| h.borrow_mut().clear());
     WARNED.with(|w| w.borrow_mut().clear());
+    // Android can finish the last activity and later launch a fresh one on
+    // the same UI thread. The new mount gets its own tasks and exit delivery.
+    EXITED.store(false, std::sync::atomic::Ordering::SeqCst);
+    crate::present::resume_tasks_after_remount();
 }
 
 /// Register `f` to run whenever the app reaches `phase`. Handlers run in registration order, in a
@@ -395,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn did_exit_runs_its_handlers_once() {
+    fn did_exit_runs_once_per_mount_and_new_tasks_survive_relaunch() {
         thread_local! {
             static N: Cell<u32> = const { Cell::new(0) };
         }
@@ -407,7 +411,25 @@ mod tests {
         dispatch_lifecycle(Lifecycle::DidExit);
         dispatch_lifecycle(Lifecycle::DidExit);
         assert_eq!(N.with(Cell::get), 1);
-        EXITED.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(crate::task(std::future::pending()).is_finished());
+
+        // Same process and UI thread, as after Back followed by a new launch.
+        crate::prepare_remount();
+        let next = crate::task(std::future::pending());
+        assert!(!next.is_finished());
+        task.abort();
+        assert!(
+            !next.is_finished(),
+            "an old handle must not cancel a new task"
+        );
+        on_lifecycle(Lifecycle::DidExit, move || {
+            assert!(next.is_finished());
+            N.with(|c| c.set(c.get() + 1));
+        });
+        dispatch_lifecycle(Lifecycle::DidExit);
+        dispatch_lifecycle(Lifecycle::DidExit);
+        assert_eq!(N.with(Cell::get), 2);
+        reset_handlers();
     }
 
     #[test]

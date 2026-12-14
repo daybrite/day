@@ -2473,7 +2473,7 @@ mod imp {
         static fn makeList(host_id: jlong, row_height_px: jint, selectable: jboolean, reorderable: jboolean, deletable: jboolean, delete_label: JString) -> android.view.View,
         static fn makeNavHost(id: jlong, title: JString, form: jint, dock_min_dp: jfloat, menu_button: jboolean, menu_label: JString) -> android.view.View,
         static fn makeNavMenu(id: jlong, joined_items: JString, joined_icons: JString, joined_sections: JString) -> android.view.View,
-        static fn makeNavPage(id: jlong, immersive: jboolean) -> android.view.View,
+        static fn makeNavPage(id: jlong, immersive: jboolean, large: jboolean, content_only: jboolean, has_color: jboolean, color: jint) -> android.view.View,
         static fn makeNavSuite(id: jlong, initial: jint, menu_label: JString) -> android.view.View,
         static fn makeProgress(determinate: jboolean, fraction: jdouble) -> android.view.View,
         static fn makeScroll(horizontal: jboolean, flags: jint, snap_px: jfloat, node: jlong) -> android.view.View,
@@ -5379,20 +5379,24 @@ mod imp {
                     host
                 }
                 Some(Builtin::NavPage) => with_env(|env| {
+                    let page = day_spec::props_of::<NavPageProps>(kind, "android", props);
+                    let bg = page.and_then(|p| p.style.background);
                     let h = AHandle(bridge_view(env, "makeNavPage", |env| {
                         DayBridge::makeNavPage(
                             env,
                             idj,
-                            day_spec::props_of::<NavPageProps>(kind, "android", props)
-                                .is_some_and(|p| p.immersive),
+                            page.is_some_and(|p| p.immersive),
+                            page.is_some_and(|p| p.style.title_mode == NavTitleMode::Large),
+                            page.is_some_and(|p| p.style.content_only),
+                            bg.is_some(),
+                            bg.map_or(0, |ink| argb(ink.resolved())),
                         )
                     }));
                     // A sidebar page inside a navigation suite is the page whose rows BECAME the
                     // chrome, so the suite keeps it attached but never shows it (drawing the rows
                     // again as a list would be the same navigation twice). Marked here because
                     // `insert` sees only handles; harmless anywhere else, where nothing reads it.
-                    let sidebar = day_spec::props_of::<NavPageProps>(kind, "android", props)
-                        .is_some_and(|p| p.pane == day_spec::props::Pane::Sidebar);
+                    let sidebar = page.is_some_and(|p| p.pane == day_spec::props::Pane::Sidebar);
                     if sidebar {
                         let _ = java_in(env, |env| DayBridge::markNavChromePage(env, h.0.as_obj()));
                     }

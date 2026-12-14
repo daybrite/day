@@ -44,6 +44,8 @@ mod canvas;
 mod commands;
 pub use commands::Command;
 mod containers;
+mod scroll_state;
+pub use scroll_state::ScrollState;
 mod context;
 pub use context::toast;
 mod decorators;
@@ -130,6 +132,7 @@ pub mod prelude {
     pub use crate::{AsyncImage, AsyncImageBuilder, async_image};
     pub use day_localization::NumberFormat;
 
+    pub use crate::{DetailLayout, ListDetail, ScrollState, list_detail};
     pub use crate::{DocumentTabs, TabActions, TabSet, document_tabs};
     pub use day_core::{ElementId, IntoElementKey, id};
     // Model-driven rows (docs/model.md): the store-as-RowSource surface.
@@ -143,12 +146,12 @@ pub mod prelude {
         LabelBuilder, Labeled, List, ListItem, ListItemBuilder, Loaded, Markdown, MarkdownBuilder,
         MarkdownCode, MenuButton, MenuButtonBuilder, MenuContent, MenuEntry, Modifier, Move,
         NativeRef, Nav, NavContent, NavDrag, NavDrop, NavItem, NavStack, NavStyle, NavTitleMode,
-        OpenFile, OpenFiles, OpenFolder, Pan, PathBuilder, Pinch, ProgressBuilder, Prompt,
-        Reactive, Reorder, ReorderVerdict, Rotate, Route, RoutePath, RowBuilder, RowFit, SaveFile,
-        Search, SearchReveal, Sections, SelectedText, ShapeKind, ShapePiece, Share, ShareAction,
-        StatusItem, Surface, SwipeAction, TextBuilder, VAlign, VectorWeight, When, ZStack,
-        adaptive, alert, app_environment, app_menu, arc, button, canvas, capsule, circle, column,
-        confirm, cover, current_route, divider, dock_menu, each, ellipse, environment,
+        OpenFile, OpenFiles, OpenFolder, PageStyle, Pan, PathBuilder, Pinch, ProgressBuilder,
+        Prompt, Reactive, Reorder, ReorderVerdict, Rotate, Route, RoutePath, RowBuilder, RowFit,
+        SaveFile, Search, SearchReveal, Sections, SelectedText, ShapeKind, ShapePiece, Share,
+        ShareAction, StatusItem, Surface, SwipeAction, TextBuilder, VAlign, VectorWeight, When,
+        ZStack, adaptive, alert, app_environment, app_menu, arc, button, canvas, capsule, circle,
+        column, confirm, cover, current_route, divider, dock_menu, each, ellipse, environment,
         focused_environment, form, grid, grid_row, image, inspector, item, items, keyed, label,
         labeled, line, link, list, list_item, load, markdown, menu_button, menu_item, menu_role,
         menu_separator, nav, nav_back, nav_items, nav_link, nav_link_to, nav_stack, navigate,

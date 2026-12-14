@@ -548,6 +548,21 @@ so removed rows stop answering element-id lookups and redisplayed rows regain th
 Reloads are deferred outside the tree borrow: UIKit may retire cells synchronously inside
 `reloadData`, and recycling must be able to access Day's tree at that point.
 
+## Remember a row
+
+Pass a separate [`ScrollState`](https://docs.rs/day-pieces/latest/day_pieces/struct.ScrollState.html)
+to each [list with scroll memory](https://docs.rs/day-pieces/latest/day_pieces/struct.List.html#method.scroll_state).
+Create it in the parent scope that survives navigation. The state records the first visible
+row and its key. On remount Day aligns the same key to the start, even if earlier rows were
+inserted. If the key disappeared, Day clamps the old index to the available rows. Supply
+stable, unique keys. The list reports direction at row boundaries and the end flag when the
+toolkit supplies the distance to the end. It cannot restore a partial row offset.
+
+A new list can briefly report its top rows before Day scrolls to the saved key.
+Scroll memory keeps the previous row and edge flags during that interval. Restoring
+the row preserves the last direction. On hosts that report reader input, a gesture
+before restoration cancels the pending scroll.
+
 ## Programmatic scrolling
 
 [`.scroll_to_end(Trigger)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ListBuilder.html#tymethod.scroll_to_end) scrolls to the end of the list (above).

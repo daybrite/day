@@ -928,6 +928,7 @@ pub struct List<S: RowSource> {
     selection: Option<ListSelection<S::Ref>>,
     scroll_to_end: Option<day_reactive::Trigger>,
     scroll_to_row: Option<RowCommand>,
+    scroll_state: Option<crate::ScrollState>,
     visible_rows: Option<AnyBinding<std::ops::Range<usize>>>,
     follow_end: Option<f64>,
     end_reached: Option<(f64, Rc<dyn Fn()>)>,
@@ -1443,6 +1444,7 @@ where
         selection: None,
         scroll_to_end: None,
         scroll_to_row: None,
+        scroll_state: None,
         visible_rows: None,
         follow_end: None,
         end_reached: None,
@@ -1564,6 +1566,13 @@ impl<S: RowSource + 'static> List<S> {
     /// ```
     pub fn on_end_reached(mut self, threshold: f64, f: impl Fn() + 'static) -> Self {
         self.end_reached = Some((threshold.max(0.0), Rc::new(f)));
+        self
+    }
+
+    /// Remember the first visible row by identity across remounts. Falls back to
+    /// the prior index when the key disappears. Requires list viewport reports.
+    pub fn scroll_state(mut self, state: crate::ScrollState) -> Self {
+        self.scroll_state = Some(state);
         self
     }
 
@@ -1997,8 +2006,10 @@ impl<S: RowSource + 'static> Piece for List<S> {
         // The viewport, as the native list reports it (docs/list.md "Visible rows"): the
         // visible range for the app, the distance to the end for `follow_end`, and the
         // end-reached edge.
-        let track_viewport =
-            self.visible_rows.is_some() || self.follow_end.is_some() || self.end_reached.is_some();
+        let track_viewport = self.scroll_state.is_some()
+            || self.visible_rows.is_some()
+            || self.follow_end.is_some()
+            || self.end_reached.is_some();
         // The last distance from the viewport's end to the content's end; `None` until a host
         // says, which a host without `Cap::ListViewport` never does.
         let end_distance: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
@@ -2008,6 +2019,10 @@ impl<S: RowSource + 'static> Piece for List<S> {
         // `on_end_reached` fires on the way in, then waits for the end to leave or the rows
         // to change.
         let end_armed = Rc::new(Cell::new(true));
+        let memory = self
+            .scroll_state
+            .map(|state| crate::scroll_state::RememberRows::mount(state, node, conn.clone()));
+        let track_restore = memory.as_ref().is_some_and(|m| m.restoring());
         if track_viewport {
             let visible = self.visible_rows.take();
             let follow = self.follow_end;
@@ -2022,12 +2037,21 @@ impl<S: RowSource + 'static> Piece for List<S> {
                     // scroll they interrupted is over, and until the list says where they
                     // stopped they count as away from the end.
                     Event::ListReaderScrolled => {
+                        if let Some(memory) = &memory {
+                            memory.interrupt();
+                        }
                         following.set(false);
                         distance.set(Some(f64::INFINITY));
                         return;
                     }
                     _ => return,
                 };
+                if let Some(memory) = &memory
+                    && !rows.is_empty()
+                    && rows.start < conn.len()
+                {
+                    memory.report(conn.token_at(rows.start), rows.start, *end_distance);
+                }
                 if let Some(visible) = &visible {
                     visible.set_if_changed(rows.clone());
                 }
@@ -2053,7 +2077,7 @@ impl<S: RowSource + 'static> Piece for List<S> {
         let has_empty = self.empty.is_some();
         let driver = ListDriver {
             track_viewport,
-            track_reader: self.follow_end.is_some(),
+            track_reader: self.follow_end.is_some() || track_restore,
             supplements: day_core::ListSupplements {
                 header: self.header.take().map(slot_builder_plain),
                 footer: self.footer.take().map(slot_builder_plain),

@@ -27,6 +27,12 @@ disclosure_group(res::str::layout_disclosure_header(), move || {
 
 Day builds the body when the group opens and disposes it when it closes. The nickname survives because the surrounding page owns its signal. To remember whether a nested group was open when its parent closed, keep its expansion binding on the page too.
 
+Apply [`.a11y()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.a11y) and
+[`.interaction()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.interaction)
+directly to the group to name and observe its disclosure control. When Day builds a
+separate header, that header receives the label and reports focus, hover and press.
+The body keeps its own accessible controls.
+
 ## Platform presentation
 
 | Toolkit | Header and interaction |

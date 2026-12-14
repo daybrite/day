@@ -2528,7 +2528,7 @@ void day_qt_button_set_title(void *w, const char *title) {
     static_cast<QPushButton *>(w)->setText(QString::fromUtf8(title));
 }
 
-/// Style a button without replacing it: `kind` 0 automatic, 1 bordered, 2 prominent, 3 tinted.
+/// Style a button without replacing it: `kind` 0 automatic, 1 bordered, 2 prominent, 3 tinted, 4 plain.
 ///
 /// A tint is a stylesheet on the QPushButton itself, so it stays a real button — focus, keyboard
 /// activation (Space/Enter) and the accessibility role are the widget's, not ours. The stylesheet
@@ -2537,6 +2537,7 @@ void day_qt_button_set_title(void *w, const char *title) {
 void day_qt_button_set_style(void *w, int kind, unsigned argb, unsigned fg_argb) {
     QPushButton *b = static_cast<QPushButton *>(w);
     b->setProperty("dayButtonInk", kind == 3 ? QColor::fromRgba(fg_argb) : QColor());
+    b->setFlat(kind == 4); // Plain buttons leave custom content visible.
     if (kind != 3) {
         b->setStyleSheet(QString());
         // Prominent: Qt Widgets has no accent button, so this asks the style for the DEFAULT

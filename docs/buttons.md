@@ -204,6 +204,31 @@ usual pressed-color change. [AppKit](https://daybrite.dev/docs/reference/platfor
 icon contrast through `contentTintColor`; [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") uses configuration foreground and background
 colors.
 
+## Custom content
+
+Use [`.content()`](https://docs.rs/day-pieces/latest/day_pieces/struct.Button.html#method.content)
+to give a button its own drawing or layout. Supply the localized name even when the control
+only displays an icon. The native button provides the hit area, focus and activation.
+
+```rust
+button(res::str::favorite())
+    .content(vector(res::vectors::star).frame(22., 22.).padding(11.))
+    .selected(favorite)
+    .action(move || favorite.update(|on| *on = !*on))
+```
+
+Size and pad the artwork inside the button to enlarge the hit area. The example makes a
+44 by 44 point target. Day dims the artwork while pressed or disabled. Draw a selected
+appearance in the content if needed. Selection is announced through accessibility.
+The custom content replaces the standard title, icon, tint and button style. Keep interactive
+accessories beside it. The artwork is hidden from accessibility as a group.
+
+Apply [`.a11y()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.a11y) and
+[`.interaction()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.interaction)
+directly to the button to reach its native control. GTK and WinUI clear the control's hover
+and press fills so the artwork supplies the feedback. The web removes padding only from
+the transparent button over the artwork.
+
 ## Plain buttons
 
 [`.plain()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.plain) requests a borderless native action button for toolbar commands and list
@@ -213,7 +238,7 @@ GTK applies `flat`; WinUI clears the [`Button`](https://learn.microsoft.com/en-u
 fill and border at rest, keeping the template's pointer-over and pressed fills, and gives a
 plain button that shows only its icon a tight, even inset, so its glyph stays whole in a small
 frame. Native press, focus, accessibility and disabled behavior remain.
-Qt and web currently use their automatic style as a fallback; ArkUI's automatic
+Qt uses a flat button. The web clears the fill and border and keeps the usual title padding. ArkUI's automatic
 style is already transparent. [`.plain()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.plain) and [`.compact()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.compact) are mutually exclusive style
 requests: the last one wins, except that [`.compact()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.compact) leaves a plain button plain, since a plain
 button already hugs its title and Android's compact button is a tonal one. Android's text

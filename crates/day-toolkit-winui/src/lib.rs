@@ -2417,7 +2417,12 @@ impl Toolkit for Xaml {
                         return placeholder_handle(kind);
                     };
                     let h = ffi::day_xaml_button_new(cstr(&p.title).as_ptr(), id.0, on_press);
-                    apply_button_style(h, p.style);
+                    if p.custom_content {
+                        // The artwork supplies all press feedback, including while held.
+                        ffi::day_xaml_button_set_style(h, 5, 0, 0);
+                    } else {
+                        apply_button_style(h, p.style);
+                    }
                     if p.icon.is_some() {
                         apply_button_content(h, &p.title, p.icon.as_ref(), p.icon_only);
                     }
@@ -3656,10 +3661,12 @@ impl Toolkit for Xaml {
     fn scroll_to(&mut self, h: &WinHandle, target: Rect, animated: bool) {
         // SAFETY: live shim handles on the UI thread (crate note "Unsafe calls").
         unsafe {
-            ffi::day_xaml_scroll_to(
+            ffi::day_xaml_scroll_to_rect(
                 h.0,
-                target.origin.y.round() as c_int,
-                target.size.height.round() as c_int,
+                target.origin.x,
+                target.origin.y,
+                target.size.width,
+                target.size.height,
                 c_int::from(animated),
             );
         };

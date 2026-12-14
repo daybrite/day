@@ -187,6 +187,12 @@ pub(crate) fn shutdown_tasks() {
     }
 }
 
+/// Accept tasks for a new Android activity after the previous one finished.
+/// Keep IDs monotonic so a late wake or abort cannot reach a new task.
+pub(crate) fn resume_tasks_after_remount() {
+    SHUTTING_DOWN.with(|closing| closing.set(false));
+}
+
 fn poll_task(id: u64) {
     if SHUTTING_DOWN.try_with(Cell::get).unwrap_or(true) {
         return;

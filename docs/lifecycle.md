@@ -34,6 +34,10 @@ Before `WillTerminate` handlers run, Day cancels pending main-loop tasks while r
 is still alive. Handlers must finish shutdown synchronously; newly submitted tasks are not
 polled. A returning loop does the same at `DidExit` if necessary. See [async shutdown](async.md).
 
+Android can keep a process alive after Back finishes its last activity. When the user
+opens the app again, Day accepts tasks for the new activity and delivers its exit handlers
+once for that launch. Tasks canceled on exit stay canceled.
+
 ## The phases
 
 | Phase | When |

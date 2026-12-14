@@ -659,7 +659,8 @@ fn op_frame(
 fn op_a11y(f: impl FnOnce(A11yBuilder) -> A11yBuilder + 'static) -> impl FnOnce(Build) -> Build {
     move |inner| {
         Box::new(move |cx| {
-            let n = inner(cx);
+            let outer = inner(cx);
+            let n = with_tree(|t| t.element_target(outer));
             let (props, live, states) = f(A11yBuilder::default()).split();
             with_tree(|t| t.set_a11y(n, props));
             for (state, seed, patch) in states {
@@ -681,7 +682,7 @@ fn op_a11y(f: impl FnOnce(A11yBuilder) -> A11yBuilder + 'static) -> impl FnOnce(
                     );
                 }
             }
-            n
+            outer
         })
     }
 }
@@ -1104,11 +1105,13 @@ fn op_interaction(state: InteractionState) -> impl FnOnce(Build) -> Build {
     move |inner| {
         Box::new(move |cx| {
             let n = inner(cx);
-            with_tree(|t| {
-                t.enable_gesture(n, GestureKind::Hover);
-                t.enable_gesture(n, GestureKind::Press);
+            let control = with_tree(|t| {
+                let target = t.element_target(n);
+                t.enable_gesture(target, GestureKind::Hover);
+                t.enable_gesture(target, GestureKind::Press);
+                target
             });
-            cx.on(n, move |ev| match ev {
+            cx.on(control, move |ev| match ev {
                 Event::Hover { phase, .. } => {
                     state.hovered.set(*phase != day_spec::DragPhase::Ended);
                 }

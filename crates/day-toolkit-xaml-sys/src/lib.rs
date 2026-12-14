@@ -288,6 +288,14 @@ unsafe extern "C" {
     pub fn day_xaml_scroll_new(out_content: *mut *mut c_void, horizontal: c_int) -> *mut c_void;
     pub fn day_xaml_scroll_set_content_size(content: *mut c_void, w: c_int, h: c_int);
     pub fn day_xaml_scroll_offset(sv: *mut c_void, out_x: *mut c_double, out_y: *mut c_double);
+    pub fn day_xaml_scroll_to_rect(
+        sv: *mut c_void,
+        x: c_double,
+        y: c_double,
+        width: c_double,
+        height: c_double,
+        animated: c_int,
+    );
     pub fn day_xaml_scroll_to(sv: *mut c_void, y: c_int, h: c_int, animated: c_int);
     pub fn day_xaml_container_set_bg(w: *mut c_void, argb: u32);
     // Backend-executed animation (DESIGN.md §8.4): day passes a target value + intent and XAML's

@@ -160,6 +160,26 @@ image(move || match shown.get() {
 })
 ```
 
+### Size from the parent
+
+Use [`.resizable()`](https://docs.rs/day-pieces/latest/day_pieces/struct.Image.html#method.resizable)
+for a banner whose size comes from its container. The image below measures 302 by 180 points
+inside a 334-point column with 16 points of padding on each side. The fill mode crops the
+bitmap inside those bounds.
+
+```rust
+image(res::images::cover)
+    .resizable()
+    .fill()
+    .height(180.)
+    .grow(Dimension::Width)
+    .padding(Insets::symmetric(16., 0.))
+```
+
+An unconstrained axis measures zero. Give the image a height in a vertical scroll view
+or a width in a horizontal one. An explicit aspect ratio takes precedence. Omit the
+modifier to retain the image's intrinsic size.
+
 ### Tinting
 
 [`image(source).tint(color)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ImageBuilder.html#tymethod.tint) recolors a raster image to `color`, keeping only its alpha: every

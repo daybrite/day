@@ -758,6 +758,12 @@ join arbitrary background threads or replace database write draining. Abrupt OS 
 no cleanup guarantee. See [docs/async.md](docs/async.md) and the executor shutdown regressions
 in `crates/day-core/src/present.rs`.
 
+On Android, the last activity can finish and a later activity can launch on the same UI
+thread. After the old tree is disposed, `prepare_remount` reopens the executor and resets
+exit delivery for the new launch. Task IDs keep increasing, so old handles and late wakes
+cannot reach new work. The lifecycle test in
+[day-core](crates/day-core/src/lifecycle.rs) exercises both launches.
+
 ---
 
 ## §5 The Piece model (`day-core`)
@@ -1003,6 +1009,7 @@ button(text).action(f)             // .bordered() / .prominent() / .tint(color) 
     .destructive()                 //   the platform's destructive colors within the style
     .icon(Symbol::Play)            // native symbol; reactive symbol sources are supported
     .icon_only()                   // hide the visible title, retain its accessible name
+button(name).content(artwork)      // Button::content measures the artwork, one native action
 button(text).image(res::vectors::mark) // bundled image/vector instead of a symbol
 menu_button(text, entries | || entries) // a native pull-down: the press opens the MenuEntry
     .icon(Symbol::More).icon_only()    //   list, built when it opens; button looks (.plain(),
@@ -1030,6 +1037,7 @@ picker(value, [(v, title), …])     // one-of-N typed by value (T: Clone + Part
 picker_optional(opt_value, opts)   // Option<T>: None = nothing chosen
 progress(fraction)   spinner()     // docs/progress.md
 image(res::images::logo)           // typed resource constants (§18.5)
+image(source).resizable().fill()   // Image::resizable takes proposed bounds, fill crops inside
 image(bytes)   image(&bitmap)      // encoded bytes / a `day::decode_image` handle (docs/images.md);
                                    // a canvas draws the handle with `d.image(&bitmap, rect)`
 vector(res::vectors::home)         // resource/vectors/ glyph + .tint(color) / .template() (docs/vectors.md)
@@ -1056,6 +1064,7 @@ scroll(child)                      // the platform's scroll view (docs/scroll.md
     .paging().snap_interval(292.0) //   Cap::ScrollSnap
     .keyboard_dismiss(mode).keyboard_taps(taps)   // Cap::ScrollKeyboardDismiss
     .content_padding(insets)       //   laid out by Day, scrolls with the content
+    .scroll_state(memory)          //   ScrollState restores position and tracks edges and direction
     .scroll_offset(binding)        //   the tracked offset (Cap::ScrollOffset)
     .scroll_phase(binding)         //   Idle/Dragging/Coasting (Cap::ScrollPhases)
     .zoom(1.0..=4.0).zoom_scale(binding)          // Cap::ScrollZoom
@@ -1086,6 +1095,7 @@ each(items_fn, key_fn, build_fn)   // reactive keyed collection (§5.4)
 test_host(content_fn)              // a test build's root: the content, or the case `day test`
                                    //   drives shown alone, built fresh (docs/testing.md)
 list(items_fn, key_fn, row_fn)     // NATIVE recycling list (§10, docs/list.md)
+    .scroll_state(memory)          //   restore the first visible key or clamp its old index
     .reorderable(Reorder::new(f).guard(g).enabled(e))  // a list reorders exactly when it carries one
     .deletable(Delete::new(f).label(t).guard(g))       // ReorderVerdict::{Allow,Deny,Retarget(i)}
     .multi_select().separators()/.no_separators()
@@ -1133,7 +1143,12 @@ nav(section)                       // sidebar / tabs / segmented, per NavStyle
     .group(content)                //   a section with no heading; item(k, t).divider() in a mapper
     .home(key)                     //   the destination opened when no link or restore decides;
                                    //   back returns here under Cap::NavDrawer (docs/navigation.md)
+list_detail(selection, list, detail) // stack or split from the same optional selection
+    .empty(preview).list_width(w)  //   preview in a split, no implicit push in a stack
+    .split_when(condition)         //   choose the layout from a reactive condition
+    .page_style(style)             //   PageStyle for the root (None) or a destination (Some(key))
 nav_stack(path, root)              // push/pop navigation bound to a Vec<Route> signal
+    .page_style(style)             //   content_only, title_mode and background at page creation
     .on_back(guard)                //   a page's own back policy: Proceed / Handled + proceed()
 piece.on_system_back(enabled, f)   // app-level back (Compose's BackHandler): the back no cover
                                    //   or pushed page takes; Android/HarmonyOS system back,
@@ -1444,6 +1459,18 @@ compact horizontal insets, and GTK uses its flat style. Other backends may retai
 automatic native appearance (see [buttons](docs/buttons.md)). Styling never replaces the
 native button or its activation path. Android retains the original foreground/icon colors
 alongside background and metrics so a later style patch restores all state lists.
+
+[Custom button content](docs/buttons.md#custom-content) keeps a single native action.
+`Button::content` measures the visual child and gives an empty plain button the same
+bounds. `ButtonProps::custom_content` identifies that overlay. GTK and WinUI clear native
+hover and press fills because the artwork dims on press. The DOM drops the overlay's insets
+and preserves them on ordinary plain buttons. Qt uses a flat button. The hidden visual
+subtree contributes no second accessibility name. The outer element forwards its ID,
+accessibility properties and interaction state to the button. The same forwarding rule
+targets a composed disclosure's header and a composed stepper's field.
+The button's name and accessible selection follow the bindings,
+while the artwork owns the selected appearance. This prevents UIKit from painting an opaque
+selected configuration over the artwork. Use sibling controls for independent actions.
 
 `Inspector::not_scrollable()` omits its automatic scrolling wrapper in native panes,
 composed panes, and compact sheets. Panels owning a recycling list receive the finite
@@ -1920,6 +1947,25 @@ for both `windows-xaml` and `windows-winui`.
   never auto-shrinks. A locale-switch relayout benchmark is an M6 acceptance item.
 
 ### §7.6 Scroll
+
+Opt in with [scroll memory](docs/scroll.md#return-to-the-same-place). Construct one
+`ScrollState` per viewport in the enclosing scope. Its edge and direction signals update
+independently of the offset. After layout a weak, scope-checked callback reads the native
+extent, restores a bounded offset and ignores the new host's initial position. For a vertical
+scroll it compares the old and new top coordinates of the nearest preceding outer element
+ID. Nested viewports own their own IDs. This scan runs on layout, outside the movement
+callback. Horizontal scrolls retain the physical offset. In a right-to-left subtree the
+initial position is the right edge. Zero restores the left edge. The DOM keeps the viewport
+in physical coordinates even under an RTL ancestor. WinUI reveals the target rectangle
+on both axes. The [horizontal RTL conformance case](crates/day-pieces/src/containers.rs)
+checks the reported edges, the restored picture and the direction of travel.
+
+A recycling list records the first visible row token, restores it at the start on remount
+and falls back to a bounded index when the key disappears. It has no intra-row measurement.
+The replacement host's initial viewport still reaches visible-row observers. Scroll memory
+holds its saved row until the deferred seek and preserves direction on arrival. A reported
+reader gesture cancels a pending seek. Memory lasts for the lifetime of the owning reactive
+scope. See [mobile composition tests](crates/day-pieces/tests/mobile_composition.rs).
 
 Scroll is in day-spec **v1** (it is M2 and the showcase root; pane has zero scroll precedent and
 hop needed a dedicated protocol — this cannot be retrofitted after the spec freeze):
@@ -3595,12 +3641,26 @@ no root bar of its own. See the `nav_title_mode` tests in
 
 `Cap::NavLargeTitle` describes support for a collapsing title on the root. UIKit enables
 large titles on the bar and sets the display mode on its root item. It associates the top
-scroll view after layout and keeps pushed items inline, including when a split collapses.
+vertical scroll view after layout, skipping horizontal carousels. Pushed pages default to
+inline. `NavStack::page_style` resolves a `PageStyle` at creation for the root and each
+typed route. UIKit and Material support a large pushed title, a page background, and a
+content-only page with app-owned controls. UIKit applies the background to the controller,
+safe area and navigation item, keeping its scroll edge transparent on iOS 26 and later.
+Material uses the visible title depth during a native pop while the old fragment still exists.
+Other backends retain their ordinary page chrome.
 Automatic preserves the searchable sidebar's large title. Material pins the toolbar inside
 a collapsing app bar over the root of a stack or a drawer destination. Its edge-to-edge
 overlay keeps the existing toolbar. ArkUI changes the root Navigation title mode between
 Mini and Free. Pushed NavDestinations retain their own title bars. Other backends keep their
 existing presentation.
+
+[List and detail](docs/navigation.md#list-and-detail) belongs inside a destination.
+`list_detail` projects a binding to an optional route into a zero or one entry stack. A
+completed Back writes through the binding once. A split can use its empty view for a preview
+without selecting it. A native split uses a sidebar and a secondary page including a
+placeholder for no selection. Composed columns use the fold-aware layout with a preferred
+width or an even division. A mode change remounts the builders. Selection, drafts and scroll
+memory live above that boundary. Existing `ContentList` and stack paths remain supported.
 
 `Nav::refreshable(busy, action)` is an app-owned refresh request/state contract on native
 UIKit and Android sidebar menus. Their UIRefreshControl/SwipeRefreshLayout owns the pull
@@ -6047,7 +6107,10 @@ comparison possible. Only compiled output moves there: staged resources and the 
 own directories stay shared, so on Android and HarmonyOS the Rust half is isolated while the
 packaging step is not. Every command that resolves or compiles the graph carries the patch,
 `cargo metadata` included — a feature union resolved against the wrong `day` drops each optional
-piece's renderer feature and the app renders `⟨kind⟩` placeholders. The Apple builds run cargo
+piece's renderer feature and the app renders `⟨kind⟩` placeholders. On Android the CLI
+passes `--config` after `ndk … rustc`. This gives the Cargo process that compiles the
+library the same override as the metadata step, even without a local Cargo config.
+The Apple builds run cargo
 inside `day xcode-backend build`, a separate process, which learns the day-src from `DAY_SRC_DIR`
 the way it learns the CLI from `DAY_BIN`. `day pack` takes no `--day-src`: a shipped artifact must
 be honest about what it was built from.
@@ -6793,6 +6856,11 @@ Assets ship platform-idiomatically, with the per-target mechanics specified now:
 > "generated index, lint-able typos" goal is realized as the **typed resource constants of [§18.5](#185-typed-resource-constants-docsresourcesmd)**.
 
 ### §18.2 Icons and images
+
+[Parent-sized images](docs/images.md#size-from-the-parent) take both proposed lengths
+without consulting the bitmap. `Image::resizable` uses zero for an unbounded length.
+A specified aspect ratio takes precedence. The rendering mode still controls cropping,
+letterboxing or stretching. Intrinsic measurement remains the default.
 
 App icons are generated by `day prepare` through `day-vector` (resvg/usvg/tiny-skia),
 including PNG renditions, Apple asset catalogs, `.icns`, and `.ico` containers. Generated

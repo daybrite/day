@@ -508,7 +508,8 @@ void day_xaml_button_set_selected(void* h, int on) {
     });
 }
 
-/// Style a button in place: kind 0 automatic, 1 bordered, 2 prominent, 3 tinted, 4 plain.
+/// Style a button in place: kind 0 automatic, 1 bordered, 2 prominent, 3 tinted, 4 plain,
+/// 5 transparent hit target over custom artwork.
 ///
 /// Plain is the borderless button: a transparent fill and border at rest, so it draws only its
 /// content on whatever lies behind it, while the template's pointer-over and pressed states
@@ -532,20 +533,23 @@ void day_xaml_button_set_style(void* h, int kind, unsigned argb, unsigned fg_arg
     b.ClearValue(WUX::FrameworkElement::StyleProperty());
     g_button_tint.erase(h);
     g_button_plain.erase(h);
-    // The template's own state brushes a plain button clears, as lightweight styling: the
-    // visual states set them over the local brushes, so a disabled plain button would show the
-    // stock disabled fill and a hovered one the stock border. Hover and press keep their fill.
+    // Keep the native hover and press fills for ordinary plain buttons only.
+    // For custom content the artwork itself dims under the transparent control.
+    const bool plain = kind == 4 || kind == 5;
     static const wchar_t* const plain_state_keys[] = {
         L"ButtonBackgroundDisabled", L"ButtonBorderBrushDisabled",
         L"ButtonBorderBrushPointerOver", L"ButtonBorderBrushPressed",
     };
     auto resources = b.Resources();
-    for (auto key : plain_state_keys) {
+    auto clear_fill = [&](const wchar_t* key, bool clear) {
         auto boxed = winrt::box_value(winrt::hstring(key));
-        if (kind == 4) resources.Insert(boxed, brush_bits(0));
+        if (clear) resources.Insert(boxed, brush_bits(0));
         else if (resources.HasKey(boxed)) resources.Remove(boxed);
-    }
-    if (kind == 4) {
+    };
+    for (auto key : plain_state_keys) clear_fill(key, plain);
+    clear_fill(L"ButtonBackgroundPointerOver", kind == 5);
+    clear_fill(L"ButtonBackgroundPressed", kind == 5);
+    if (plain) {
         g_button_plain.insert(h);
         b.Background(brush_bits(0));
         b.BorderBrush(brush_bits(0));

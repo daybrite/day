@@ -2153,8 +2153,15 @@ public class DayNavHost extends LinearLayout {
     private void syncTitle(String title) {
         // A drawer's first destination is the root visible above its content.
         // An immersive overlay owns the entire screen and cannot lend out its toolbar.
-        boolean expand = largeTitle && !DayActivity.edgeToEdge && !title.isEmpty()
-                && depth() <= (stacked() ? 0 : 1);
+        // A native pop updates the title stack before Rust removes the outgoing
+        // fragment. Use the visible depth, never the last allocated fragment.
+        int index = titles.size();
+        View page = index < frags.size() ? frags.get(index).content : null;
+        boolean large = index <= (stacked() ? 0 : 1)
+                ? largeTitle : page instanceof DayFixed && ((DayFixed) page).largePageTitle;
+        boolean contentOnly = page instanceof DayFixed && ((DayFixed) page).contentOnly;
+        appBar.setVisibility(contentOnly ? View.GONE : View.VISIBLE);
+        boolean expand = large && !contentOnly && !DayActivity.edgeToEdge && !title.isEmpty();
         if (expand && collapsingTitle == null) {
             installScrollingChrome();
             ((ViewGroup) toolbar.getParent()).removeView(toolbar);

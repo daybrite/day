@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use day_core::*;
 use day_reactive::{AnyBinding, Scope, Signal, bind, bind_seeded};
-pub use day_spec::props::NavTitleMode;
+pub use day_spec::props::{NavTitleMode, PageStyle};
 use day_spec::{Event, Proposal, Rect, Size, kinds};
 
 use crate::*;
@@ -3178,6 +3178,193 @@ fn persist_selection<K: Route, S: Binding<K>>(restore: Option<String>, selection
 // idiom always had: a navigation bar, a title, and a back that pops.
 // ---------------------------------------------------------------------------
 
+/// The presentation of one section's browser, independent of the enclosing tabs or rail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetailLayout {
+    /// Showing a detail pushes it over the list.
+    Stack,
+    /// The list and a detail or placeholder are visible together.
+    Split,
+}
+
+/// A selection-driven browser. Place it inside a tab, a destination or a window.
+/// The two builders receive the current layout so they can choose their own controls.
+#[must_use]
+pub struct ListDetail<K: Route> {
+    selected: AnyBinding<Option<K>>,
+    list: Rc<dyn Fn(DetailLayout) -> AnyPiece>,
+    detail: Rc<DetailBuilder<K>>,
+    empty: Rc<dyn Fn() -> AnyPiece>,
+    expanded: Rc<dyn Fn() -> bool>,
+    width: Option<f64>,
+    gap: f64,
+    title: TextSource,
+    title_mode: Reactive<NavTitleMode>,
+    style: Rc<StackStyle<K>>,
+}
+
+type DetailBuilder<K> = dyn Fn(&K, DetailLayout) -> AnyPiece;
+
+/// Build a browser with one optional explicit selection. Expanded windows get
+/// two panes by default. The placeholder never writes to the selection.
+pub fn list_detail<K: Route, L: Piece, D: Piece>(
+    selected: impl Binding<Option<K>>,
+    list: impl Fn(DetailLayout) -> L + 'static,
+    detail: impl Fn(&K, DetailLayout) -> D + 'static,
+) -> ListDetail<K> {
+    ListDetail {
+        selected: AnyBinding::new(selected),
+        list: Rc::new(move |layout| list(layout).any()),
+        detail: Rc::new(move |key, layout| detail(key, layout).any()),
+        empty: Rc::new(|| spacer().any()),
+        expanded: Rc::new(|| {
+            day_core::size_class().is_some_and(|s| s.width >= day_spec::WidthClass::Expanded)
+        }),
+        width: None,
+        gap: 0.,
+        title: TextSource::Static(String::new()),
+        title_mode: Reactive::Const(NavTitleMode::Automatic),
+        style: Rc::new(|_| PageStyle::default()),
+    }
+}
+
+impl<K: Route> ListDetail<K> {
+    /// Content of the second pane with no selection. Can also preview a suggested item.
+    pub fn empty<P: Piece>(mut self, build: impl Fn() -> P + 'static) -> Self {
+        self.empty = Rc::new(move || build().any());
+        self
+    }
+    /// Override the window policy. A change of layout rebuilds both builders.
+    pub fn split_when(mut self, expanded: impl Fn() -> bool + 'static) -> Self {
+        self.expanded = Rc::new(expanded);
+        self
+    }
+    /// Preferred leading width for composed panes. Default is half the available space.
+    pub fn list_width(mut self, width: f64) -> Self {
+        self.width = Some(width.max(0.));
+        self
+    }
+    /// Gap between composed panes. A separating vertical hinge takes priority.
+    pub fn spacing(mut self, gap: f64) -> Self {
+        self.gap = gap.max(0.);
+        self
+    }
+    /// Root navigation title.
+    pub fn title<M>(mut self, title: impl IntoText<M>) -> Self {
+        self.title = title.into_text();
+        self
+    }
+    /// Root title mode.
+    pub fn title_mode<M>(mut self, mode: impl IntoReactive<NavTitleMode, M>) -> Self {
+        self.title_mode = mode.into_reactive();
+        self
+    }
+    /// Style of the list (None) or the selected detail. Composed columns supply their own bars.
+    pub fn page_style(mut self, style: impl Fn(Option<&K>) -> PageStyle + 'static) -> Self {
+        self.style = Rc::new(style);
+        self
+    }
+}
+
+// A split's empty view is a real secondary column. It is never pushed on a phone.
+#[derive(Clone, PartialEq)]
+struct DetailKey<K>(Option<K>);
+
+impl<K: Route> Route for DetailKey<K> {
+    fn key(&self) -> String {
+        self.0.key()
+    }
+    fn title(&self) -> String {
+        self.0.as_ref().map_or_default(Route::title)
+    }
+    fn from_key(key: &str) -> Option<Self> {
+        K::from_key(key).map(|k| Self(Some(k)))
+    }
+}
+
+#[derive(Clone)]
+struct DetailPath<K: Route> {
+    selected: AnyBinding<Option<K>>,
+    split: bool,
+}
+
+impl<K: Route> DetailPath<K> {
+    fn project(&self, value: Option<K>) -> Vec<DetailKey<K>> {
+        if self.split || value.is_some() {
+            vec![DetailKey(value)]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+impl<K: Route> Binding<Vec<DetailKey<K>>> for DetailPath<K> {
+    fn read(&self) -> Vec<DetailKey<K>> {
+        self.project(self.selected.get())
+    }
+    fn peek(&self) -> Vec<DetailKey<K>> {
+        self.project(self.selected.get_untracked())
+    }
+    fn write(&self, mut path: Vec<DetailKey<K>>) {
+        self.selected.set(path.pop().and_then(|key| key.0));
+    }
+    fn write_teardown(&self, _: Vec<DetailKey<K>>) {}
+}
+
+impl<K: Route> Piece for ListDetail<K> {
+    fn build(self, cx: &mut BuildCx) -> RNode {
+        let window = day_core::window_being_built();
+        let expanded = self.expanded;
+        let native_columns =
+            capability(day_spec::Cap::NavContentList) == day_spec::Support::Emulated;
+        switch(
+            move || expanded(),
+            move |&split| {
+                let mode = if split {
+                    DetailLayout::Split
+                } else {
+                    DetailLayout::Stack
+                };
+                let list = (self.list)(mode);
+                let detail = self.detail.clone();
+                let empty = self.empty.clone();
+                let selected = self.selected;
+                if split && !native_columns {
+                    return FoldSplit {
+                        list,
+                        page: switch(
+                            move || selected.get(),
+                            move |key| match key {
+                                Some(k) => detail(k, mode),
+                                None => empty(),
+                            },
+                        )
+                        .grow(Dimension::Both),
+                        list_width: self.width,
+                        gap: self.gap,
+                        window,
+                    }
+                    .any();
+                }
+                let style = self.style.clone();
+                let title_mode = self.title_mode.clone();
+                let mut stack = nav_stack(DetailPath { selected, split }, list)
+                    .title(self.title.clone())
+                    .title_mode(move || title_mode.get())
+                    .page_style(move |key| style(key.and_then(|key| key.0.as_ref())))
+                    .destination(move |key| match &key.0 {
+                        Some(k) => detail(k, mode),
+                        None => empty(),
+                    });
+                stack.split_root = split;
+                stack.any()
+            },
+        )
+        .grow(Dimension::Both)
+        .build(cx)
+    }
+}
+
 /// The composed content list's two panes side by side: the list at its width, the page in the
 /// rest. While a separating fold runs down the window (a book-held foldable, half open), the
 /// split moves onto the fold, the list on one side of the hinge and the page on the other, as
@@ -3185,7 +3372,8 @@ fn persist_selection<K: Route, S: Binding<K>>(restore: Option<String>, selection
 struct FoldSplit<L: Piece, P: Piece> {
     list: L,
     page: P,
-    list_width: f64,
+    list_width: Option<f64>,
+    gap: f64,
     window: RNode,
 }
 
@@ -3195,6 +3383,7 @@ impl<L: Piece, P: Piece> Piece for FoldSplit<L, P> {
         let node = cx.layout_only(
             Rc::new(FoldSplitLayout {
                 list_width: self.list_width,
+                gap: self.gap,
                 window,
             }),
             Flex {
@@ -3219,7 +3408,8 @@ impl<L: Piece, P: Piece> Piece for FoldSplit<L, P> {
 }
 
 struct FoldSplitLayout {
-    list_width: f64,
+    list_width: Option<f64>,
+    gap: f64,
     window: RNode,
 }
 
@@ -3229,7 +3419,10 @@ impl FoldSplitLayout {
     /// panes on their sides of it; the list at its own width otherwise. Only with such a fold
     /// does it ask where the pair sits in the window (`LayoutOps::origin_in_window`).
     fn split(&self, width: f64, cx: &mut dyn day_core::LayoutOps) -> (f64, f64) {
-        let fallback = (self.list_width.min(width), self.list_width.min(width));
+        let gap = self.gap.min(width);
+        let available = width - gap;
+        let left = self.list_width.map_or(available / 2., |w| w.min(available));
+        let fallback = (left, left + gap);
         let Some(fold) = day_core::window_fold(self.window) else {
             return fallback;
         };
@@ -3256,9 +3449,11 @@ impl FoldSplitLayout {
 
 impl day_core::Layout for FoldSplitLayout {
     fn measure(&self, cx: &mut dyn day_core::LayoutOps, children: &[RNode], p: Proposal) -> Size {
-        let width = p
-            .width
-            .unwrap_or(self.list_width + day_spec::NAV_DETAIL_MIN_W);
+        let width = p.width.unwrap_or(
+            self.list_width.unwrap_or(day_spec::NAV_LIST_WIDTH)
+                + self.gap
+                + day_spec::NAV_DETAIL_MIN_W,
+        );
         let (list_w, page_x) = self.split(width, cx);
         let mut height: f64 = 0.0;
         if let Some(&list) = children.first() {
@@ -3425,6 +3620,7 @@ fn gated_detail_nested<K: Route>(cfg: GatedDetail<K>) -> impl Piece {
         let root_page = nav_page(
             host,
             &NavPageProps {
+                style: PageStyle::default(),
                 title: cfg.title.clone(),
                 pane: Pane::Detail,
                 immersive: false,
@@ -3559,6 +3755,7 @@ fn wire_gated_detail<K: Route>(cfg: &GatedDetail<K>, target: &NavHostCx, root_ab
             let page = nav_page(
                 target.host,
                 &NavPageProps {
+                    style: PageStyle::default(),
                     title: title.clone(),
                     pane: Pane::Detail,
                     immersive,
@@ -4044,6 +4241,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     let root_page = nav_page(
         host,
         &NavPageProps {
+            style: PageStyle::default(),
             title: title_s.clone(),
             pane: Pane::Sidebar,
             immersive: false,
@@ -4442,6 +4640,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         let page = nav_page(
             host,
             &NavPageProps {
+                style: PageStyle::default(),
                 title: title_s.clone(),
                 pane: Pane::List,
                 immersive: false,
@@ -4558,7 +4757,8 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                             FoldSplit {
                                 list: l().grow(Dimension::Height),
                                 page: i.build_page(&k).grow(Dimension::Both),
-                                list_width: width,
+                                list_width: Some(width),
+                                gap: 0.,
                                 window: win,
                             },
                         )
@@ -4797,6 +4997,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
             let page = nav_page(
                 host,
                 &NavPageProps {
+                    style: PageStyle::default(),
                     title: page_title.clone(),
                     pane: Pane::Detail,
                     immersive: items.immersive_of(&typed_key.key()),
@@ -5727,6 +5928,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
 // to the path; the back button writes the pop back into the path.
 // ===========================================================================
 
+type StackStyle<K> = dyn Fn(Option<&K>) -> PageStyle;
 type StackImmersive<K> = dyn Fn(Option<&K>) -> bool;
 
 struct StackEntry<K> {
@@ -5786,6 +5988,8 @@ pub struct NavStack<S: Binding<Vec<K>>, K: Route = String> {
     root: AnyPiece,
     destination: Rc<dyn Fn(&K) -> AnyPiece>,
     immersive: Rc<StackImmersive<K>>,
+    page_style: Rc<StackStyle<K>>,
+    split_root: bool,
     on_back: Option<Rc<dyn Fn(BackRequest) -> BackResponse>>,
     /// The persistence key set by [`NavStack::restore`]: the path is saved here (its keys `/`-joined)
     /// on every change and restored at build. `None` = not persisted.
@@ -5804,6 +6008,8 @@ pub fn nav_stack<K: Route, S: Binding<Vec<K>>>(path: S, root: impl Piece) -> Nav
             piece_fn(|cx| cx.layout_only(Rc::new(PassThrough), Flex::default(), Boundary::No)).any()
         }),
         immersive: Rc::new(|_| false),
+        page_style: Rc::new(|_| PageStyle::default()),
+        split_root: false,
         on_back: None,
         restore: None,
         toolbar: Vec::new(),
@@ -5839,6 +6045,14 @@ impl<K: Route, S: Binding<Vec<K>>> NavStack<S, K> {
         self.destination = Rc::new(move |k| AnyPiece::new(build(k)));
         self
     }
+    /// Choose a background and pushed title mode when each page is created.
+    /// The standalone root receives `None` and uses [`Self::title_mode`] for its title.
+    /// A merged root belongs to its enclosing host. See docs/navigation.md.
+    pub fn page_style(mut self, style: impl Fn(Option<&K>) -> PageStyle + 'static) -> Self {
+        self.page_style = Rc::new(style);
+        self
+    }
+
     /// Choose pages whose content extends behind the top system and navigation bars.
     /// The predicate receives `None` for the root and `Some(key)` for a destination, once
     /// when that page is created. UIKit keeps native navigation controls over the content;
@@ -5881,6 +6095,8 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
             title,
             root,
             destination: dest,
+            page_style,
+            split_root,
             immersive,
             on_back,
             restore,
@@ -5895,7 +6111,8 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
         let gate = move |at: usize| -> Option<Rc<dyn Fn() -> bool>> {
             let outer = outer_gate.clone();
             Some(Rc::new(move || {
-                outer.as_ref().is_none_or(|g| g()) && shown_depth.get() == at
+                outer.as_ref().is_none_or(|g| g())
+                    && ((split_root && at == 0) || shown_depth.get() == at)
             }))
         };
 
@@ -5924,7 +6141,7 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
         if let Some(c) = &enclosing {
             c.nested.set(Some(c.split.get()));
         }
-        let merge = enclosing.filter(|c| !c.split.get());
+        let merge = enclosing.filter(|c| !split_root && !c.split.get());
 
         let entries: Rc<RefCell<Vec<StackEntry<K>>>> = Rc::default();
         let native_popped: Rc<Cell<usize>> = Rc::new(Cell::new(0));
@@ -5956,21 +6173,27 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
             // under a split/desktop host).
             sizes = Rc::default();
             let initial_mode = title_mode.get_untracked();
+            let layout = NavLayout::stack(sizes.clone());
+            let sidebar = layout.sidebar.clone();
+            let presentation = if split_root {
+                NavPresentation::Split
+            } else {
+                NavPresentation::Stack
+            };
+            layout.presentation.set(presentation);
             host = cx.native(
                 kinds::NAV,
                 &NavProps {
                     documents: None,
                     title_mode: initial_mode,
-                    // A stack is a stack at every size: it has no sidebar pane to re-home, so
-                    // there is nothing for a size-class change to re-present.
+                    // An independent list/detail inside a tab may own a native split.
                     title: title_s.clone(),
-                    presentation: NavPresentation::Stack,
+                    presentation,
                     // Never adaptive: the `nav_stack()` piece is a push/pop surface at every size, so
                     // an Emulated toolkit must build a plain navigation container for it rather
                     // than its adaptive one (docs/size-classes.md).
                     adaptive: false,
-                    // A stack has no sidebar pane, so nothing to toggle.
-                    sidebar_toggle: false,
+                    sidebar_toggle: split_root,
                     // Stacks are not searchable yet: `.searchable()` is on `Nav` only
                     // (docs/search.md); a stack gains the same surface when the placement
                     // resolver lands, since it is the same lowering.
@@ -5980,7 +6203,7 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
                     // A stack never has a content-list pane, so this says nothing.
                     list_visible: true,
                 },
-                Rc::new(NavLayout::stack(sizes.clone())),
+                Rc::new(layout),
                 Flex {
                     grow_w: true,
                     grow_h: true,
@@ -5993,7 +6216,7 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
                 host,
                 sizes: sizes.clone(),
                 owners: owners.clone(),
-                split: Rc::new(Cell::new(false)),
+                split: Rc::new(Cell::new(split_root)),
                 guards: Rc::default(),
                 nested: Rc::default(),
             };
@@ -6001,18 +6224,30 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
             let root_page = nav_page(
                 host,
                 &NavPageProps {
+                    style: page_style(None),
                     title: title_s,
-                    pane: Pane::Detail,
+                    pane: if split_root {
+                        Pane::Sidebar
+                    } else {
+                        Pane::Detail
+                    },
                     immersive: immersive(None),
                 },
                 &sizes,
             );
+            if split_root {
+                sidebar.set(Some(root_page));
+            }
             let hc = host_cx.clone();
             with_nav_host(Some(hc), || {
                 day_core::with_page_gated(
                     root_page,
                     gate(0),
-                    day_spec::ToolbarColumn::Detail,
+                    if split_root {
+                        day_spec::ToolbarColumn::Sidebar
+                    } else {
+                        day_spec::ToolbarColumn::Detail
+                    },
                     || {
                         let mut pcx = BuildCx::new(root_page);
                         let _ = root.build(&mut pcx);
@@ -6130,6 +6365,7 @@ impl<K: Route, S: Binding<Vec<K>>> Piece for NavStack<S, K> {
                     let page = nav_page(
                         host,
                         &NavPageProps {
+                            style: page_style(Some(key)),
                             title: title.clone(),
                             pane: Pane::Detail,
                             immersive,

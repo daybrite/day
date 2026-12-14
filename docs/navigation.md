@@ -337,7 +337,28 @@ its scroll position. On Android, the title belongs to the root of the selected d
 destination or standalone stack. The edge-to-edge overlay keeps its compact toolbar.
 On HarmonyOS, ArkUI collapses the title when the content fills more than one screen.
 
-Pushed pages keep compact titles. A stack merged into an enclosing page uses that page's
+Pushed pages default to compact titles. Set
+[a page style](https://docs.rs/day-pieces/latest/day_pieces/struct.NavStack.html#method.page_style)
+to request a large title for particular destinations on UIKit and Material. Day calls the
+builder when it creates the page. It passes the root as `None` and a pushed route by
+reference. Keep the root title setting on the stack.
+
+```rust
+nav_stack(path, meetings)
+    .title(res::str::daily_scrums())
+    .title_mode(NavTitleMode::Large)
+    .page_style(|key| match key {
+        Some(Page::Detail(_)) => PageStyle::new().title_mode(NavTitleMode::Large),
+        Some(Page::Meeting(_)) => PageStyle::new().background(SystemColor::Background),
+        _ => PageStyle::new(),
+    })
+    .destination(meeting_detail)
+```
+
+A [`PageStyle`](https://docs.rs/day-spec/latest/day_spec/props/struct.PageStyle.html) can
+also fill the page background or hide the bar for an app-owned header. When hiding it,
+include an accessible Back action. The native stack still handles system Back.
+Other toolkits keep their normal navigation bars. A stack merged into an enclosing page uses that page's
 bar. Tabs and toolkits without a collapsing bar keep their usual presentation. Check
 `Cap::NavLargeTitle` before offering a title size setting.
 
@@ -381,6 +402,37 @@ Android back-stack, and a
 top-page-only presentation on macOS [`NSSplitView`](https://developer.apple.com/documentation/appkit/nssplitview) / Qt [`QSplitter`](https://doc.qt.io/qt-6/qsplitter.html) in stack mode. The path is
 data, so deep-linking is "parse the URL into a path and `set` it," and the stack is unit-testable
 without the framework.
+
+## List and detail
+
+Use [`list_detail`](https://docs.rs/day-pieces/latest/day_pieces/fn.list_detail.html) inside
+a tab, drawer destination or window. Keep an optional typed route in a binding. Set it to
+open a detail or clear it to return to the list. Native Back also clears the selection.
+
+```rust
+let selected = Signal::new(None::<MessageId>);
+let position = ScrollState::new();
+list_detail(
+    selected,
+    move |_| inbox(selected, position),
+    move |id, layout| conversation(*id, layout),
+)
+.empty(first_message_preview)
+.list_width(334.)
+.title(res::str::inbox())
+```
+
+Compact and medium windows push the detail by default. Expanded windows show both
+panes. [`.split_when()`](https://docs.rs/day-pieces/latest/day_pieces/struct.ListDetail.html#method.split_when)
+can choose another threshold. Each builder receives the current
+[`DetailLayout`](https://docs.rs/day-pieces/latest/day_pieces/enum.DetailLayout.html).
+A preview leaves the selection empty. Narrowing a preview returns to the list, while an
+explicit selection stays open. Keep per-tab selections, drafts and
+[scroll memory](scroll.md#return-to-the-same-place) above the builders.
+
+UIKit uses a native split controller. Composed columns share the width equally unless you
+set a preferred list width. They provide their own headings. A separating vertical hinge
+takes priority over the preferred width and gap.
 
 ## Commands on the chrome
 

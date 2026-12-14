@@ -25,6 +25,7 @@ pub struct Image {
     source: crate::Reactive<day_spec::ImageSource>,
     content_mode: ContentMode,
     aspect_ratio: Option<f64>,
+    resizable: bool,
     decorative: bool,
     template: bool,
     /// The tint the view is REALIZED with (`sidebar_image`'s rows): a patch sent before the node
@@ -51,6 +52,7 @@ pub fn image<M>(source: impl IntoImageSource<M>) -> Image {
         source: source.into_image_source(),
         content_mode: ContentMode::default(),
         aspect_ratio: None,
+        resizable: false,
         decorative: false,
         template: false,
         tint: None,
@@ -145,6 +147,13 @@ impl Image {
     pub fn stretch(self) -> Self {
         self.content_mode(ContentMode::Stretch)
     }
+    /// Let the parent's proposal size the image without consulting the bitmap.
+    /// An unbounded axis takes zero space. Supply a height in a vertical scroll
+    /// view or a width in a horizontal one. An explicit aspect ratio takes priority.
+    pub fn resizable(mut self) -> Self {
+        self.resizable = true;
+        self
+    }
     /// Constrain the view to a `width / height` ratio (e.g. `16.0 / 9.0`).
     pub fn aspect_ratio(mut self, ratio: f64) -> Self {
         if ratio > 0.0 {
@@ -179,6 +188,15 @@ impl Image {
     }
 }
 
+struct ProposedImage;
+
+impl Layout for ProposedImage {
+    fn measure(&self, _: &mut dyn LayoutOps, _: &[RNode], p: day_spec::Proposal) -> day_spec::Size {
+        day_spec::Size::new(p.width.unwrap_or_default(), p.height.unwrap_or_default())
+    }
+    fn place(&self, _: &mut dyn LayoutOps, _: &[RNode], _: day_spec::Rect) {}
+}
+
 impl Piece for Image {
     fn build(self, cx: &mut BuildCx) -> day_core::RNode {
         let source = self.source;
@@ -198,6 +216,13 @@ impl Piece for Image {
                 std::rc::Rc::new(AspectRatioLayout {
                     ratio: std::cell::Cell::new(ratio),
                 }),
+                Flex::default(),
+                day_core::Boundary::No,
+            ),
+            None if self.resizable => cx.native(
+                kinds::IMAGE,
+                &props,
+                std::rc::Rc::new(ProposedImage),
                 Flex::default(),
                 day_core::Boundary::No,
             ),

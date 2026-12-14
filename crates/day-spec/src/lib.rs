@@ -8491,6 +8491,9 @@ pub mod props {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct ButtonProps {
         pub title: String,
+        /// A transparent hit target over Day artwork. The artwork supplies press
+        /// feedback and sizing, so leave native hover and press fills clear too.
+        pub custom_content: bool,
         pub icon: Option<Icon>,
         pub icon_only: bool,
         pub enabled: bool,
@@ -9216,9 +9219,49 @@ pub mod props {
         Detail,
     }
 
+    /// Creation-time appearance of a navigation page. Hosts keep the root title
+    /// preference separately. Pushed pages default to the platform's compact title.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    #[must_use]
+    pub struct PageStyle {
+        /// Hide the bar on supported stacks so the page can supply its own header.
+        pub content_only: bool,
+        /// Title presentation for this page. Automatic uses the host's navigation default.
+        pub title_mode: NavTitleMode,
+        /// Page fill, including unsafe edges on UIKit. None keeps the host background.
+        pub background: Option<crate::Ink>,
+    }
+
+    impl PageStyle {
+        /// Use the native page defaults.
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Let this page draw its own header. The native stack still handles Back.
+        /// On UIKit and Material phone stacks, hides the navigation bar.
+        pub fn content_only(mut self) -> Self {
+            self.content_only = true;
+            self
+        }
+
+        /// Override the title of this pushed page where the host offers it.
+        pub fn title_mode(mut self, mode: NavTitleMode) -> Self {
+            self.title_mode = mode;
+            self
+        }
+
+        /// Fill the navigation page, including its unsafe edges on UIKit.
+        pub fn background(mut self, color: impl Into<crate::Ink>) -> Self {
+            self.background = Some(color.into());
+            self
+        }
+    }
+
     /// One destination's native container.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct NavPageProps {
+        pub style: PageStyle,
         pub title: String,
         pub pane: Pane,
         /// Paint behind the top system/navigation bars on UIKit and edge-to-edge Android.

@@ -515,6 +515,8 @@ pub struct MockWidget {
     /// window's height, as the native sheet would.
     pub half: bool,
     pub enabled: bool,
+    /// This native button is the transparent control over custom artwork.
+    pub custom_content: bool,
     /// A button's selected state (`ButtonProps::selected`), probe-visible for tests.
     pub selected: bool,
     /// `text_area` attributes (probe-visible for tests): editable/read-only, selectable, spell-check.
@@ -607,6 +609,8 @@ pub struct MockWidget {
     pub nav_depth: usize,
     /// Root presentation request, independent of the current stack depth.
     pub nav_title_mode: day_spec::props::NavTitleMode,
+    /// Requested presentation of this navigation page.
+    pub page_style: day_spec::props::PageStyle,
     /// A nav host's back guard (`NavPatch::GuardTop`): the native back asks Day instead of
     /// popping.
     pub nav_guarded: bool,
@@ -2103,6 +2107,7 @@ impl Toolkit for MockToolkit {
             w.reports_selection = p.reports_selection;
             detail = format!(" text={:?}", p.text);
         } else if let Some(p) = props.downcast_ref::<ButtonProps>() {
+            w.custom_content = p.custom_content;
             w.text.clone_from(&p.title);
             w.enabled = p.enabled;
             w.selected = p.selected;
@@ -2159,6 +2164,7 @@ impl Toolkit for MockToolkit {
                 None => format!(" title={:?} presentation={:?}", p.title, p.presentation),
             };
         } else if let Some(p) = props.downcast_ref::<NavPageProps>() {
+            w.page_style = p.style;
             w.text.clone_from(&p.title);
             // The page's pane, not the presentation drawing it: a nav host's list page reads
             // `sidebar` whether the host is split or stacked (docs/size-classes.md).

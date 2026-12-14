@@ -82,6 +82,33 @@ with the content, so the scroll view can run edge to edge under a floating bar w
 row still clears it. Day lays this out itself: the padding is part of the content size on every
 toolkit.
 
+## Return to the same place
+
+Create a [`ScrollState`](https://docs.rs/day-pieces/latest/day_pieces/struct.ScrollState.html)
+outside a page or layout that can be rebuilt. Attach it using
+[`.scroll_state()`](https://docs.rs/day-pieces/latest/day_pieces/struct.Scroll.html#method.scroll_state).
+Give each independent document and viewport its own state.
+
+```rust
+let position = ScrollState::new();
+let feed = scroll(stories).scroll_state(position);
+let show_caption = move || position.at_start() || position.backward();
+```
+
+Read the start and end flags to show controls at an edge. The backward flag remembers
+the last movement toward the start through idle. These flags observe native position
+changes, including external programmatic scrolls. They do not identify the input device.
+Restoration preserves the last direction. The offset is measured in points from the
+physical top left. In a horizontal right-to-left view, moving toward the start increases
+the offset. A saved offset of zero reopens at the left edge, the end of that view.
+
+For a vertical feed, give each row an outer element ID that stays with the row when the
+collection changes. A repeated article needs a different ID at each occurrence. Day keeps
+the distance from the top of the nearest preceding named item when the layout changes.
+When the ID disappears it clamps the old position to the new range. A horizontal viewport
+retains its horizontal offset. The [recycling list](list.md#remember-a-row) restores a row
+key. None of this state survives process exit.
+
 ## Offset and phase
 
 ```rust

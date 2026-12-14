@@ -265,6 +265,9 @@ body.day-has-toolbar #day-root {
   background: transparent;
   border: 1px solid var(--day-control-border);
 }
+.day-btn.plain { background: transparent; border-color: transparent; box-shadow: none; }
+/* Only the hit target over separately measured artwork loses its insets. */
+.day-btn.custom-content { min-width: 0; padding: 0; }
 .day-btn.destructive { background: #e63946; color: #fff; }
 /* A glyph-sized button (a stepper's − and +): no minimum width, tight insets. */
 .day-btn.compact { min-width: 0; padding: 0 8px; }
@@ -396,7 +399,9 @@ body.day-has-toolbar #day-root {
 /* Scrolling --------------------------------------------------------------- */
 
 .day-scroll { overflow-x: hidden; overflow-y: auto; }
-.day-scroll.horizontal { overflow-x: auto; overflow-y: hidden; }
+/* Offsets and the content's left edge are physical, even under a dir=rtl parent.
+   The content's own nodes receive their text direction from Day. */
+.day-scroll.horizontal { overflow-x: auto; overflow-y: hidden; direction: ltr; }
 .day-scroll-content { position: relative; }
 
 /* Navigation -------------------------------------------------------------- */

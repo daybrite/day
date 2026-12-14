@@ -370,6 +370,7 @@ pub struct Scroll<P: Piece> {
     keyboard_dismiss: KeyboardDismiss,
     keyboard_taps: KeyboardTaps,
     padding: Insets,
+    state: Option<crate::ScrollState>,
     offset: Option<AnyBinding<Point>>,
     phase: Option<AnyBinding<ScrollPhase>>,
     zoom: Option<ZoomRange>,
@@ -389,6 +390,7 @@ pub fn scroll<P: Piece>(child: P) -> Scroll<P> {
         keyboard_dismiss: KeyboardDismiss::Never,
         keyboard_taps: KeyboardTaps::Deliver,
         padding: Insets::ZERO,
+        state: None,
         offset: None,
         phase: None,
         zoom: None,
@@ -402,6 +404,13 @@ const SCROLL_IDLE_MS: u32 = 150;
 
 #[day_macros::builder(ScrollBuilder)]
 impl<P: Piece> Scroll<P> {
+    /// Remember this viewport's offset on remount and report edges and direction.
+    /// Keep the state outside the branch that rebuilds the scroll view.
+    pub fn scroll_state(mut self, state: crate::ScrollState) -> Self {
+        self.state = Some(state);
+        self
+    }
+
     /// Scroll horizontally instead of vertically (a filmstrip of cards, a chip row). The content
     /// is measured unconstrained on the horizontal axis and the native view scrolls sideways.
     pub fn horizontal(mut self) -> Self {
@@ -545,6 +554,17 @@ impl<P: Piece> Piece for Scroll<P> {
         let dismiss_on_drag = self.keyboard_dismiss != KeyboardDismiss::Never
             && day_core::capability(Cap::ScrollKeyboardDismiss) == Support::Emulated;
         let wants_phase = self.phase.is_some() || dismiss_on_drag;
+        let layout = || ScrollLayout {
+            axis: self.axis,
+            padding: self.padding,
+        };
+        let remembered = self
+            .state
+            .map(|state| crate::scroll_state::RememberScroll::new(layout(), state));
+        let layout: Rc<dyn Layout> = match &remembered {
+            Some(memory) => memory.clone(),
+            None => Rc::new(layout()),
+        };
         let node = cx.native(
             kinds::SCROLL,
             &day_spec::props::ScrollProps {
@@ -556,13 +576,12 @@ impl<P: Piece> Piece for Scroll<P> {
                 keyboard_taps: self.keyboard_taps,
                 zoom: self.zoom,
                 // Without native phases the offset reports are what the phase is derived from.
-                track_offset: self.offset.is_some() || (wants_phase && !native_phases),
+                track_offset: self.state.is_some()
+                    || self.offset.is_some()
+                    || (wants_phase && !native_phases),
                 track_phase: wants_phase,
             },
-            Rc::new(ScrollLayout {
-                axis: self.axis,
-                padding: self.padding,
-            }),
+            layout,
             Flex {
                 grow_w: true,
                 grow_h: true,
@@ -573,6 +592,9 @@ impl<P: Piece> Piece for Scroll<P> {
         cx.under(node, |cx| {
             let _ = self.child.build(cx);
         });
+        if let Some(memory) = remembered {
+            memory.install(node, cx);
+        }
         if let Some(sig) = self.target {
             watch(
                 move || sig.get(),
@@ -1037,6 +1059,64 @@ pub(crate) mod conformance {
                 d.assert_text("offset", "y 1080").await?;
                 d.tap("top").await?;
                 d.assert_text("offset", "y 0").await
+            })
+    }
+
+    /// Synthetic RTL strip. Run on the native hosts too: their scroll APIs have
+    /// different conventions for the origin when a parent is right-to-left.
+    #[day_macros::test(day_core)]
+    fn scroll_memory_horizontal_rtl() -> Case {
+        Case::new()
+            .requires(day_spec::Cap::ScrollOffset)
+            .page(|| {
+                let memory = ScrollState::new();
+                let mount = Signal::new(false);
+                column((
+                    switch(
+                        move || mount.get(),
+                        move |_| {
+                            scroll(
+                                row((
+                                    rectangle().fill(Color::rgb(1., 0., 0.)).frame(180., 60.),
+                                    rectangle().fill(Color::rgb(0., 0., 1.)).frame(180., 60.),
+                                ))
+                                .spacing(0.),
+                            )
+                            .horizontal()
+                            .scroll_state(memory)
+                            .layout_direction(day_spec::LayoutDirection::Rtl)
+                            .id(day_core::id!(strip))
+                            .frame(120., 60.)
+                        },
+                    ),
+                    label(move || {
+                        format!(
+                            "{:.0} {} {} {}",
+                            memory.offset().x,
+                            memory.at_start(),
+                            memory.at_end(),
+                            memory.backward()
+                        )
+                    })
+                    .id(day_core::id!(status)),
+                    button("Remount")
+                        .action(move || mount.update(|v| *v = !*v))
+                        .id(day_core::id!(remount)),
+                ))
+            })
+            .drive(|d: Drive| async move {
+                d.wait_idle().await?;
+                d.assert_text("status", "240 true false false").await?;
+                d.scroll_to("strip", "trailing").await?;
+                d.assert_text("status", "0 false true false").await?;
+                d.tap("remount").await?;
+                // The state already says zero before the host's first layout.
+                // Give the deferred seek a frame and check the actual artwork.
+                d.pause(0.15).await?;
+                d.sample_pixel("strip", 0.5, 0.5, "#0000ff").await?;
+                d.assert_text("status", "0 false true false").await?;
+                d.scroll_to("strip", "leading").await?;
+                d.assert_text("status", "240 true false true").await
             })
     }
 

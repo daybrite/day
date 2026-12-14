@@ -3717,8 +3717,9 @@ fn apply_tint(tint: day_spec::Tint, dark: bool) {
 
 /// The keyboard focus ring on a Day view that takes focus (docs/focus.md): Adwaita rings its
 /// own controls, not a canvas or a container. `:focus-visible` holds only when focus came from
-/// the keyboard. One display-wide provider.
-fn focus_ring_css() {
+/// the keyboard. Custom button artwork supplies its own feedback, so clear
+/// the overlay button's background in every state while preserving its outline.
+fn control_css() {
     thread_local! {
         static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
@@ -3728,7 +3729,11 @@ fn focus_ring_css() {
     let p = gtk4::CssProvider::new();
     p.load_from_data(
         ".day-focusable:focus-visible { outline: 2px solid alpha(@accent_color, 0.5); \
-         outline-offset: -2px; }",
+         outline-offset: -2px; } \
+         button.day-custom-content, button.day-custom-content:hover, \
+         button.day-custom-content:active, button.day-custom-content:disabled { \
+         background: transparent; box-shadow: none; border-color: transparent; \
+         padding: 0; min-width: 0; min-height: 0; }",
     );
     if let Some(display) = gtk4::gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
@@ -8462,6 +8467,10 @@ impl Toolkit for Gtk {
                 };
                 let btn = gtk4::Button::with_label(&p.title);
                 apply_button_style(&btn, p.style);
+                if p.custom_content {
+                    control_css();
+                    btn.add_css_class("day-custom-content");
+                }
                 if p.icon.is_some() {
                     apply_button_content(&btn, &p.title, p.icon.as_ref(), p.icon_only);
                 }
@@ -8674,7 +8683,7 @@ impl Toolkit for Gtk {
                 // key. Keys carry their phases (input.rs).
                 input::focus_on_press(&handle);
                 input::wire_keys(&handle, id);
-                focus_ring_css();
+                control_css();
                 handle.add_css_class("day-focusable");
                 handle
             }
@@ -10941,7 +10950,7 @@ impl Toolkit for Gtk {
         // focuses it before its recognizers hear that press.
         input::wire_keys(h, node);
         input::focus_on_press(h);
-        focus_ring_css();
+        control_css();
         h.add_css_class("day-focusable");
     }
 

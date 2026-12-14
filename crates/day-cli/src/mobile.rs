@@ -2804,7 +2804,6 @@ fn build_android_so(
         .join("cargo/android-material")
         .join(profile.as_str());
     let mut cmd = Command::new(&cargo);
-    crate::patch::apply_day_src(&mut cmd);
     cmd.current_dir(&project.root)
         .env(
             "PATH",
@@ -2841,6 +2840,9 @@ fn build_android_so(
             "--features",
             &crate::ops::feature_selection(project, "material"),
         ]);
+    // cargo-ndk starts another cargo process. Only arguments after the ndk
+    // options reach cargo rustc, including the one-off --config patch.
+    crate::patch::apply_day_src(&mut cmd);
     if profile == Profile::Release {
         cmd.arg("--release");
     }

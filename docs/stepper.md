@@ -61,6 +61,11 @@ labeled(
 - **[`.id(…)`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.id)** names the interactive field for dayscript on both idioms, wherever it sits in the
   chain.
 
+On a composed stepper, [`.a11y()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.a11y) and
+[`.interaction()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.interaction)
+apply to the editable field. Focus and press state describe that field. The increment and
+decrement buttons remain separate controls.
+
 [`StepperBuilder`](https://docs.rs/day-pieces/latest/day_pieces/stepper/trait.StepperBuilder.html) keeps
 [`.range(...)`](https://docs.rs/day-pieces/latest/day_pieces/stepper/trait.StepperBuilder.html#tymethod.range),
 [`.step(...)`](https://docs.rs/day-pieces/latest/day_pieces/stepper/trait.StepperBuilder.html#tymethod.step), formatting, and idiom selection available after layout modifiers

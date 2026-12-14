@@ -2701,8 +2701,8 @@ void day_xaml_cancel_frame(unsigned long long id) {
 void* day_xaml_container_new() { WUXC::Canvas c; return boxh(c); }
 // A vertical ScrollViewer wrapping a content Canvas (like the list host). day positions the
 // content's children by absolute frame and reports the content extent via set_content_size; the
-// ScrollViewer then clips + scrolls. Horizontal scrolling is disabled (day's scroll is vertical,
-// matching the Qt/AppKit backends). out_content receives the inner Canvas — day adds children there.
+// ScrollViewer clips and scrolls on the requested axis. Offsets are physical on both axes.
+// out_content receives the inner Canvas where Day adds children.
 void* day_xaml_scroll_new(void** out_content, int horizontal) {
     WUXC::ScrollViewer sv;
     if (horizontal) {
@@ -2738,18 +2738,25 @@ void day_xaml_scroll_offset(void* sv, double* out_x, double* out_y) {
         *out_y = s.VerticalOffset();
     }
 }
-void day_xaml_scroll_to(void* sv, int y, int h, int animated) {
-    // Scroll the minimum to make [y, y+h] visible (NSScrollView scrollRectToVisible semantics).
+void day_xaml_scroll_to_rect(void* sv, double x, double y, double w, double h, int animated) {
+    // Reveal the minimum on each axis, including the physical right edge of an RTL strip.
     auto s = elem(sv).try_as<WUXC::ScrollViewer>();
     if (!s) return;
     // A scroll asked for in the turn that sized the content (a target computed against the new
     // content) finds the viewer not yet laid out: no viewport, and an extent too short for the
     // target, so ChangeView would clamp to the old range and never move. Lay it out first.
-    if (s.ViewportHeight() <= 0 || y + h > s.ExtentHeight()) s.UpdateLayout();
-    double vh = s.ViewportHeight(), off = s.VerticalOffset(), target = off;
-    if (y < off) target = y;
-    else if (y + h > off + vh) target = y + h - vh;
-    if (target != off) s.ChangeView(nullptr, target, nullptr, animated == 0);
+    if (s.ViewportWidth() <= 0 || x + w > s.ExtentWidth() ||
+        s.ViewportHeight() <= 0 || y + h > s.ExtentHeight()) s.UpdateLayout();
+    auto reveal = [](double start, double size, double off, double viewport) {
+        if (size <= 0 || viewport <= 0) return off;
+        if (start < off) return start;
+        if (start + size > off + viewport) return start + size - viewport;
+        return off;
+    };
+    double left = s.HorizontalOffset(), top = s.VerticalOffset();
+    double tx = reveal(x, w, left, s.ViewportWidth());
+    double ty = reveal(y, h, top, s.ViewportHeight());
+    if (tx != left || ty != top) s.ChangeView(tx, ty, nullptr, animated == 0);
     // KNOWN GAP — a screenshot taken in the SAME dayscript request as this scroll, with no step
     // between, captures the PREVIOUS scroll position (the walkthrough's `controls-pickers` shot
     // is the standing example). A ScrollViewer moves its content with a compositor
@@ -2766,6 +2773,10 @@ void day_xaml_scroll_to(void* sv, int y, int h, int animated) {
     // inside a day-core `with_tree` borrow and must exclude day's own WM_APP+1 post to avoid
     // re-entering it. Closing this needs the capture to yield to the loop and resume, not
     // another wait in here.
+}
+// The legacy XAML list asks to reveal only the vertical span of a row.
+void day_xaml_scroll_to(void* sv, int y, int h, int animated) {
+    day_xaml_scroll_to_rect(sv, 0, y, 0, h, animated);
 }
 // Scroll preferences and reports (docs/scroll.md): hidden bars, snapping, zoom, and the offset,
 // phase and zoom reports, each installed only when asked for. `cb(id, kind, a, b)`: kind 0 the

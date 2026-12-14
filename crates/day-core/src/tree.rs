@@ -1270,6 +1270,10 @@ pub trait TreeOps {
     fn edit_window_toolbar(&mut self, root: RNode, ops: Vec<day_spec::ToolbarOp>) -> bool;
     /// Apply a targeted change to one item of `root`'s toolbar; `false` as above.
     fn patch_window_toolbar(&mut self, root: RNode, patch: day_spec::ToolbarPatch) -> bool;
+    /// Last laid-out viewport and content sizes of a scroll node.
+    fn scroll_extents(&self, node: RNode) -> Option<(Size, Size)>;
+    /// Outer named items in vertical content coordinates, excluding nested viewports.
+    fn scroll_anchors(&self, node: RNode) -> Vec<(String, f64)>;
     /// Programmatic scroll (§7.6, docs/scroll.md): resolve `target` against a scroll node's
     /// content/viewport and drive `Toolkit::scroll_to`. Returns false when `node` isn't a
     /// realized scroll, or a supported native navigation menu with a top/bottom target
@@ -2436,6 +2440,48 @@ impl<B: Toolkit> TreeOps for Tree<B> {
         if let Some(h) = self.nodes.get(t).and_then(|n| n.handle.clone()) {
             self.toolkit.set_context_menu(&h, rnode_to_id(t), &items);
         }
+    }
+
+    fn scroll_anchors(&self, node: RNode) -> Vec<(String, f64)> {
+        // A frame is relative to the nearest native ancestor. Layout-only wrappers
+        // already include their ancestors' translation (as in scroll_reveal).
+        fn visit<B: Toolkit>(
+            tree: &Tree<B>,
+            node: RNode,
+            origin: f64,
+            out: &mut Vec<(String, f64)>,
+        ) {
+            let Some(parent) = tree.nodes.get(node) else {
+                return;
+            };
+            for &child in &parent.children {
+                let Some(n) = tree.nodes.get(child) else {
+                    continue;
+                };
+                let Some(frame) = n.last_native_frame else {
+                    continue;
+                };
+                let y = origin + frame.origin.y;
+                if let Some(id) = &n.id {
+                    out.push((id.clone(), y));
+                } else if n.kind != kinds::SCROLL && n.kind != kinds::LIST {
+                    visit(
+                        tree,
+                        child,
+                        if n.handle.is_some() { y } else { origin },
+                        out,
+                    );
+                }
+            }
+        }
+        let mut out = Vec::new();
+        visit(self, node, 0., &mut out);
+        out
+    }
+
+    fn scroll_extents(&self, node: RNode) -> Option<(Size, Size)> {
+        let n = self.nodes.get(node)?;
+        Some((n.last_native_frame?.size, n.scroll_content?))
     }
 
     fn scroll_to_target(&mut self, node: RNode, target: &ScrollTarget, animated: bool) -> bool {
