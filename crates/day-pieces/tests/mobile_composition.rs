@@ -364,3 +364,224 @@ fn horizontal_rtl_uses_the_views_direction_and_restores_both_ends() {
     assert!(memory.at_end() && !memory.at_start());
     assert_eq!(view().1.scroll_offset.x, 0.);
 }
+
+#[test]
+fn native_icon_and_selection_are_patched_together_on_one_button() {
+    let saved = Signal::new(false);
+    let probe = boot(move || {
+        button(move || {
+            if saved.get() {
+                "Remove fixture"
+            } else {
+                "Save fixture"
+            }
+        })
+        .image(move || {
+            day_spec::VectorName::from_static(if saved.get() {
+                "fixture_on"
+            } else {
+                "fixture_off"
+            })
+        })
+        .icon_tint(move || {
+            if saved.get() {
+                Color::hex(0x00ab_cdef)
+            } else {
+                Color::hex(0x0012_3456)
+            }
+        })
+        .plain()
+        .icon_only()
+        .selected(saved)
+        .action(move || saved.set(!saved.get()))
+        .any()
+    });
+    let (h, b) = probe.find_by_kind("day.button").remove(0);
+    assert!(b.checkable && !b.selected && !b.custom_content);
+    probe.emit(NodeId(b.node), Event::Pressed);
+    flush_sync();
+    let after = probe.widget(h);
+    assert!(after.selected);
+    assert_eq!(after.text, "Remove fixture");
+    assert_eq!(after.button_tint, Some(Color::hex(0x00ab_cdef).into()));
+    assert_eq!(
+        after.button_icon,
+        Some(day_spec::Icon::Image("fixture_on".to_owned()))
+    );
+}
+
+#[test]
+fn disabled_button_follows_image_and_selection_signals_without_replacement() {
+    let image = Signal::new(day_spec::VectorName::from_static("fixture_off"));
+    let selected = Signal::new(false);
+    let probe = boot(move || {
+        button("Fixture")
+            .image(image)
+            .enabled(false)
+            .selected(selected)
+            .any()
+    });
+    let (handle, before) = probe.find_by_kind("day.button").remove(0);
+    assert!(before.checkable && !before.selected && !before.enabled);
+    selected.set(true);
+    image.set(day_spec::VectorName::from_static("fixture_on"));
+    flush_sync();
+    let after = probe.widget(handle);
+    assert!(after.selected && !after.enabled);
+    assert_eq!(
+        after.button_icon,
+        Some(day_spec::Icon::Image("fixture_on".to_owned()))
+    );
+    selected.set(false);
+    flush_sync();
+    let after = probe.widget(handle);
+    assert!(!after.selected && !after.enabled);
+}
+
+#[test]
+fn recycled_navigation_rows_follow_keys_and_ignore_supplements() {
+    let visits = Signal::new(Vec::new());
+    let probe = boot(move || {
+        list(
+            items(|| vec![1_u32, 2], |k| *k),
+            |slot: ItemSlot<u32, u32>| {
+                switch(
+                    move || slot.key(),
+                    |id| label(id.to_string()).separator_anchor(),
+                )
+            },
+        )
+        .header(|| label("Fixture header"))
+        .row_background(|slot| Color::hex(slot.key()))
+        .on_navigate(move |id| visits.update(|v| v.push(id)))
+        .any()
+    });
+    let (host, list) = probe.find_by_kind("day.list").remove(0);
+    let cell = day_mock::MockHandle(9100);
+    probe.list_bind(host, 1, cell);
+    flush_sync();
+    let initial = probe.widget(cell);
+    assert!(initial.row_navigates);
+    assert_eq!(initial.row_background, Some(Color::hex(1).into()));
+    assert!(initial.separator_target.is_some());
+    probe.list_recycle(host, cell);
+    probe.list_bind(host, 2, cell);
+    flush_sync();
+    let rebound = probe.widget(cell);
+    assert_eq!(rebound.row_background, Some(Color::hex(2).into()));
+    assert!(rebound.separator_target.is_some());
+    assert_ne!(rebound.separator_target, initial.separator_target);
+    let id = NodeId(list.node);
+    probe.emit(id, Event::ListActivated(0));
+    probe.emit(id, Event::SelectionChanged(2));
+    probe.emit(id, Event::ListActivated(2));
+    assert_eq!(visits.get(), [2]);
+}
+
+#[test]
+fn docked_query_survives_focus_changes_and_submits_once() {
+    let active = Signal::new(false);
+    let query = Signal::new(String::new());
+    let submitted = Signal::new(Vec::new());
+    let probe = boot(move || {
+        search_field(query)
+            .placeholder("Fixture")
+            .bar(active)
+            .back("Cancel fixture", move || active.set(false))
+            .trailing(label("Fixture badge"))
+            .on_submit(move |text| submitted.update(|v| v.push(text.to_owned())))
+            .any()
+    });
+    let field = || probe.find_by_kind(day_spec::kinds::TEXT_FIELD)[0].1.clone();
+    let original = field();
+    active.set(true);
+    flush_sync();
+    let id = NodeId(original.node);
+    probe.emit(id, Event::TextChanged("draft".into()));
+    probe.emit(id, Event::Submitted);
+    flush_sync();
+    assert_eq!(submitted.get(), ["draft"]);
+    query.set("external".into());
+    flush_sync();
+    assert_eq!(field().text, "external");
+    let back = probe.find_by_kind("day.button")[0].1.clone();
+    probe.emit(NodeId(back.node), Event::Pressed);
+    flush_sync();
+    assert_eq!(field().node, original.node);
+    assert!(!active.get());
+    assert_eq!(query.get(), "external");
+}
+
+#[test]
+fn optional_field_decoration_keeps_the_editor_and_last_border_choice() {
+    let probe = boot(|| {
+        text_field(Signal::new(String::new()))
+            .plain()
+            .outlined()
+            .leading_icon(Symbol::Search)
+            .trailing_icon(Symbol::Mail)
+            .any()
+    });
+    let field = &probe.find_by_kind(day_spec::kinds::TEXT_FIELD)[0].1;
+    assert!(field.field_outlined && !field.field_plain);
+    assert_eq!(
+        field.field_icons,
+        (Some(Symbol::Search.into()), Some(Symbol::Mail.into()))
+    );
+}
+
+#[test]
+fn grouped_form_reflows_keyed_rows_without_replacing_the_editor() {
+    day_core::uninstall_tree();
+    let (toolkit, probe) = MockToolkit::new_with_manual_clock();
+    probe.set_form_trailing(true);
+    let keys = Signal::new(vec![1_u32, 2]);
+    day_core::launch_with(toolkit, WindowOptions::default(), move || {
+        let people = each(
+            items(move || keys.get(), |key| *key),
+            |slot: ItemSlot<u32, u32>| label(move || format!("Fixture {}", slot.get())),
+        );
+        form((section((people, text_field(Signal::new(String::new())))),)).any()
+    });
+    let editor = || probe.find_by_kind(day_spec::kinds::TEXT_FIELD)[0].1.clone();
+    let rules = || {
+        probe
+            .find_by_kind(day_spec::kinds::CONTAINER)
+            .into_iter()
+            .flat_map(|(_, w)| w.section_separators)
+            .collect::<Vec<_>>()
+    };
+    let first = editor();
+    let frames = || {
+        let mut rows = probe
+            .find_by_kind("day.label")
+            .into_iter()
+            .map(|(_, w)| w.frame)
+            .collect::<Vec<_>>();
+        rows.sort_by(|a, b| a.origin.y.total_cmp(&b.origin.y));
+        rows
+    };
+    let rows = frames();
+    assert_eq!(rules(), [44., 88.]);
+    assert_eq!(rows.len(), 2);
+    assert!(rows[1].origin.y >= rows[0].origin.y + rows[0].size.height);
+    assert!(rows[1].size.height > 0.);
+    keys.set(vec![1, 2, 3]);
+    flush_sync();
+    assert_eq!(frames().len(), 3);
+    assert_eq!(rules(), [44., 88., 132.]);
+    keys.set(vec![3, 1]);
+    flush_sync();
+    assert_eq!(rules(), [44., 88.]);
+    assert_eq!(editor().frame, first.frame);
+    keys.set(vec![3, 1, 2]);
+    flush_sync();
+    assert_eq!(editor().node, first.node);
+    assert!(editor().frame.origin.y > first.frame.origin.y);
+    keys.set(vec![]);
+    flush_sync();
+    assert_eq!(frames().len(), 0);
+    assert_eq!(rules().len(), 0);
+    assert!(editor().frame.origin.y < first.frame.origin.y);
+    assert_eq!(editor().node, first.node);
+}

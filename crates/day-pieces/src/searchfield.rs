@@ -52,6 +52,109 @@ impl<S: Binding<String>> SearchField<S> {
     }
 }
 
+/// A docked editor. Its native field remains mounted across focus, query and result
+/// changes. The surrounding page owns results, overlays and cancellation policy.
+#[must_use]
+pub struct SearchBar<S: Binding<String>> {
+    field: SearchField<S>,
+    active: day_reactive::Signal<bool>,
+    back: Option<(TextSource, Rc<dyn Fn()>)>,
+    submit: Option<crate::nav::SubmitFn>,
+    trailing: Option<day_core::AnyPiece>,
+}
+
+impl<S: Binding<String>> SearchField<S> {
+    /// Present this query as a docked bar. Focus and `active` follow each other.
+    /// The bar supplies the controls and spacing. Apply the background and
+    /// corner radius to the bar to match the surrounding surface.
+    /// Apply the prompt before this modifier. Without it, the standalone search
+    /// field continues to use the platform's own search widget.
+    pub fn bar(self, active: day_reactive::Signal<bool>) -> SearchBar<S> {
+        SearchBar {
+            field: self,
+            active,
+            back: None,
+            submit: None,
+            trailing: None,
+        }
+    }
+}
+
+impl<S: Binding<String>> SearchBar<S> {
+    /// While focused, replace the magnifier with a named back action. The
+    /// caller decides whether to clear the query and end editing.
+    pub fn back<M>(mut self, title: impl IntoText<M>, action: impl Fn() + 'static) -> Self {
+        self.back = Some((title.into_text(), Rc::new(action)));
+        self
+    }
+
+    /// Receive the current query once when the user submits the editor.
+    pub fn on_submit(mut self, action: impl Fn(&str) + 'static) -> Self {
+        self.submit = Some(Rc::new(action));
+        self
+    }
+
+    /// A passive accessory or an independently accessible action beside the editor.
+    pub fn trailing(mut self, content: impl Piece) -> Self {
+        self.trailing = Some(day_core::AnyPiece::new(content));
+        self
+    }
+}
+
+impl<S: Binding<String>> Piece for SearchBar<S> {
+    fn build(self, cx: &mut BuildCx) -> RNode {
+        use crate::{Decorate, Dimension, VAlign, button, image, row, switch, text_field};
+        use day_spec::{ImageName, SubmitLabel, Symbol};
+        let Self {
+            field: SearchField { query, placeholder },
+            active,
+            back,
+            submit,
+            trailing,
+        } = self;
+        let mut field = text_field(query.clone())
+            .plain()
+            .submit_label(SubmitLabel::Search);
+        if let Some(prompt) = placeholder {
+            field = field.placeholder(prompt);
+        }
+        if let Some(on_submit) = submit {
+            field = field.on_submit(move || on_submit(&query.peek()));
+        }
+        let leading = switch(
+            move || active.get(),
+            move |open| {
+                if *open && let Some((title, action)) = &back {
+                    let action = action.clone();
+                    return day_core::AnyPiece::new(
+                        button(title.clone())
+                            .icon(Symbol::Back)
+                            .icon_only()
+                            .plain()
+                            .action(move || action()),
+                    );
+                }
+                day_core::AnyPiece::new(
+                    image(ImageName::from(Symbol::Search))
+                        .tint(day_spec::SystemColor::SecondaryText)
+                        .decorative()
+                        .frame(24., 24.)
+                        .padding(8.),
+                )
+            },
+        );
+        row((
+            leading,
+            field.focused(active).grow(Dimension::Width),
+            trailing,
+        ))
+        .align(VAlign::Center)
+        .padding(day_spec::Insets::symmetric(12., 4.))
+        .grow(Dimension::Width)
+        .build(cx)
+    }
+}
+
 impl<S: Binding<String>> Piece for SearchField<S> {
     fn build(self, cx: &mut BuildCx) -> RNode {
         let SearchField { query, placeholder } = self;

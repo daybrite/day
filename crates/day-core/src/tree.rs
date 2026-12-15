@@ -227,6 +227,7 @@ pub struct Tree<B: Toolkit> {
     element_outer: HashMap<RNode, RNode>,
     /// A composed control's interactive node, used by identity modifiers.
     element_targets: HashMap<RNode, RNode>,
+    separator_targets: HashMap<RNode, RNode>,
     // (kind, handle): the kind rides along so the drain can offer a satellite piece its
     // `release` hook before the backend frees the handle (§15.2).
     release_queue: Vec<(day_spec::PieceKind, B::Handle)>,
@@ -253,6 +254,37 @@ pub struct Tree<B: Toolkit> {
 }
 
 impl<B: Toolkit> Tree<B> {
+    fn list_cell_metrics(
+        &mut self,
+        node: RNode,
+        kind: crate::list::CellKind,
+    ) -> day_spec::RowMetrics {
+        let mut metrics = match self.nodes.get(node).and_then(|n| n.handle.clone()) {
+            Some(list) => self.toolkit.list_row_metrics(&list),
+            None => day_spec::RowMetrics::default(),
+        };
+        // A section header lines up with the rows (the side insets) but is no row: its own
+        // padding sets its height, and the platform's least row height is a touch target's,
+        // which a header is not.
+        match kind {
+            crate::list::CellKind::Item => {}
+            crate::list::CellKind::Header => {
+                metrics.insets.top = 0.0;
+                metrics.insets.bottom = 0.0;
+                metrics.min_height = 0.0;
+            }
+            // A supplementary row is the app's own content, edge to edge.
+            crate::list::CellKind::Extra(_) => metrics = day_spec::RowMetrics::default(),
+        }
+        // The list's content padding insets every row from the sides (docs/list.md "Header,
+        // footer and empty state"); its top and bottom are rows of their own.
+        if let Some(padding) = self.lists.get(&node).map(|s| s.driver.supplements.padding) {
+            metrics.insets.leading += padding.leading;
+            metrics.insets.trailing += padding.trailing;
+        }
+        metrics
+    }
+
     /// Drop the element ids of `anchor`'s whole subtree: the recycle write shared by tree
     /// and list cells (a pooled cell keeps its nodes; only the dayscript identity must go).
     /// Park every id under `anchor` so the (pooled, hidden) cell stops answering lookups. The
@@ -330,6 +362,7 @@ impl<B: Toolkit> Tree<B> {
             drop_targets: HashMap::new(),
             element_outer: HashMap::new(),
             element_targets: HashMap::new(),
+            separator_targets: HashMap::new(),
             release_queue: Vec::new(),
             lists: HashMap::new(),
             trees: HashMap::new(),
@@ -826,6 +859,7 @@ impl<B: Toolkit> Tree<B> {
             crate::gesture::forget(rnode_to_id(n));
             self.element_outer.remove(&n);
             self.element_targets.remove(&n);
+            self.separator_targets.remove(&n);
             self.directions.remove(&n);
             self.native_directions.remove(&n);
             day_spec::keys::forget(rnode_to_id(n));
@@ -983,6 +1017,15 @@ impl<B: Toolkit> Tree<B> {
             Point::ZERO,
             true,
         );
+        if let Some(&target) = self.separator_targets.get(&anchor)
+            && let Some(cell) = &self.nodes[anchor].handle
+        {
+            let view = self.nodes.get(target).and_then(|n| n.handle.as_ref());
+            self.toolkit.align_list_separator(cell, view);
+            if view.is_none() {
+                self.separator_targets.remove(&anchor);
+            }
+        }
         // Placed: the dirty-cell sweep need not lay this row again until something in it
         // changes; placement dirt reaches this anchor even through a nested measure boundary.
         // Left set, the sweep re-laid every bound cell of every list on every layout pass.
@@ -1219,6 +1262,10 @@ pub trait TreeOps {
     /// Identify a composed control by its interactive child rather than its layout container.
     fn set_element_target(&mut self, outer: RNode, target: RNode);
     fn element_target(&self, node: RNode) -> RNode;
+    /// Register the leading edge a native separator should follow.
+    fn separator_anchor(&mut self, target: RNode);
+    /// Apply a navigation accessory and background to an item cell.
+    fn style_list_cell(&mut self, anchor: RNode, navigate: bool, color: Option<day_spec::Ink>);
     fn set_id(&mut self, node: RNode, id: String);
     /// Give `node` a second name that `find_by_id` answers to, beside its `.id()`. For a node
     /// that stands for two things a script may ask for: a sidebar that drags its own rows is
@@ -2055,6 +2102,23 @@ impl<B: Toolkit> TreeOps for Tree<B> {
         if outer != target {
             self.element_targets.insert(outer, target);
             self.set_element_outer(target, outer);
+        }
+    }
+
+    fn separator_anchor(&mut self, target: RNode) {
+        let mut ancestor = target;
+        while let Some(node) = self.nodes.get(ancestor) {
+            if node.kind == kinds::LIST_CELL {
+                self.separator_targets.insert(ancestor, target);
+                break;
+            }
+            ancestor = node.parent;
+        }
+    }
+
+    fn style_list_cell(&mut self, anchor: RNode, navigate: bool, color: Option<day_spec::Ink>) {
+        if let Some(h) = self.nodes.get(anchor).and_then(|n| n.handle.as_ref()) {
+            self.toolkit.style_list_cell(h, navigate, color);
         }
     }
 
@@ -2902,9 +2966,22 @@ impl<B: Toolkit> TreeOps for Tree<B> {
         // Cells keep a row's measurements while its width holds; forgetting the width makes the
         // dirty-cell sweep measure each bound row afresh, and a self-sizing row whose height
         // changes reports it (`ListPatch::RowSizeInvalidated`).
-        for state in self.lists.values_mut() {
-            for cell in state.cells.values_mut() {
-                cell.laid_width = None;
+        // Refresh adopted rows too, including cells currently in the reuse pool.
+        // A font change invalidates the stock cell minimum as well as the label.
+        let rows: Vec<_> = self
+            .lists
+            .iter_mut()
+            .flat_map(|(&node, state)| {
+                state.cells.values_mut().map(move |cell| {
+                    cell.laid_width = None;
+                    (node, cell.anchor, cell.kind)
+                })
+            })
+            .collect();
+        for (node, anchor, kind) in rows {
+            let metrics = self.list_cell_metrics(node, kind);
+            if let Some(cell) = self.nodes.get_mut(anchor) {
+                cell.layout = Rc::new(crate::layout::CellMetrics(metrics));
             }
         }
         for state in self.trees.values_mut() {
@@ -3434,29 +3511,7 @@ impl<B: Toolkit> TreeOps for Tree<B> {
         }
         // First use of this cell: adopt the native cell and anchor a fresh subtree under it,
         // inside the platform's row margins (docs/list.md "Row metrics").
-        let mut metrics = match self.nodes.get(node).and_then(|n| n.handle.clone()) {
-            Some(list) => self.toolkit.list_row_metrics(&list),
-            None => day_spec::RowMetrics::default(),
-        };
-        // A section header lines up with the rows (the side insets) but is no row: its own
-        // padding sets its height, and the platform's least row height is a touch target's,
-        // which a header is not.
-        match kind {
-            crate::list::CellKind::Item => {}
-            crate::list::CellKind::Header => {
-                metrics.insets.top = 0.0;
-                metrics.insets.bottom = 0.0;
-                metrics.min_height = 0.0;
-            }
-            // A supplementary row is the app's own content, edge to edge.
-            crate::list::CellKind::Extra(_) => metrics = day_spec::RowMetrics::default(),
-        }
-        // The list's content padding insets every row from the sides (docs/list.md "Header,
-        // footer and empty state"); its top and bottom are rows of their own.
-        if let Some(padding) = self.lists.get(&node).map(|s| s.driver.supplements.padding) {
-            metrics.insets.leading += padding.leading;
-            metrics.insets.trailing += padding.trailing;
-        }
+        let metrics = self.list_cell_metrics(node, kind);
         let handle = self.toolkit.adopt(cell);
         let anchor = self.create_cell_anchor(
             handle,

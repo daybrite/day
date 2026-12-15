@@ -1925,6 +1925,17 @@ impl<P: Piece> Decorated<P> {
             crate::Radius::M.points(),
         ))
     }
+    /// Align the native UIKit list separator with this child's leading edge.
+    pub fn separator_anchor(self) -> Self {
+        self.push(|inner| {
+            Box::new(move |cx| {
+                let node = inner(cx);
+                with_tree(|tree| tree.separator_anchor(node));
+                node
+            })
+        })
+    }
+
     pub fn background<M>(self, fill: impl IntoReactive<Paint, M>) -> Self {
         self.push(op_background(fill.into_reactive()))
     }
@@ -2637,6 +2648,12 @@ pub trait Decorate: Piece + Sized {
     /// a rounded colored surface and with [`Self::padding`] for interior inset.
     fn background<M>(self, fill: impl IntoReactive<Paint, M>) -> Decorated<Self> {
         Decorated::new(self).background(fill)
+    }
+
+    /// Align a UIKit list separator with this native child's leading edge.
+    /// Apply directly to the label, before adding padding or other wrappers.
+    fn separator_anchor(self) -> Decorated<Self> {
+        Decorated::new(self).separator_anchor()
     }
 
     /// Round the piece's corners, clipping its background and content to the rounded

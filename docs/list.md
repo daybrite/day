@@ -411,6 +411,36 @@ a row piece holds only its content: [`row((icon, label))`](https://docs.rs/day-p
 A `Uniform` row height still wins: the row is that tall and its content sits inside the margins,
 or, where the row is too short for them, centered in the whole row.
 
+## Navigating from a custom row
+
+Use [`.on_navigate(open)`](https://docs.rs/day-pieces/latest/day_pieces/struct.List.html#method.on_navigate) for a list of destinations. The callback receives the same
+key as [`.on_activate(open)`](https://docs.rs/day-pieces/latest/day_pieces/struct.List.html#method.on_activate). It uses the same activation event, so a tap that also
+selects the row opens the destination once. The last of these two modifiers wins.
+UIKit supplies a disclosure indicator. For a list that updates an adjacent detail,
+use [`.on_select(select)`](https://docs.rs/day-pieces/latest/day_pieces/struct.List.html#method.on_select) instead. Keep the row body passive.
+
+```rust
+list(items(move || places.get(), |p| p.id), move |slot| {
+    switch(move || slot.get(), |place| {
+        row((
+            image(place.photo).decorative(),
+            label(place.name.clone()).separator_anchor(),
+        ))
+    })
+})
+.on_navigate(move |id| selected.set(Some(id)))
+```
+
+Apply [`.separator_anchor()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.separator_anchor) directly to a label to align the UIKit separator
+with its leading edge after layout. A recycled cell tracks its current label.
+Other platforms keep their usual separator placement.
+
+[`.row_background(move |slot| color_for(slot.key()))`](https://docs.rs/day-pieces/latest/day_pieces/struct.List.html#method.row_background) colors the full item cell
+on UIKit and Material. It follows changes to the slot and leaves headers,
+footers and native selection feedback alone. Choose a readable foreground.
+Other hosts keep their own background. Use a [list item](#list-items)
+when the platform's usual title, detail and icon are enough.
+
 ## List items
 
 [`list_item(title)`](https://docs.rs/day-pieces/latest/day_pieces/fn.list_item.html) is a row's standard content drawn as the platform draws its own list rows:

@@ -38,6 +38,10 @@ pub trait Layout: 'static {
 
 /// The engine surface visible to `Layout` implementations.
 pub trait LayoutOps {
+    /// Metrics for an eager row inside a grouped form section.
+    fn grouped_row_metrics(&mut self) -> day_spec::RowMetrics;
+    /// Update a grouped section's hairlines from the positions of its visible rows.
+    fn set_section_separators(&mut self, _leading: f64, _ys: &[f64]) {}
     fn measure_child(&mut self, child: RNode, p: Proposal) -> Size;
     fn place_child(&mut self, child: RNode, rect: Rect);
     /// Place a child whose on-screen frame is native-owned (nav pages in splitter panes /
@@ -88,6 +92,25 @@ pub struct EngineCx<'a, B: Toolkit> {
 }
 
 impl<B: Toolkit> LayoutOps for EngineCx<'_, B> {
+    fn grouped_row_metrics(&mut self) -> day_spec::RowMetrics {
+        self.tree.toolkit.grouped_row_metrics()
+    }
+    fn set_section_separators(&mut self, leading: f64, ys: &[f64]) {
+        let Some(handle) = self.tree.node(self.current).and_then(|n| n.handle.clone()) else {
+            return;
+        };
+        let left = if self.direction == day_geometry::LayoutDirection::Rtl {
+            0.
+        } else {
+            leading
+        };
+        self.tree.toolkit.set_section_separators(
+            &handle,
+            left,
+            (self.parent_size.width - leading).max(0.),
+            ys,
+        );
+    }
     fn measure_child(&mut self, child: RNode, p: Proposal) -> Size {
         measure_node(self.tree, child, p)
     }
@@ -720,7 +743,9 @@ impl StackLayout {
         }
     }
 
-    fn flatten(cx: &mut dyn LayoutOps, children: &[RNode], out: &mut Vec<RNode>) {
+    /// Expand transparent groups, including keyed repetitions, in their current order.
+    /// A layout placing the resulting nodes must use the same expansion when measuring.
+    pub fn flatten(cx: &mut dyn LayoutOps, children: &[RNode], out: &mut Vec<RNode>) {
         for &c in children {
             if cx.flex_of(c).is_group {
                 let inner = cx.children_of(c);

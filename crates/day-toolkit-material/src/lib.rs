@@ -2478,7 +2478,7 @@ mod imp {
         static fn makeProgress(determinate: jboolean, fraction: jdouble) -> android.view.View,
         static fn makeScroll(horizontal: jboolean, flags: jint, snap_px: jfloat, node: jlong) -> android.view.View,
         static fn makeSlider(id: jlong, value: jdouble, min: jdouble, max: jdouble) -> android.view.View,
-        static fn makeTextField(id: jlong, value: JString, placeholder: JString, label: JString, plain: jboolean) -> android.view.View,
+        static fn makeTextField(id: jlong, value: JString, placeholder: JString, label: JString, plain: jboolean, outlined: jboolean) -> android.view.View,
         static fn setTextFieldLabel(v: android.view.View, label: JString),
         static fn setTextFieldAlignment(v: android.view.View, align: jint),
         static fn makeToggle(
@@ -2533,6 +2533,9 @@ mod imp {
         static fn setDisclosureExpanded(view: android.view.View, expanded: jboolean),
         static fn setDisclosureTitle(view: android.view.View, title: JString),
         static fn setButtonContent(view: android.view.View, title: JString, icon_name: JString, icon_only: jboolean),
+        static fn setRowBackground(cell: android.view.View, color: jint),
+        static fn setButtonIconTint(view: android.view.View, color: jint),
+        static fn decorateField(view: android.view.View, leading: JString, trailing: JString),
         static fn setButtonSelected(v: android.view.View, on: jboolean),
         static fn setButtonStyle(v: android.view.View, kind: jint, argb: jint, fg_argb: jint),
         static fn setCanvasOps(v: android.view.View, nums: jdouble[], texts_joined: JString,
@@ -3190,11 +3193,16 @@ mod imp {
         title: &str,
         icon: Option<&day_spec::Icon>,
         icon_only: bool,
+        tint: Option<day_spec::Ink>,
     ) {
         let title = jstr(env, title);
         let icon = jstr(env, &icon_name(icon));
         let _ = java_in(env, |env| {
-            DayBridge::setButtonContent(env, view.as_obj(), &title, &icon, icon_only)
+            DayBridge::setButtonContent(env, view.as_obj(), &title, &icon, icon_only)?;
+            if let Some(c) = tint {
+                DayBridge::setButtonIconTint(env, view.as_obj(), argb_i32(c.resolved()))?;
+            }
+            Ok(())
         });
     }
 
@@ -5594,12 +5602,21 @@ mod imp {
                         });
                         let _ =
                             java_in(env, |env| DayBridge::setEnabled(env, v.as_obj(), p.enabled));
-                        let _ = java_in(env, |env| {
-                            DayBridge::setButtonSelected(env, v.as_obj(), p.selected)
-                        });
+                        if p.checkable || p.selected {
+                            let _ = java_in(env, |env| {
+                                DayBridge::setButtonSelected(env, v.as_obj(), p.selected)
+                            });
+                        }
                         apply_button_style(env, &v, p.style);
                         if p.icon.is_some() {
-                            apply_button_content(env, &v, &p.title, p.icon.as_ref(), p.icon_only);
+                            apply_button_content(
+                                env,
+                                &v,
+                                &p.title,
+                                p.icon.as_ref(),
+                                p.icon_only,
+                                p.icon_tint,
+                            );
                         }
                         AHandle(v)
                     })
@@ -5642,8 +5659,15 @@ mod imp {
                         let ph = jstr(env, &p.placeholder);
                         let label = jstr(env, &p.label);
                         let view = bridge_view(env, "makeTextField", |env| {
-                            DayBridge::makeTextField(env, idj, &v, &ph, &label, p.plain)
+                            DayBridge::makeTextField(env, idj, &v, &ph, &label, p.plain, p.outlined)
                         });
+                        if p.leading_icon.is_some() || p.trailing_icon.is_some() {
+                            let leading = jstr(env, &icon_name(p.leading_icon.as_ref()));
+                            let trailing = jstr(env, &icon_name(p.trailing_icon.as_ref()));
+                            let _ = java_in(env, |env| {
+                                DayBridge::decorateField(env, view.as_obj(), &leading, &trailing)
+                            });
+                        }
                         let align = crate::text_wire::align_code(p.align.single_line());
                         if align != 0 {
                             let _ = java_in(env, |env| {
@@ -6205,6 +6229,7 @@ mod imp {
                                     &c.title,
                                     c.icon.as_ref(),
                                     c.icon_only,
+                                    c.icon_tint,
                                 );
                             }),
                             ButtonPatch::Title(t) => with_env(|env| {
@@ -6735,6 +6760,14 @@ mod imp {
         }
 
         /// Material's one-line list item: 16dp sides, 56dp tall (8dp keeps taller content off the edges).
+        fn style_list_cell(&mut self, cell: &AHandle, _: bool, background: Option<day_spec::Ink>) {
+            if let Some(ink) = background {
+                bridge(|env| {
+                    DayBridge::setRowBackground(env, cell.0.as_obj(), argb_i32(ink.resolved()))
+                });
+            }
+        }
+
         fn list_row_metrics(&mut self, _h: &AHandle) -> day_spec::RowMetrics {
             day_spec::RowMetrics {
                 insets: day_spec::Insets {

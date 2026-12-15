@@ -51,6 +51,8 @@ objc2-ui-kit = { workspace = true, features = ["UIColorWell", "UIDatePicker", "U
     "UIGraphicsPDFRenderer",
     "UIButtonConfiguration", "UIBackgroundConfiguration",
     "UILabel", "UIControl", "UIButton", "UITextField", "UISwitch",
+    # UITextField asks Auto Layout for the fitting size of its two overlay views.
+    "NSLayoutAnchor", "NSLayoutConstraint",
     # A text field's input traits (docs/textfield.md): keyboard, capitalization and return-key
     # enums, the AutoFill content types, and the text-input calls a secure flip re-enters
     # the text through.

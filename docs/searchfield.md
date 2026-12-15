@@ -51,6 +51,34 @@ control. [`.placeholder(impl IntoText)`](https://docs.rs/day-pieces/latest/day_p
 [`text_field`](https://docs.rs/day-pieces/latest/day_pieces/fn.text_field.html) it is a **width-growing leaf** (`grow_w = true`, natural single-line height): a search
 field fills its row, so constrain it with [`.frame(w, h)`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.frame) if you need a fixed width.
 
+## A docked bar
+
+Use a bar when a page already has a place for results. The editor stays
+mounted as the query changes. Writing `true` to `active` requests keyboard
+focus and a focus change updates the same signal.
+
+The bar supplies spacing and controls. The page supplies the background
+and corner radius, so the same bar can sit on a toolbar or a filled surface.
+The magnifier is decorative. Tap the editor to search.
+
+```rust
+search_field(query)
+    .placeholder(res::str::search())
+    .bar(active)
+    .back(res::str::back(), move || {
+        query.set(String::new());
+        active.set(false);
+    })
+    .on_submit(move |_| active.set(false))
+    .trailing(avatar)
+```
+
+The bar composes a native [text field](/docs/reference/textfield) with a
+magnifier and an optional back button. The callback receives the current
+query on submission. In this example Back clears the query and Submit keeps
+it. The trailing slot accepts a picture or a named button, including a clear
+action. Place results and their empty state in the surrounding page.
+
 ## Toolkit implementations
 
 Platform guidance: [Apple: search fields](https://developer.apple.com/design/human-interface-guidelines/search-fields); [Android: search interface](https://developer.android.com/develop/ui/views/search/search-dialog).
@@ -61,7 +89,6 @@ Platform guidance: [Apple: search fields](https://developer.apple.com/design/hum
 
 ## Limits
 
-The placeholder is read when the control is built. The builder does not provide an enabled
-binding, a submit callback, or scoped-search tokens. Use a [text field](/docs/reference/textfield)
-for an explicit submit action, or [page search](/docs/reference/search) to integrate search
-with navigation and toolbar placement.
+The standalone search widget reads its placeholder at build time. Use
+[`.bar(active)`](https://docs.rs/day-pieces/latest/day_pieces/searchfield/struct.SearchField.html#method.bar) for a submit callback or [page search](/docs/reference/search)
+to integrate search with navigation and toolbar placement.

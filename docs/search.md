@@ -25,6 +25,10 @@ Typing updates the query signal; writing the signal updates the field without re
 The UI snippets use generated `res::str` accessors from an app's Fluent catalog; see the
 [example messages](/docs/reference/localization#reference-example-messages) and [catalog setup](/docs/how-to/localization).
 
+A page that draws its own results can use a [docked search bar](/docs/reference/searchfield)
+with a focus binding and a trailing accessory. Both APIs pass the current
+query to the submit handler.
+
 ## Modifiers
 
 | spelling | what it does |

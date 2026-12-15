@@ -500,7 +500,7 @@ impl MenuButton {
 
     /// Show a bundled image or vector alongside the label, as
     /// [`Button::image`](crate::Button::image) does.
-    pub fn image(mut self, name: impl Into<day_spec::ImageName>) -> Self {
+    pub fn image<M>(mut self, name: impl IntoReactive<day_spec::ImageName, M>) -> Self {
         self.button = self.button.image(name);
         self
     }

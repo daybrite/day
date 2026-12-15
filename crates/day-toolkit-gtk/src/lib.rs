@@ -329,6 +329,7 @@ fn apply_button_content(
                 title: title.into(),
                 icon: icon.cloned(),
                 icon_only,
+                icon_tint: None,
             },
         );
     });

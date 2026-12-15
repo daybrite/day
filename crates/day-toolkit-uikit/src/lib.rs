@@ -968,6 +968,9 @@ mod imp {
         std::sync::LazyLock::new(|| std::env::var("DAY_DIAG_NAV").is_ok());
 
     day_core::tls_group! {
+        static SECTION_RULES: day_spec::sidetable::SideTable<Vec<Retained<UIView>>> = day_spec::sidetable::SideTable::new();
+        static BUTTON_STYLES: day_spec::sidetable::SideTable<day_spec::props::ButtonStyleSpec> = day_spec::sidetable::SideTable::new();
+        static FIELD_MARKS: day_spec::sidetable::SideTable<Vec<FieldMark>> = day_spec::sidetable::SideTable::new();
         static BUTTON_CONTENT: day_spec::sidetable::SideTable<day_spec::props::ButtonContent> = day_spec::sidetable::SideTable::new();
         /// Views the app gave an accessibility label (`set_a11y`): a button's title change must
         /// then leave the label alone (`apply_button_content`). Swept on release.
@@ -4176,8 +4179,8 @@ mod imp {
     );
 
     thread_local! {
-        /// A stock cell's (vertical margin, one-line height), measured once (`native_row`).
-        static NATIVE_ROW: std::cell::OnceCell<(f64, f64)> = const { std::cell::OnceCell::new() };
+        /// One stock-cell measurement per Dynamic Type size, shared with eager sections.
+        static NATIVE_ROW: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) };
     }
 
     /// A stock `UITableViewCell` with one line of its default content configuration: its top
@@ -6205,6 +6208,7 @@ mod imp {
         }
         dispatch2::DispatchQueue::main().exec_async(|| {
             TEXT_SIZE_PENDING.with(|p| p.set(false));
+            NATIVE_ROW.with(|r| r.set(None));
             day_spec::ffi_guard::contain((), refresh_label_paragraphs);
             day_spec::ffi_guard::contain((), day_core::note_text_size_changed);
         });
@@ -11552,6 +11556,18 @@ mod imp {
         }
     );
 
+    // UIKit owns the content view's position in the cell hierarchy.
+    fn owning_list_cell(content: &UIView) -> Option<Retained<DayListCell>> {
+        let mut next = content.superview();
+        while let Some(view) = next {
+            next = view.superview();
+            if let Ok(cell) = view.downcast::<DayListCell>() {
+                return Some(cell);
+            }
+        }
+        None
+    }
+
     impl DayListCell {
         /// The list data a cell's table answers to, found by walking up to the table.
         fn list_data(&self) -> Option<Retained<DayListData>> {
@@ -14307,12 +14323,39 @@ mod imp {
         ))
     }
 
-    fn apply_button_content(
-        btn: &UIButton,
-        title: &str,
-        icon: Option<&day_spec::Icon>,
-        icon_only: bool,
-    ) {
+    // UITextField measures its overlay views with Auto Layout, overriding
+    // an explicit frame with the image's intrinsic size. Keep both constraints
+    // with the field, so a Dynamic Type change can resize the existing views.
+    #[derive(Clone)]
+    struct FieldMark {
+        width: Retained<objc2_ui_kit::NSLayoutConstraint>,
+        height: Retained<objc2_ui_kit::NSLayoutConstraint>,
+    }
+
+    impl FieldMark {
+        fn new(view: &UIView, line: f64) -> Self {
+            let width = view
+                .widthAnchor()
+                .constraintEqualToConstant((line * 1.5).ceil());
+            let height = view.heightAnchor().constraintEqualToConstant(line);
+            width.setActive(true);
+            height.setActive(true);
+            Self { width, height }
+        }
+
+        fn resize(&self, line: f64) {
+            if (self.height.constant() - line).abs() > f64::EPSILON {
+                self.width.setConstant((line * 1.5).ceil());
+                self.height.setConstant(line);
+            }
+        }
+    }
+
+    fn apply_button_content(btn: &UIButton, content: &day_spec::props::ButtonContent) {
+        let title = content.title.as_str();
+        let icon = content.icon.as_ref();
+        let icon_only = content.icon_only;
+        let icon_tint = content.icon_tint;
         let image = menu_image(icon).map(|image| {
             let image = if matches!(icon, Some(day_spec::Icon::Image(_))) {
                 image
@@ -14321,7 +14364,18 @@ mod imp {
             } else {
                 image
             };
-            image.imageWithRenderingMode(objc2_ui_kit::UIImageRenderingMode::AlwaysTemplate)
+            match icon_tint {
+                // A separate glyph ink needs an original image. While disabled,
+                // return to a template so UIKit dims it alongside the title.
+                Some(color) if !icon_only && btn.isEnabled() => image
+                    .imageWithTintColor_renderingMode(
+                        &uiink(color),
+                        objc2_ui_kit::UIImageRenderingMode::AlwaysOriginal,
+                    ),
+                _ => {
+                    image.imageWithRenderingMode(objc2_ui_kit::UIImageRenderingMode::AlwaysTemplate)
+                }
+            }
         });
         let visible_title = if icon_only && image.is_some() {
             ""
@@ -14339,6 +14393,23 @@ mod imp {
                 config.setTitle(Some(&NSString::from_str(visible_title)));
                 config.setImage(image.as_deref());
                 config.setImagePadding(if icon_only { 0.0 } else { 6.0 });
+                if let Some(ink) = icon_tint {
+                    if btn.isSelected() {
+                        // A selected system button can fill with the exact same
+                        // accent as its glyph. Use the adaptive selection highlight
+                        // and a normal label on that lighter background.
+                        config.setBaseBackgroundColor(Some(&role_uicolor(
+                            day_spec::SystemColor::Selection,
+                        )));
+                        if !icon_only {
+                            config.setBaseForegroundColor(Some(&UIColor::labelColor()));
+                        }
+                    }
+                    if icon_only {
+                        // Let UIKit resolve adaptive ink after the button enters its window.
+                        config.setBaseForegroundColor(Some(&uiink(ink)));
+                    }
+                }
                 btn.setConfiguration(Some(&config));
             }
             // The title is the spoken name, unless the app named the button itself; overwriting
@@ -14347,47 +14418,25 @@ mod imp {
                 btn.setAccessibilityLabel(Some(&NSString::from_str(title)), btn.mtm());
             }
         }
-        BUTTON_CONTENT.with(|m| {
-            m.insert(
-                ptr_of(btn),
-                day_spec::props::ButtonContent {
-                    title: title.into(),
-                    icon: icon.cloned(),
-                    icon_only,
-                },
-            );
-        });
     }
 
-    thread_local! {
-        /// Each button's style, keyed by its view pointer, so deselecting a button
-        /// (`set_button_selected`) can give it its own look back.
-        static BUTTON_STYLES: RefCell<HashMap<usize, day_spec::props::ButtonStyleSpec>> =
-            RefCell::new(HashMap::new());
-    }
-
-    /// Put `ButtonProps::selected` on a `UIButton`. `isSelected` is the control's own state, from
-    /// which VoiceOver adds the selected trait; the look is the system's tinted configuration,
-    /// the treatment iOS gives a chosen filter chip, and deselecting restores the button's own
-    /// style. A touch never toggles `isSelected`, so nothing has to be put back after a press.
-    fn set_button_selected(btn: &UIButton, on: bool, mtm: MainThreadMarker) {
-        {
-            btn.setSelected(on);
+    // Replacing a configuration discards its image, color and title. Rebuild
+    // the requested state from the same content used for in-place updates.
+    fn refresh_button_style(
+        btn: &UIButton,
+        style: day_spec::props::ButtonStyleSpec,
+        mtm: MainThreadMarker,
+    ) {
+        if let Some(content) = BUTTON_CONTENT.with(|m| m.get(ptr_of(btn))) {
+            apply_button_style(btn, &content.title, style, mtm);
+            apply_button_content(btn, &content);
+        } else {
             let title = btn
                 .configuration()
                 .and_then(|c| c.title())
                 .or_else(|| btn.titleForState(UIControlState::Normal))
                 .map_or_default(|s| s.to_string());
-            if on {
-                let config = objc2_ui_kit::UIButtonConfiguration::tintedButtonConfiguration(mtm);
-                config.setTitle(Some(&NSString::from_str(&title)));
-                btn.setConfiguration(Some(&config));
-            } else {
-                let style = BUTTON_STYLES
-                    .with(|m| m.borrow().get(&ptr_of(btn)).copied())
-                    .unwrap_or_default();
-                apply_button_style(btn, &title, style, mtm);
-            }
+            apply_button_style(btn, &title, style, mtm);
         }
     }
 
@@ -14413,9 +14462,12 @@ mod imp {
     ) {
         use day_spec::props::ButtonStyleSpec as S;
         use objc2_ui_kit::UIButtonConfiguration;
-        BUTTON_STYLES.with(|m| m.borrow_mut().insert(ptr_of(btn), style));
+        BUTTON_STYLES.with(|m| m.insert(ptr_of(btn), style));
         {
             let config = match style {
+                // Keep the underlying style for deselection, even when an app
+                // changes style while the button is selected.
+                _ if btn.isSelected() => UIButtonConfiguration::tintedButtonConfiguration(mtm),
                 S::Plain => {
                     btn.setConfiguration(None);
                     btn.setTitle_forState(Some(&NSString::from_str(title)), UIControlState::Normal);
@@ -14443,7 +14495,7 @@ mod imp {
                 && !matches!(style, S::Tinted(_))
             {
                 let red = UIColor::systemRedColor();
-                if matches!(style, S::Prominent) {
+                if !btn.isSelected() && matches!(style, S::Prominent) {
                     config.setBaseBackgroundColor(Some(&red));
                 } else {
                     config.setBaseForegroundColor(Some(&red));
@@ -18180,13 +18232,18 @@ mod imp {
                             unsafe { btn.setTintColor(Some(&UIColor::systemRedColor())) };
                         }
                     }
+                    btn.setEnabled(p.enabled);
+                    btn.setSelected(p.selected);
                     apply_button_style(&btn, &p.title, p.style, mtm);
                     if p.icon.is_some() {
-                        apply_button_content(&btn, &p.title, p.icon.as_ref(), p.icon_only);
-                    }
-                    btn.setEnabled(p.enabled);
-                    if p.selected {
-                        set_button_selected(&btn, true, mtm);
+                        let content = day_spec::props::ButtonContent {
+                            title: p.title.clone(),
+                            icon: p.icon.clone(),
+                            icon_only: p.icon_only,
+                            icon_tint: p.icon_tint,
+                        };
+                        apply_button_content(&btn, &content);
+                        BUTTON_CONTENT.with(|m| m.insert(ptr_of(&btn), content));
                     }
                     // SAFETY: UIControl does not retain targets; `TARGETS` keeps `target` under
                     // this view until release. `fire:` takes the sender.
@@ -18272,6 +18329,42 @@ mod imp {
                         } else {
                             UITextBorderStyle::RoundedRect
                         });
+                        if p.leading_icon.is_some() || p.trailing_icon.is_some() {
+                            let mut marks = Vec::new();
+                            let body = objc2_ui_kit::UIFont::preferredFontForTextStyle(
+                                objc2_ui_kit::UIFontTextStyleBody,
+                            );
+                            tf.setFont(Some(&body));
+                            let _: () =
+                                objc2::msg_send![&*tf, setAdjustsFontForContentSizeCategory: true];
+                            for (leading, icon) in
+                                [(true, &p.leading_icon), (false, &p.trailing_icon)]
+                            {
+                                let Some(image) = menu_image(icon.as_ref()) else {
+                                    continue;
+                                };
+                                let image = image.imageWithRenderingMode(
+                                    objc2_ui_kit::UIImageRenderingMode::AlwaysTemplate,
+                                );
+                                let mark = objc2_ui_kit::UIImageView::initWithImage(
+                                    objc2_ui_kit::UIImageView::alloc(mtm),
+                                    Some(&image),
+                                );
+                                mark.setContentMode(
+                                    objc2_ui_kit::UIViewContentMode::ScaleAspectFit,
+                                );
+                                marks.push(FieldMark::new(&mark, body.lineHeight().ceil()));
+                                // UITextField mirrors its overlay views in right-to-left layouts.
+                                if leading {
+                                    tf.setLeftView(Some(&mark));
+                                    tf.setLeftViewMode(objc2_ui_kit::UITextFieldViewMode::Always);
+                                } else {
+                                    tf.setRightView(Some(&mark));
+                                    tf.setRightViewMode(objc2_ui_kit::UITextFieldViewMode::Always);
+                                }
+                            }
+                            FIELD_MARKS.with(|m| m.insert(ptr_of(&tf), marks));
+                        }
                         // The delegate answers for `read_only` (`set_input_traits`).
                         tf.setDelegate(Some(ProtocolObject::from_ref(&*target)));
                         let tobj: &AnyObject = target.as_ref();
@@ -19043,7 +19136,8 @@ mod imp {
                     ) {
                         match p {
                             ButtonPatch::Content(c) => {
-                                apply_button_content(btn, &c.title, c.icon.as_ref(), c.icon_only);
+                                apply_button_content(btn, c);
+                                BUTTON_CONTENT.with(|m| m.insert(ptr_of(btn), c.clone()));
                             }
                             ButtonPatch::Title(t) =>
                             // A configured (bordered/prominent) button titles via its
@@ -19059,26 +19153,23 @@ mod imp {
                                     );
                                 }
                             }
-                            ButtonPatch::Enabled(e) => btn.setEnabled(*e),
-                            ButtonPatch::Selected(on) => set_button_selected(btn, *on, mtm()),
-                            ButtonPatch::Style(s) => {
-                                // Re-apply with the current title: a configured button carries
-                                // its title in the configuration, which this replaces.
-                                let title = btn
-                                    .configuration()
-                                    .and_then(|c| c.title())
-                                    .or_else(|| btn.titleForState(UIControlState::Normal))
-                                    .map_or_default(|s| s.to_string());
-                                apply_button_style(btn, &title, *s, mtm());
-                                if let Some(c) = BUTTON_CONTENT.with(|m| m.get(ptr_of(btn))) {
-                                    apply_button_content(
-                                        btn,
-                                        &c.title,
-                                        c.icon.as_ref(),
-                                        c.icon_only,
-                                    );
+                            ButtonPatch::Enabled(e) => {
+                                btn.setEnabled(*e);
+                                if let Some(c) = BUTTON_CONTENT.with(|m| m.get(ptr_of(btn)))
+                                    && !c.icon_only
+                                    && c.icon_tint.is_some()
+                                {
+                                    apply_button_content(btn, &c);
                                 }
                             }
+                            ButtonPatch::Selected(on) => {
+                                btn.setSelected(*on);
+                                let style = BUTTON_STYLES
+                                    .with(|m| m.get(ptr_of(btn)))
+                                    .unwrap_or_default();
+                                refresh_button_style(btn, style, mtm());
+                            }
+                            ButtonPatch::Style(s) => refresh_button_style(btn, *s, mtm()),
                         }
                     }
                 }
@@ -19974,13 +20065,39 @@ mod imp {
                     let s = fit(w, 1.0e6);
                     Size::new(s.width.min(w), s.height)
                 }
-                kinds::BUTTON | kinds::TOGGLE => fit(1.0e6, 1.0e6),
+                kinds::BUTTON | kinds::TOGGLE => {
+                    let size = fit(1.0e6, 1.0e6);
+                    if kind == kinds::BUTTON
+                        && BUTTON_CONTENT
+                            .with(|m| m.get(ptr_of(h)))
+                            .is_some_and(|c| c.icon_only)
+                    {
+                        Size::new(
+                            size.width.max(MIN_ROW_HEIGHT),
+                            size.height.max(MIN_ROW_HEIGHT),
+                        )
+                    } else {
+                        size
+                    }
+                }
                 kinds::SLIDER => {
                     Size::new(p.width.unwrap_or(180.0), fit(1.0e6, 1.0e6).height.max(31.0))
                 }
                 kinds::PICKER => crate::picker::measure_any(self, h, p),
                 kinds::TEXT_AREA => crate::textarea::measure_any(self, h, p),
                 kinds::TEXT_FIELD => {
+                    // Dynamic Type remeasures the existing field. Size Day's
+                    // overlays from its current line, including after a live change.
+                    if let Some(marks) = FIELD_MARKS.with(|m| m.get(ptr_of(h)))
+                        && let Some(field) = (**h).downcast_ref::<UITextField>()
+                        && let Some(font) = field.font()
+                    {
+                        // SAFETY: this is the live field's UIFont on the main thread.
+                        let line = unsafe { font.lineHeight() }.ceil();
+                        for mark in marks {
+                            mark.resize(line);
+                        }
+                    }
                     Size::new(p.width.unwrap_or(180.0), fit(1.0e6, 1.0e6).height.max(34.0))
                 }
                 kinds::DIVIDER => Size::new(p.width.unwrap_or(0.0), 1.0),
@@ -20141,6 +20258,98 @@ mod imp {
             sv.setContentSize(CGSize::new(w, h));
         }
 
+        fn style_list_cell(
+            &mut self,
+            content: &Handle,
+            navigate: bool,
+            color: Option<day_spec::Ink>,
+        ) {
+            use objc2_ui_kit::UITableViewCellAccessoryType as Accessory;
+            let Some(cell) = owning_list_cell(content) else {
+                return;
+            };
+            if navigate && cell.accessoryType() != Accessory::DisclosureIndicator {
+                cell.setAccessoryType(Accessory::DisclosureIndicator);
+            }
+            if let Some(ink) = color {
+                cell.setBackgroundColor(Some(&uiink(ink)));
+            }
+        }
+
+        fn align_list_separator(&mut self, content: &Handle, target: Option<&Handle>) {
+            let Some(cell) = owning_list_cell(content) else {
+                return;
+            };
+            let rtl = cell.effectiveUserInterfaceLayoutDirection()
+                == objc2_ui_kit::UIUserInterfaceLayoutDirection::RightToLeft;
+            let mut insets = UIEdgeInsets {
+                top: 0.,
+                bottom: 0.,
+                left: 0.,
+                right: 0.,
+            };
+            if let Some(label) = target {
+                let frame = label.convertRect_toView(label.bounds(), Some(&cell));
+                // UIKit mirrors separatorInset in RTL. Calculate the distance
+                // from the leading edge, then let the cell mirror it once.
+                insets.left = if rtl {
+                    cell.bounds().size.width - frame.origin.x - frame.size.width
+                } else {
+                    frame.origin.x
+                }
+                .max(0.);
+            }
+            if cell.separatorInset() != insets {
+                cell.setSeparatorInset(insets);
+            }
+        }
+
+        fn set_section_separators(&mut self, card: &Handle, left: f64, width: f64, ys: &[f64]) {
+            // Reuse the card's decoration views across layout passes. Never change
+            // the Day tree or a row's scope while placing a dynamic group.
+            let key = ptr_of(card);
+            let mut rules = SECTION_RULES.with(|m| m.take(key)).unwrap_or_default();
+            for stale in rules.drain(ys.len().min(rules.len())..) {
+                stale.removeFromSuperview();
+            }
+            let scale = card.contentScaleFactor().max(1.);
+            for (index, &y) in ys.iter().enumerate() {
+                if index == rules.len() {
+                    let rule = UIView::new(mtm());
+                    rule.setBackgroundColor(Some(&UIColor::separatorColor()));
+                    rule.setUserInteractionEnabled(false);
+                    card.addSubview(&rule);
+                    rules.push(rule);
+                }
+                rules[index].setFrame(CGRect::new(
+                    CGPoint::new(left, (y * scale).round() / scale),
+                    CGSize::new(width, 1. / scale),
+                ));
+            }
+            if !rules.is_empty() {
+                SECTION_RULES.with(|m| m.insert(key, rules));
+            }
+        }
+
+        fn grouped_row_metrics(&mut self) -> day_spec::RowMetrics {
+            let (vertical, height) = NATIVE_ROW.with(|r| {
+                r.get().unwrap_or_else(|| {
+                    let measured = native_row();
+                    r.set(Some(measured));
+                    measured
+                })
+            });
+            day_spec::RowMetrics {
+                insets: day_spec::Insets {
+                    top: vertical,
+                    leading: 16.,
+                    bottom: vertical,
+                    trailing: 16.,
+                },
+                min_height: height,
+            }
+        }
+
         /// UIKit's own row: the table's layout margins at the sides (16 or 20pt, by width), and
         /// the top/bottom margins and height of a stock cell showing one line of its default
         /// content configuration, measured by UIKit itself.
@@ -20154,16 +20363,10 @@ mod imp {
                 return day_spec::RowMetrics::default();
             };
             let sides = table.layoutMargins();
-            let (vertical, height) = NATIVE_ROW.with(|r| *r.get_or_init(native_row));
-            day_spec::RowMetrics {
-                insets: day_spec::Insets {
-                    top: vertical,
-                    leading: sides.left.max(16.0),
-                    bottom: vertical,
-                    trailing: sides.right.max(16.0),
-                },
-                min_height: height,
-            }
+            let mut row = self.grouped_row_metrics();
+            row.insets.leading = sides.left.max(row.insets.leading);
+            row.insets.trailing = sides.right.max(row.insets.trailing);
+            row
         }
 
         fn nav_scroll_to_edge(&mut self, h: &Handle, bottom: bool) -> bool {

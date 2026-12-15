@@ -2073,7 +2073,7 @@ pub struct Search {
 }
 
 /// What [`Search::on_submit`] runs.
-type SubmitFn = Rc<dyn Fn(&str)>;
+pub(crate) type SubmitFn = Rc<dyn Fn(&str)>;
 
 /// How a navigation surface's search field comes and goes on a phone (docs/search.md). The
 /// desktop toolbar field is always there whatever this says.

@@ -1009,6 +1009,8 @@ button(text).action(f)             // .bordered() / .prominent() / .tint(color) 
     .destructive()                 //   the platform's destructive colors within the style
     .icon(Symbol::Play)            // native symbol; reactive symbol sources are supported
     .icon_only()                   // hide the visible title, retain its accessible name
+button(name).image(asset).icon_only().plain().icon_tint(ink).selected(saved) // asset can be reactive
+                                   // reactive template, one native control and accessible title
 button(name).content(artwork)      // Button::content measures the artwork, one native action
 button(text).image(res::vectors::mark) // bundled image/vector instead of a symbol
 menu_button(text, entries | || entries) // a native pull-down: the press opens the MenuEntry
@@ -1019,6 +1021,10 @@ toggle(on)                         // two-way bool; .enabled(e) on toggle, slide
     .style(ToggleStyle::Checkbox)  //   a check box, not a switch (docs/toggle.md "Styles")
 slider(value).range(0.0..=100.0)   // two-way f64; .step(…)
 text_field(text).placeholder(p).on_submit(f)   // two-way String; focus via .focused(…) (docs/focus.md)
+text_field(text).outlined().leading_icon(icon).trailing_icon(icon)
+                                               // decorative symbols or generated vectors
+search_field(query).bar(active).back(title, f).on_submit(submit).trailing(avatar)
+                                               // focus binding, persistent editor and app-owned results
 text_field(text).plain()                      // omit the border inside an app-drawn surface
     .secure(s).read_only(r)                    // reactive: hidden characters, no edits (docs/textfield.md)
     .input_purpose(InputPurpose::Email)        // keyboard, capitalization, autofill
@@ -1072,6 +1078,7 @@ scroll(child)                      // the platform's scroll view (docs/scroll.md
 adaptive((label, control, result)) // a row that stacks on a compact width without rebuilding
     .spacing(Space::S).stack_at(c) //   its children (docs/size-classes.md)
 form((section((…)).title(t), …))   // grouped platform forms (docs/forms.md)
+                                   //   UIKit separates the visible rows, including each keyed item
 labeled(caption, control)          //   a settings row per platform (Cap::FormTrailing /
                                    //   Cap::FieldLabel); a field claims the label through
                                    //   RowLabel::offered().claim() (docs/forms.md "Rows by platform")
@@ -1094,7 +1101,10 @@ load(resource, ready_fn)           // Loading/Ready/Failed as subtrees; ready ge
 each(items_fn, key_fn, build_fn)   // reactive keyed collection (§5.4)
 test_host(content_fn)              // a test build's root: the content, or the case `day test`
                                    //   drives shown alone, built fresh (docs/testing.md)
-list(items_fn, key_fn, row_fn)     // NATIVE recycling list (§10, docs/list.md)
+list(items(items_fn, key_fn), row_fn) // native recycling list (§10, docs/list.md)
+    .on_navigate(open)             // activation with native push affordance when available
+    .row_background(color_for_slot) // reactive item fill, behind the native selection
+                                   // label(title).separator_anchor() inside the custom body
     .scroll_state(memory)          //   restore the first visible key or clamp its old index
     .reorderable(Reorder::new(f).guard(g).enabled(e))  // a list reorders exactly when it carries one
     .deletable(Delete::new(f).label(t).guard(g))       // ReorderVerdict::{Allow,Deny,Retarget(i)}
@@ -2332,6 +2342,10 @@ pub trait Toolkit: Sized + 'static {
 
     // native recycling lists (§10, docs/list.md)
     fn attach_list(&mut self, host, source: ListSource) {}
+    fn grouped_row_metrics(&mut self) -> RowMetrics // eager grouped sections, no table required
+    fn set_section_separators(&mut self, card, left, width, ys) // current row boundaries, empty clears
+    fn style_list_cell(&mut self, cell, navigate, background) // item cells only
+    fn align_list_separator(&mut self, cell, target) // after placement, reset on target removal
     fn list_row_metrics(&mut self, list) -> RowMetrics { zero } // the platform's row margins
                                    // and minimum height; day-core lays each row inside them
                                    // (docs/list.md "Row metrics", 2026-10)
@@ -3467,7 +3481,11 @@ process is not supported.
 > `fontScale`). The `list-rows-size-to-content` conformance case guards it
 > ([docs/list.md](docs/list.md#row-heights)).
 > **Platform rows** (2026-10): a row reads at the platform's size without the app padding
-> it. `Toolkit::list_row_metrics` answers the margins and minimum height the platform's own
+> it. On UIKit the list and composed form share a stock cell measurement. A text
+> size change drops that measurement and refreshes adopted and pooled cells without
+> replacing the controls inside them. The list owns its side margins. Forms keep
+> section headers, footers and the outer page margin separate from row padding.
+> `Toolkit::list_row_metrics` answers the margins and minimum height the platform's own
 > list gives a row (UIKit measures a stock cell; Material, AppKit, GTK, Qt, web, ArkUI and WinUI
 > answer their list-item values), and day-core lays every row inside them; a fixed-height row
 > too short for them centers instead. The `list_item` piece (`kinds::LIST_ITEM`,

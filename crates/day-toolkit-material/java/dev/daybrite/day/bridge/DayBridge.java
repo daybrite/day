@@ -1648,16 +1648,24 @@ public final class DayBridge extends DayRuntime {
             }
         }
     }
+    private static final java.util.WeakHashMap<View, Integer> rowColors = new java.util.WeakHashMap<>();
+
+    public static void setRowBackground(View cell, int color) {
+        rowColors.put(cell, color);
+        if (!cell.isActivated()) cell.setBackgroundColor(color);
+    }
+
     /** A selected row's fill: Material's secondary container, the color the navigation rail and
      *  drawer give their selected item. Resolved from the cell's own themed context on every
      *  paint, so it follows a light/dark change. As the background: day's row content paints
      *  above it, and the ripple foreground stays free for touch feedback. */
     static void paintSelected(View cell, boolean on) {
         cell.setActivated(on);
+        Integer background = rowColors.get(cell);
         cell.setBackgroundColor(on
                 ? MaterialColors.getColor(cell,
                         com.google.android.material.R.attr.colorSecondaryContainer, 0x33888888)
-                : 0x00000000);
+                : background == null ? 0x00000000 : background);
     }
 
     /** What the attached source offers (docs/list.md): `viewport`, Day observes the viewport
@@ -2680,6 +2688,24 @@ public final class DayBridge extends DayRuntime {
         } else if (buttonDestructive.containsKey(b)) {
             applyDestructive(b, kind, look);
         }
+        Integer tint = iconTints.get(b);
+        if (tint != null) setButtonIconTint(b, tint);
+    }
+
+    // Keep the disabled role and the native pressed ripple when the app supplies its own ink.
+    private static final java.util.WeakHashMap<View, Integer> iconTints = new java.util.WeakHashMap<>();
+
+    public static void setButtonIconTint(View view, int color) {
+        if (!(view instanceof MaterialButton)) return;
+        iconTints.put(view, color);
+        MaterialButton b = (MaterialButton) view;
+        int[] disabled = {-android.R.attr.state_enabled};
+        Integer kind = buttonKind.get(b);
+        android.content.res.ColorStateList theme =
+                buttonLook(kind == null ? 0 : kind, buttonIconOnly.containsKey(b)).icon;
+        int faded = theme == null ? color : theme.getColorForState(disabled, color);
+        b.setIconTint(new android.content.res.ColorStateList(
+                new int[][] {disabled, new int[0]}, new int[] {faded, color}));
     }
 
     /** Buttons that remove or discard something (`ButtonProps::destructive`). */
@@ -2746,6 +2772,13 @@ public final class DayBridge extends DayRuntime {
             Integer kind = buttonKind.get(button);
             applyButtonLook(button, kind == null ? 0 : kind, 0, 0);
         }
+        if (glyphOnly) {
+            // Keep the 24dp glyph inside its own touch target. A parent frame
+            // can still explicitly give the control a smaller size.
+            int hit = Math.round(48 * button.getResources().getDisplayMetrics().density);
+            button.setMinimumWidth(Math.max(hit, button.getMinimumWidth()));
+            button.setMinimumHeight(Math.max(hit, button.getMinimumHeight()));
+        }
         button.setIcon(icon);
         button.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
         button.setText(glyphOnly ? "" : title);
@@ -2793,17 +2826,23 @@ public final class DayBridge extends DayRuntime {
 
     /**
      * `ButtonProps::selected`: a checked MaterialButton, Material's own selected look, plus the
-     * view's selected state, which TalkBack reads as "selected". The button turns checkable only
-     * once it is first selected, so an ordinary button keeps its momentary behavior.
+     * view's selected state. Only a button with a selection binding reaches this path.
      */
     public static void setButtonSelected(View v, boolean on) {
         buttonSelected.put(v, on);
         v.setSelected(on);
         if (!(v instanceof MaterialButton)) return;
         MaterialButton b = (MaterialButton) v;
-        if (on || b.isCheckable()) {
-            b.setCheckable(true);
+        b.setCheckable(true);
+        b.setToggleCheckedStateOnClick(false);
+        // Material ignores setChecked while disabled. A binding can still change then.
+        if (b.isChecked() == on) return;
+        boolean enabled = b.isEnabled();
+        if (!enabled) b.setEnabled(true);
+        try {
             b.setChecked(on);
+        } finally {
+            if (!enabled) b.setEnabled(false);
         }
     }
 
@@ -3780,7 +3819,7 @@ public final class DayBridge extends DayRuntime {
         box.setBoxBackgroundColor(MaterialColors.getColor(c,
                 com.google.android.material.R.attr.colorSurfaceContainerHigh, 0xFFECE6F0));
         box.setHintEnabled(false);
-        box.setStartIconDrawable(drawableByName(c, "day_symbol_search"));
+        box.setStartIconDrawable(fieldIcon(c, "day_symbol_search"));
         box.setEndIconMode(TextInputLayout.END_ICON_CLEAR_TEXT);
         TextInputEditText edit = new TextInputEditText(box.getContext());
         edit.setHint(prompt == null ? "" : prompt);
@@ -3864,10 +3903,13 @@ public final class DayBridge extends DayRuntime {
         applyFieldTexts((TextInputLayout) v);
     }
 
-    public static View makeTextField(final long id, String value, String placeholder, String label, boolean plain) {
-        // M3 text box: TextInputLayout (the theme's default box style) wrapping a
-        // TextInputEditText. Rust talks to the outer view; setters reach the editable.
-        TextInputLayout box = new TextInputLayout(ctx);
+    public static View makeTextField(final long id, String value, String placeholder, String label,
+                                     boolean plain, boolean outlined) {
+        // Resolve the entire outline style (including fill, hint and stroke) before
+        // attaching the editor. Switching box modes later keeps the previous style.
+        TextInputLayout box = outlined
+                ? new TextInputLayout(ctx, null, com.google.android.material.R.attr.textInputOutlinedStyle)
+                : new TextInputLayout(ctx);
         fieldTexts.put(box, new String[] {
                 label == null ? "" : label, placeholder == null ? "" : placeholder });
         // Given more height than it asks for (a toolbar or a fixed-height row), the box keeps
@@ -3915,6 +3957,33 @@ public final class DayBridge extends DayRuntime {
         }
         return box;
     }
+    // Bundled vectors may use a large authoring canvas. TextInputLayout measures
+    // the drawable's intrinsic size, unlike MaterialButton which sets iconSize.
+    private static android.graphics.drawable.Drawable fieldIcon(Context context, String name) {
+        android.graphics.drawable.Drawable glyph = drawableByName(context, name);
+        if (glyph == null) return null;
+        int size = Math.round(24 * context.getResources().getDisplayMetrics().density);
+        android.graphics.drawable.LayerDrawable icon = new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[] {glyph});
+        icon.setLayerSize(0, size, size);
+        icon.setLayerGravity(0, android.view.Gravity.CENTER);
+        return icon;
+    }
+
+    public static void decorateField(View view, String leading, String trailing) {
+        if (!(view instanceof TextInputLayout)) return;
+        TextInputLayout box = (TextInputLayout) view;
+        if (!leading.isEmpty()) {
+            box.setStartIconDrawable(fieldIcon(box.getContext(), leading));
+            box.setStartIconCheckable(false);
+        }
+        if (!trailing.isEmpty()) {
+            box.setEndIconMode(TextInputLayout.END_ICON_CUSTOM);
+            box.setEndIconDrawable(fieldIcon(box.getContext(), trailing));
+            box.setEndIconCheckable(false);
+        }
+    }
+
     public static void setTextField(View v, String value) {
         EditText e = editTextOf(v);
         if (!e.getText().toString().equals(value)) { // controlled input (§4.4)

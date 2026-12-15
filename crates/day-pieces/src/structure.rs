@@ -922,6 +922,8 @@ pub struct List<S: RowSource> {
     row_height: RowHeight,
     on_select: Option<Rc<dyn Fn(S::Ref)>>,
     on_activate: Option<Rc<dyn Fn(S::Ref)>>,
+    navigate: bool,
+    row_background: Option<Rc<dyn Fn(S::Slot) -> day_spec::Ink>>,
     on_selection: Option<SelectionFn<S::Ref>>,
     multi_select: bool,
     selected_rows: Option<Rc<dyn Fn() -> Vec<usize>>>,
@@ -1438,6 +1440,8 @@ where
         row_height: RowHeight::Automatic,
         on_select: None,
         on_activate: None,
+        navigate: false,
+        row_background: None,
         on_selection: None,
         multi_select: false,
         selected_rows: None,
@@ -1473,7 +1477,26 @@ impl<S: RowSource + 'static> List<S> {
     /// Open, play, or otherwise activate a row. Desktop lists use double-click or Enter;
     /// touch lists use a tap. Selection callbacks remain independent.
     pub fn on_activate(mut self, f: impl Fn(S::Ref) + 'static) -> Self {
+        self.navigate = false;
         self.on_activate = Some(Rc::new(f));
+        self
+    }
+
+    /// Activate a destination from a passive custom row. UIKit also supplies its
+    /// disclosure indicator. For a persistent adjacent detail pane use `on_select`.
+    pub fn on_navigate(mut self, f: impl Fn(S::Ref) + 'static) -> Self {
+        self.navigate = true;
+        self.on_activate = Some(Rc::new(f));
+        self
+    }
+
+    /// A reactive fill for the entire native item cell on UIKit and Material.
+    /// Read the slot inside the closure so recycled cells follow their new item.
+    pub fn row_background<C: Into<day_spec::Ink>>(
+        mut self,
+        color: impl Fn(S::Slot) -> C + 'static,
+    ) -> Self {
+        self.row_background = Some(Rc::new(move |slot| color(slot).into()));
         self
     }
 
@@ -1798,17 +1821,33 @@ fn slot_builder_plain(build: SlotBuild) -> day_core::SupplementBuild {
 fn slot_builder<C: RowConn>(
     conn: Rc<C>,
     builder: Rc<dyn Fn(C::Slot) -> AnyPiece>,
+    navigate: bool,
+    background: Option<Rc<dyn Fn(C::Slot) -> day_spec::Ink>>,
 ) -> Box<dyn Fn(usize, RNode) -> BuiltRow> {
     Box::new(move |index, anchor| {
         let scope = Scope::child();
         let conn = conn.clone();
         let builder = builder.clone();
+        let background = background.clone();
         let rebind = scope.enter(move || {
             // Native callbacks can deliver a stale index mid-animation; an out-of-range pull
             // yields an empty row instead of panicking.
             let Some(slot) = conn.slot_at(index) else {
                 return Rc::new(|_: usize| {}) as Rc<dyn Fn(usize)>;
             };
+            if let Some(background) = background {
+                let initial = background(slot);
+                with_tree(|tree| tree.style_list_cell(anchor, navigate, Some(initial)));
+                day_reactive::bind_seeded(
+                    initial,
+                    move || background(slot),
+                    move |color| {
+                        with_tree(|tree| tree.style_list_cell(anchor, navigate, Some(*color)));
+                    },
+                );
+            } else if navigate {
+                with_tree(|tree| tree.style_list_cell(anchor, true, None));
+            }
             let mut rowcx = BuildCx::new(anchor);
             in_row_scope(|| builder(slot).build(&mut rowcx));
             // Rebind on recycle: point the slot at the cell's new row.
@@ -2093,13 +2132,18 @@ impl<S: RowSource + 'static> Piece for List<S> {
                 let conn = conn.clone();
                 Box::new(move |i| conn.token_at(i))
             },
-            build: slot_builder(conn.clone(), self.build_row.clone()),
+            build: slot_builder(
+                conn.clone(),
+                self.build_row.clone(),
+                self.navigate,
+                self.row_background,
+            ),
             sections: self.sections.as_ref().map(|sections| ListSectionsDriver {
                 key_at: {
                     let keys = section_keys.clone();
                     Box::new(move |i| keys.borrow().get(i).copied().unwrap_or_default())
                 },
-                build: slot_builder(conn.clone(), sections.header.clone()),
+                build: slot_builder(conn.clone(), sections.header.clone(), false, None),
             }),
             delete: self.delete.as_ref().map(|delete| ListDeleteDriver {
                 // Availability first (`Delete::enabled`), then the row's own guard.

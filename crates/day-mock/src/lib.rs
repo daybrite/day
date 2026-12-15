@@ -504,6 +504,19 @@ pub struct MockWidget {
     pub field_align: day_spec::props::TextAlign,
     /// Whether the text field requested a borderless editor.
     pub field_plain: bool,
+    /// Field decorations and border preference from the builder.
+    pub field_outlined: bool,
+    pub field_icons: (Option<day_spec::Icon>, Option<day_spec::Icon>),
+    /// Template icon and tint requested by the button.
+    pub button_icon: Option<day_spec::Icon>,
+    pub button_tint: Option<day_spec::Ink>,
+    pub checkable: bool,
+    /// The current decoration of an adopted item cell.
+    pub row_navigates: bool,
+    pub row_background: Option<day_spec::Ink>,
+    pub separator_target: Option<MockHandle>,
+    /// Native rules between the currently visible grouped rows.
+    pub section_separators: Vec<f64>,
     /// A toggle's style (`ToggleProps::style`), probe-visible for tests.
     pub toggle_style: day_spec::props::ToggleStyle,
     /// A text field's last requested selection (`TextFieldPatch::Select`), in characters,
@@ -724,6 +737,8 @@ pub struct MockState {
     /// `Cap::ToolbarSearch` answers `Unsupported`: a phone's bar, a row of actions with no room
     /// for a field (docs/search.md).
     pub no_toolbar_search: bool,
+    /// Emulate grouped form rows with a trailing control and no inline field label.
+    pub form_trailing: bool,
     /// `edit_toolbar` declines every edit, as a window with no bar to edit yet does.
     pub decline_toolbar_edits: bool,
     /// Every targeted toolbar patch, in order.
@@ -1459,6 +1474,11 @@ impl MockProbe {
 
     // --- secondary windows (docs/windows.md) -------------------------------------------
 
+    /// Use grouped form rows, as on UIKit.
+    pub fn set_form_trailing(&self, enabled: bool) {
+        self.state.borrow_mut().form_trailing = enabled;
+    }
+
     /// Make `Cap::ToolbarSearch` answer `Unsupported`, as a phone's action bar does.
     pub fn set_no_toolbar_search(&self, v: bool) {
         self.state.borrow_mut().no_toolbar_search = v;
@@ -1882,6 +1902,7 @@ impl Toolkit for MockToolkit {
     )]
     fn capability(&self, cap: Cap) -> Support {
         match cap {
+            Cap::FormTrailing if self.state.borrow().form_trailing => Support::Native,
             Cap::DisclosureGroup => Support::Emulated,
             Cap::Snapshot => Support::Native,
             // With native behavior on (the conformance harness), the mock stands in for a
@@ -2108,6 +2129,9 @@ impl Toolkit for MockToolkit {
             detail = format!(" text={:?}", p.text);
         } else if let Some(p) = props.downcast_ref::<ButtonProps>() {
             w.custom_content = p.custom_content;
+            w.button_icon.clone_from(&p.icon);
+            w.button_tint = p.icon_tint;
+            w.checkable = p.checkable;
             w.text.clone_from(&p.title);
             w.enabled = p.enabled;
             w.selected = p.selected;
@@ -2125,6 +2149,8 @@ impl Toolkit for MockToolkit {
             w.enabled = p.enabled;
             w.field_align = p.align;
             w.field_plain = p.plain;
+            w.field_outlined = p.outlined;
+            w.field_icons = (p.leading_icon.clone(), p.trailing_icon.clone());
         } else if let Some(p) = props.downcast_ref::<CanvasProps>() {
             w.ops.clone_from(&p.ops);
         } else if let Some(p) = props.downcast_ref::<ContainerProps>() {
@@ -2277,6 +2303,8 @@ impl Toolkit for MockToolkit {
             } else if let Some(p) = patch.downcast_ref::<ButtonPatch>() {
                 match p {
                     ButtonPatch::Content(c) => {
+                        w.button_icon.clone_from(&c.icon);
+                        w.button_tint = c.icon_tint;
                         w.text.clone_from(&c.title);
                         format!("content={c:?}")
                     }
@@ -3070,6 +3098,28 @@ impl Toolkit for MockToolkit {
         s.log(format!("attach_list #{}", host.0));
     }
 
+    fn set_section_separators(&mut self, section: &MockHandle, _: f64, _: f64, ys: &[f64]) {
+        if let Some(card) = self.state.borrow_mut().widgets.get_mut(&section.0) {
+            card.section_separators = ys.to_vec();
+        }
+    }
+
+    fn style_list_cell(
+        &mut self,
+        cell: &MockHandle,
+        navigate: bool,
+        background: Option<day_spec::Ink>,
+    ) {
+        if let Some(row) = self.state.borrow_mut().widgets.get_mut(&cell.0) {
+            row.row_navigates = navigate;
+            row.row_background = background;
+        }
+    }
+    fn align_list_separator(&mut self, cell: &MockHandle, target: Option<&MockHandle>) {
+        if let Some(row) = self.state.borrow_mut().widgets.get_mut(&cell.0) {
+            row.separator_target = target.copied();
+        }
+    }
     fn adopt(&mut self, raw: RawHandle) -> MockHandle {
         // A recycling list's cell: register a container widget so row content can attach to it.
         let h = raw as u64;

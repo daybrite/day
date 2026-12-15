@@ -771,6 +771,7 @@ macro_rules! reactive_into {
     )+};
 }
 
+reactive_into!(day_spec::ImageName: day_spec::VectorName, day_spec::Symbol, String);
 reactive_into!(day_spec::Ink: day_spec::Color, day_spec::SystemColor);
 reactive_into!(
     day_spec::Paint: day_spec::Color,

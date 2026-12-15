@@ -150,6 +150,12 @@ impl<C: PieceSeq + 'static> Piece for FormSection<C> {
     fn build(self, cx: &mut BuildCx) -> RNode {
         let children = self.children;
         let card = piece_fn(move |cx: &mut BuildCx| {
+            let grouped = list_rows();
+            let layout: Rc<dyn Layout> = if grouped {
+                Rc::new(SectionRowsLayout)
+            } else {
+                Rc::new(SectionCardLayout)
+            };
             let node = cx.native(
                 kinds::CONTAINER,
                 &ContainerProps {
@@ -158,40 +164,22 @@ impl<C: PieceSeq + 'static> Piece for FormSection<C> {
                     role: Some(day_spec::SurfaceRole::SectionCard),
                     ..Default::default()
                 },
-                Rc::new(SectionCardLayout),
+                layout,
                 Flex {
                     grow_w: true,
                     ..Default::default()
                 },
                 Boundary::No,
             );
-            if list_rows() {
-                // A grouped list (docs/forms.md "Rows by platform"): each child is a row, with
-                // a hairline between neighbors.
+            if grouped {
                 cx.under(node, |cx| {
-                    let rows = Rc::new(Cell::new(0));
-                    let list = cx.layout_only(
-                        Rc::new(SectionRowsLayout { rows: rows.clone() }),
-                        Flex {
-                            grow_w: true,
-                            ..Default::default()
-                        },
-                        Boundary::No,
-                    );
-                    cx.under(list, |cx| {
-                        with_environment(InListRows, move || {
-                            day_core::piece_fn(move |cx| {
-                                children.build_each(cx);
-                                cx.parent()
-                            })
+                    with_environment(InListRows, move || {
+                        day_core::piece_fn(move |cx| {
+                            children.build_each(cx);
+                            cx.parent()
                         })
-                        .build(cx);
-                        let count = with_tree(|t| t.child_count(list));
-                        rows.set(count);
-                        for _ in 1..count {
-                            let _ = divider().build(cx);
-                        }
-                    });
+                    })
+                    .build(cx);
                 });
                 return node;
             }
@@ -244,61 +232,48 @@ fn list_rows() -> bool {
 #[derive(Clone)]
 struct InListRows;
 
-/// The rows of a grouped list, then the hairlines between them (one fewer). Each row is at
-/// least [`TRAILING_ROW_MIN`] tall with its content centered and inset from the card's
-/// edges; a hairline starts at the content's leading edge and runs to the card's trailing one.
-struct SectionRowsLayout {
-    rows: Rc<Cell<usize>>,
-}
+/// Transparent groups can add, reorder or remove rows after the section was built.
+/// The card draws the rules at layout time so no editor has to be rebuilt.
+struct SectionRowsLayout;
 
-/// A grouped list's content inset from the card's edges, and the least air above and below
-/// a row's content.
-const LIST_ROW_INSET: f64 = 16.0;
-const LIST_ROW_PAD: f64 = 6.0;
-
-impl SectionRowsLayout {
-    fn row_height(content: f64) -> f64 {
-        if content <= 0.0 {
-            // A row with nothing in it (a `when` showing no arm) takes no place.
-            0.0
-        } else {
-            (content + 2.0 * LIST_ROW_PAD).max(TRAILING_ROW_MIN)
-        }
+fn section_height(metrics: day_spec::RowMetrics, content: f64) -> f64 {
+    if content <= 0. {
+        return 0.;
     }
+    (content + metrics.insets.top + metrics.insets.bottom).max(metrics.min_height)
 }
 
 impl day_core::Layout for SectionRowsLayout {
     fn measure(&self, cx: &mut dyn day_core::LayoutOps, children: &[RNode], p: Proposal) -> Size {
-        let rows = self.rows.get().min(children.len());
-        let inner = p.width.map(|w| (w - 2.0 * LIST_ROW_INSET).max(0.0));
+        let metrics = cx.grouped_row_metrics();
+        let inset = metrics.insets;
+        let inner = p
+            .width
+            .map(|w| (w - (inset.leading + inset.trailing)).max(0.0));
         let (mut width, mut height) = (0.0_f64, 0.0);
-        for &row in &children[..rows] {
+        let mut visible = Vec::new();
+        StackLayout::flatten(cx, children, &mut visible);
+        for row in visible {
             let s = cx.measure_child(row, Proposal::new(inner, None));
-            width = width.max(s.width + 2.0 * LIST_ROW_INSET);
-            height += Self::row_height(s.height);
+            width = width.max(s.width + (inset.leading + inset.trailing));
+            height += section_height(metrics, s.height);
         }
         Size::new(p.width.unwrap_or(width).max(width), height)
     }
     fn place(&self, cx: &mut dyn day_core::LayoutOps, children: &[RNode], bounds: Rect) {
-        let rows = self.rows.get().min(children.len());
+        let metrics = cx.grouped_row_metrics();
+        let inset = metrics.insets;
         let w = bounds.size.width;
-        let inner = (w - 2.0 * LIST_ROW_INSET).max(0.0);
+        let inner = (w - (inset.leading + inset.trailing)).max(0.0);
         let mut y = 0.0;
-        let mut shown = 0;
-        for (i, &row) in children[..rows].iter().enumerate() {
+        let mut visible = Vec::new();
+        StackLayout::flatten(cx, children, &mut visible);
+        let mut rules = Vec::with_capacity(visible.len().saturating_sub(1));
+        for row in visible {
             let s = cx.measure_child(row, Proposal::new(Some(inner), None));
-            let h = Self::row_height(s.height);
-            // The hairline above this row, once a row above it has taken a place.
-            if let Some(&rule) = i.checked_sub(1).and_then(|d| children.get(rows + d)) {
-                if h > 0.0 && shown > 0 {
-                    let thickness = cx.measure_child(rule, Proposal::new(Some(w), None)).height;
-                    cx.place_child(
-                        rule,
-                        Rect::new(LIST_ROW_INSET, y, (w - LIST_ROW_INSET).max(0.0), thickness),
-                    );
-                } else {
-                    cx.place_child(rule, Rect::new(0.0, y, 0.0, 0.0));
-                }
+            let h = section_height(metrics, s.height);
+            if y > 0. && h > 0. {
+                rules.push(y);
             }
             let cw = if cx.flex_of(row).grow_w {
                 inner
@@ -308,17 +283,15 @@ impl day_core::Layout for SectionRowsLayout {
             cx.place_child(
                 row,
                 Rect::new(
-                    LIST_ROW_INSET,
-                    y + ((h - s.height) / 2.0).max(0.0),
+                    inset.leading,
+                    y + inset.top + ((h - inset.top - inset.bottom - s.height) / 2.0).max(0.0),
                     cw,
                     s.height,
                 ),
             );
-            if h > 0.0 {
-                shown += 1;
-            }
             y += h;
         }
+        cx.set_section_separators(inset.leading, &rules);
     }
 }
 
@@ -1004,5 +977,19 @@ pub(crate) mod conformance {
                     Ok(())
                 })
             })
+    }
+}
+
+#[cfg(test)]
+mod grouped_tests {
+    #[test]
+    fn grouped_rows_collapse_or_grow_around_their_content() {
+        let metrics = day_spec::RowMetrics {
+            insets: day_spec::Insets::new(5., 16., 7., 16.),
+            min_height: 48.,
+        };
+        assert_eq!(super::section_height(metrics, 0.), 0.);
+        assert_eq!(super::section_height(metrics, 15.), 48.);
+        assert_eq!(super::section_height(metrics, 80.), 92.);
     }
 }

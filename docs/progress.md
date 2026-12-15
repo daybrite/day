@@ -91,7 +91,7 @@ Each toolkit resolves the two variants to its usual native widget:
 
 | Toolkit | Determinate | Indeterminate |
 |---------|-------------|---------------|
-| [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")  | [`NSProgressIndicator`](https://developer.apple.com/documentation/appkit/nsprogressindicator) (`.bar`, min 0 / max 1) | [`NSProgressIndicator`](https://developer.apple.com/documentation/appkit/nsprogressindicator) (`.spinning`, animating) |
+| [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")  | [`NSProgressIndicator`](https://developer.apple.com/documentation/appkit/nsprogressindicator) (bar style, min 0 / max 1) | [`NSProgressIndicator`](https://developer.apple.com/documentation/appkit/nsprogressindicator) (`.spinning`, animating) |
 | [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")   | [`UIProgressView`](https://developer.apple.com/documentation/uikit/uiprogressview) | [`UIActivityIndicatorView`](https://developer.apple.com/documentation/uikit/uiactivityindicatorview) (animating) |
 | [GTK 4](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk")   | [`GtkProgressBar`](https://docs.gtk.org/gtk4/class.ProgressBar.html) (`set_fraction`) | [`GtkSpinner`](https://docs.gtk.org/gtk4/class.Spinner.html) (`start`) |
 | [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt")      | [`QProgressBar`](https://doc.qt.io/qt-6/qprogressbar.html) (0..1000) | [`QProgressBar`](https://doc.qt.io/qt-6/qprogressbar.html) in busy mode (`range(0,0)`) |

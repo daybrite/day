@@ -907,6 +907,8 @@ pub struct Button {
     title: TextSource,
     icon: Reactive<Option<day_spec::Icon>>,
     icon_only: bool,
+    icon_tint: Option<Reactive<day_spec::Ink>>,
+    checkable: bool,
     action: Option<Rc<dyn Fn()>>,
     native_style: day_spec::props::ButtonStyleSpec,
     /// A reactive tint, kept apart from `native_style` so the color can follow a signal. Set by
@@ -923,6 +925,8 @@ pub fn button<M>(title: impl IntoText<M>) -> Button {
         title: title.into_text(),
         icon: Reactive::Const(None),
         icon_only: false,
+        icon_tint: None,
+        checkable: false,
         action: None,
         native_style: day_spec::props::ButtonStyleSpec::Automatic,
         tint: None,
@@ -952,9 +956,21 @@ impl Button {
         self
     }
 
-    /// Show a bundled image or vector alongside the label.
-    pub fn image(mut self, name: impl Into<day_spec::ImageName>) -> Self {
-        self.icon = Reactive::Const(Some(day_spec::Icon::Image(name.into().as_str().to_owned())));
+    /// Show a bundled image or vector. A signal or closure updates it in place.
+    pub fn image<M>(mut self, name: impl IntoReactive<day_spec::ImageName, M>) -> Self {
+        let icon =
+            |name: day_spec::ImageName| Some(day_spec::Icon::Image(name.as_str().to_owned()));
+        self.icon = match name.into_reactive() {
+            Reactive::Const(n) => Reactive::Const(icon(n)),
+            Reactive::Dyn(f) => Reactive::Dyn(Rc::new(move || icon(f()))),
+        };
+        self
+    }
+
+    /// Color the native template glyph on UIKit and Material. Other toolkits keep
+    /// their theme color. This leaves the button fill and custom content alone.
+    pub fn icon_tint<M>(mut self, color: impl IntoReactive<day_spec::Ink, M>) -> Self {
+        self.icon_tint = Some(color.into_reactive());
         self
     }
 
@@ -1057,6 +1073,7 @@ impl Button {
     /// closure is what the control shows.
     pub fn selected<M>(mut self, v: impl IntoReactive<bool, M>) -> Self {
         self.selected = v.into_reactive();
+        self.checkable = true;
         self
     }
 }
@@ -1148,6 +1165,8 @@ impl Button {
                 title: initial.clone(),
                 icon: self.icon.get_untracked(),
                 icon_only: self.icon_only,
+                icon_tint: self.icon_tint.as_ref().map(Reactive::get_untracked),
+                checkable: self.checkable,
                 enabled: self.enabled.get_untracked(),
                 style,
                 selected: self.selected.get_untracked(),
@@ -1213,9 +1232,11 @@ impl Button {
         } else {
             let icon = self.icon;
             let icon_only = self.icon_only;
+            let tint = self.icon_tint;
             let seed = day_spec::props::ButtonContent {
                 title: initial,
                 icon: icon.get_untracked(),
+                icon_tint: tint.as_ref().map(Reactive::get_untracked),
                 icon_only,
             };
             let title = self.title;
@@ -1224,6 +1245,7 @@ impl Button {
                 move || day_spec::props::ButtonContent {
                     title: title.resolve(),
                     icon: icon.get(),
+                    icon_tint: tint.as_ref().map(Reactive::get),
                     icon_only,
                 },
                 move |content: &day_spec::props::ButtonContent| {
@@ -1437,6 +1459,9 @@ pub struct TextField<S: Binding<String>> {
     select: Option<(day_reactive::Trigger, Rc<dyn Fn() -> TextSelection>)>,
     align: day_spec::props::TextAlign,
     plain: bool,
+    outlined: bool,
+    leading_icon: Option<day_spec::Icon>,
+    trailing_icon: Option<day_spec::Icon>,
 }
 
 pub fn text_field<S: Binding<String>>(value: S) -> TextField<S> {
@@ -1453,6 +1478,9 @@ pub fn text_field<S: Binding<String>>(value: S) -> TextField<S> {
         select: None,
         align: day_spec::props::TextAlign::Leading,
         plain: false,
+        outlined: false,
+        leading_icon: None,
+        trailing_icon: None,
     }
 }
 
@@ -1475,6 +1503,27 @@ impl<S: Binding<String>> TextField<S> {
     /// cue on the surrounding surface if the platform uses the border for focus.
     pub fn plain(mut self) -> Self {
         self.plain = true;
+        self.outlined = false;
+        self
+    }
+
+    /// Use the Material outlined box. UIKit keeps its rounded border.
+    pub fn outlined(mut self) -> Self {
+        self.plain = false;
+        self.outlined = true;
+        self
+    }
+
+    /// A decorative symbol or vector at the start of the field on UIKit and Material.
+    pub fn leading_icon(mut self, icon: impl Into<day_spec::Icon>) -> Self {
+        self.leading_icon = Some(icon.into());
+        self
+    }
+
+    /// A decorative symbol or vector at the end. Put interactive actions in
+    /// separate named buttons beside the editor so they work on every platform.
+    pub fn trailing_icon(mut self, icon: impl Into<day_spec::Icon>) -> Self {
+        self.trailing_icon = Some(icon.into());
         self
     }
 
@@ -1603,6 +1652,9 @@ impl<S: Binding<String>> Piece for TextField<S> {
                     .map_or_default(super::sources::TextSource::initial),
                 align: self.align,
                 plain: self.plain,
+                outlined: self.outlined,
+                leading_icon: self.leading_icon,
+                trailing_icon: self.trailing_icon,
             },
             Flex {
                 grow_w: true,

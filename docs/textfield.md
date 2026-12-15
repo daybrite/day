@@ -62,6 +62,24 @@ prompt and [`.on_submit(_)`](https://docs.rs/day-pieces/latest/day_pieces/trait.
 `bool`, turns input off altogether: a disabled field neither edits nor takes focus, where
 [`.read_only(_)`](https://docs.rs/day-pieces/latest/day_pieces/trait.TextFieldBuilder.html#tymethod.read_only) keeps it focusable and selectable.
 
+## Outlines and icons
+
+```rust
+text_field(query)
+    .outlined()
+    .leading_icon(Symbol::Search)
+    .placeholder(res::str::search())
+    .submit_label(SubmitLabel::Search)
+```
+
+Material draws its outlined input box, including the focus stroke and floating
+label. UIKit uses its rounded field. The last of [`.plain()`](https://docs.rs/day-pieces/latest/day_pieces/struct.TextField.html#method.plain) and [`.outlined()`](https://docs.rs/day-pieces/latest/day_pieces/struct.TextField.html#method.outlined)
+wins. [`.leading_icon(...)`](https://docs.rs/day-pieces/latest/day_pieces/struct.TextField.html#method.leading_icon) and [`.trailing_icon(...)`](https://docs.rs/day-pieces/latest/day_pieces/struct.TextField.html#method.trailing_icon) accept a symbol or generated
+vector. UIKit and Material place these decorative images inside the editor.
+On iOS their size follows the field's font as Dynamic Type changes.
+Other hosts keep their ordinary field. Supply a label for the field and use a
+separate [button](/docs/reference/buttons) for an action.
+
 ## Plain fields
 
 Use [`.plain()`](https://docs.rs/day-pieces/latest/day_pieces/trait.TextFieldBuilder.html#tymethod.plain)

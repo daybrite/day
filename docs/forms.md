@@ -75,8 +75,13 @@ of a settings row on the platform it runs on. Two capabilities decide it:
 Everywhere else the row keeps the aligned label column of a desktop form, described above.
 
 On iOS a [`section`](https://docs.rs/day-pieces/latest/day_pieces/fn.section.html) is a grouped
-list, as in the Settings app: each child is a row inset 16 points from the card's edges, and a
-hairline parts neighboring rows, starting at the content's leading edge. A text field in the
+list. A control or layout occupies one row. A keyed [`each`](https://docs.rs/day-pieces/latest/day_pieces/fn.each.html)
+contributes one row per visible item. UIKit measures a stock cell for the vertical
+insets and minimum height shared with [lists](/docs/reference/list). The card
+uses a 16-point side inset. A taller control grows the row, and an empty
+conditional child takes no space. When Dynamic Type changes, Day remeasures
+the rows without rebuilding the editors. A hairline separates neighboring rows
+at the content's leading edge, following insertions, moves and removals. A text field in the
 card loses its rounded box and reads as the row's own text, and a menu picker shows its value in
 the secondary label color. Material sets no row dividers, so an Android section stays a card of
 padded rows.

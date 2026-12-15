@@ -88,6 +88,31 @@ button(move || {
 These updates preserve the button instance. The icon builders also work after decorations,
 for example [`button`](https://docs.rs/day-pieces/latest/day_pieces/fn.button.html)`(res::str::play())`[`.padding`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.padding)`(4.0)`[`.icon`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.icon)`(Symbol::Play)`.
 
+### Changing the picture in place
+
+A bookmark can change its drawing, accessible title and selected state on
+the same native control. [`.image(...)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Button.html#method.image)
+accepts a generated image or vector constant, a signal or a closure.
+
+```rust
+button(move || if saved.get() { res::str::remove() } else { res::str::save() })
+    .image(move || if saved.get() { res::vectors::saved } else { res::vectors::save })
+    .plain()
+    .icon_only()
+    .icon_tint(move || if saved.get() { SystemColor::Accent } else { SystemColor::Text })
+    .selected(saved)
+    .action(move || saved.set(!saved.get_untracked()))
+```
+
+[`.icon_tint(ink)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Button.html#method.icon_tint) colors the native glyph on UIKit and Material. The other
+toolkits keep their theme colors. UIKit keeps the artwork when a selected
+button takes on its tinted background. When disabled, the glyph uses the
+system disabled color alongside the title. [`.tint(ink)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Button.html#method.tint) still sets the filled button's
+background. An icon-only control asks for at least 44 points on iOS and 48 dp
+on Android. An explicit frame still sets the final bounds. Custom content
+continues to size itself to its artwork. Material exposes an explicitly bound
+selection as checkable even when its first value is false.
+
 ## Styles
 
 | Modifier | Behavior |

@@ -2172,6 +2172,17 @@ pub enum Icon {
     Image(String),
 }
 
+impl From<Symbol> for Icon {
+    fn from(symbol: Symbol) -> Self {
+        Self::Symbol(symbol)
+    }
+}
+impl From<VectorName> for Icon {
+    fn from(name: VectorName) -> Self {
+        Self::Image(name.as_str().to_owned())
+    }
+}
+
 /// What a toolbar item is. The variants are the vocabulary every desktop toolbar shares; each
 /// backend realizes one with its native control, never with a drawn imitation.
 #[derive(Clone, Debug, PartialEq)]
@@ -8487,6 +8498,8 @@ pub mod props {
         pub title: String,
         pub icon: Option<Icon>,
         pub icon_only: bool,
+        /// Explicit template color for the native icon, independent of the button fill.
+        pub icon_tint: Option<Ink>,
     }
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct ButtonProps {
@@ -8496,6 +8509,8 @@ pub mod props {
         pub custom_content: bool,
         pub icon: Option<Icon>,
         pub icon_only: bool,
+        /// Explicit template color for the native icon, independent of the button fill.
+        pub icon_tint: Option<Ink>,
         pub enabled: bool,
         pub style: ButtonStyleSpec,
         /// The button stands for the current choice among its siblings (a document tab, a
@@ -8503,6 +8518,8 @@ pub mod props {
         /// button enabled, focusable and activatable, and tells assistive tech it is selected.
         /// A click never toggles it natively; only the app's next patch changes it.
         pub selected: bool,
+        /// The app supplied a selection binding, including an initially off toggle.
+        pub checkable: bool,
         /// The button removes or discards something: the platform's destructive rendering in
         /// whatever [`style`](Self::style) the button has (`UIButton.role = .destructive`,
         /// Material's error color, AppKit's `hasDestructiveAction`). A toolkit with no such
@@ -8698,6 +8715,12 @@ pub mod props {
         pub align: TextAlign,
         /// Omit the field's own border inside an app-drawn surface. Set at realization.
         pub plain: bool,
+        /// Request the platform's outlined presentation.
+        pub outlined: bool,
+        /// Decorative image at the logical start of the editor.
+        pub leading_icon: Option<Icon>,
+        /// Decorative image at the logical end of the editor.
+        pub trailing_icon: Option<Icon>,
     }
     #[derive(Clone, Debug, PartialEq)]
     pub enum TextFieldPatch {
@@ -10155,6 +10178,38 @@ pub trait Toolkit: Sized + 'static {
     fn scroll_bar_inset(&mut self, _h: &Self::Handle, _vertical: bool) -> f64 {
         0.0
     }
+    /// Insets and minimum for a composed grouped row. Only used by grouped forms.
+    /// The default preserves the historical compact section geometry.
+    fn grouped_row_metrics(&mut self) -> RowMetrics {
+        RowMetrics {
+            insets: Insets {
+                top: 6.,
+                bottom: 6.,
+                leading: 16.,
+                trailing: 16.,
+            },
+            min_height: 44.,
+        }
+    }
+
+    /// Draw horizontal hairlines at the section-local Y offsets between visible rows.
+    /// The engine resolves the physical X range, including right-to-left placement.
+    /// An empty slice clears all previous rules. Used only by grouped form hosts.
+    fn set_section_separators(
+        &mut self,
+        _section: &Self::Handle,
+        _left: f64,
+        _width: f64,
+        _ys: &[f64],
+    ) {
+    }
+
+    /// Apply to an adopted item cell, never a header. The list owns activation.
+    fn style_list_cell(&mut self, _cell: &Self::Handle, _navigate: bool, _background: Option<Ink>) {
+    }
+    /// Follow a descendant's actual leading edge. None restores the default separator.
+    fn align_list_separator(&mut self, _cell: &Self::Handle, _target: Option<&Self::Handle>) {}
+
     // The margins and minimum height the platform's own list gives a row (docs/list.md "Row
     // metrics"), asked of list `h` each time day-core lays a row. Day insets the row's content by
     // the margins and keeps it at least that tall, so a row reads at the platform's size without

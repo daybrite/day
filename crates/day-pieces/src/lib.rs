@@ -109,7 +109,7 @@ pub use datetime::{
 pub use day_localization::NumberFormat;
 pub use pager::{Pager, PagerBuilder, PagerState, pager};
 pub use pullrefresh::{PullRefresh, PullRefreshBuilder, pull_to_refresh};
-pub use searchfield::{SearchField, SearchFieldBuilder, search_field};
+pub use searchfield::{SearchBar, SearchField, SearchFieldBuilder, search_field};
 pub use stepper::{
     NumberField, NumberFieldBuilder, Stepper, StepperBuilder, StepperIdiom, number_field, stepper,
 };
@@ -124,7 +124,7 @@ pub mod prelude {
     pub use crate::disclosure::{DisclosureGroup, DisclosureGroupBuilder, disclosure_group};
     pub use crate::pager::{Pager, PagerBuilder, PagerState, pager};
     pub use crate::pullrefresh::{PullRefresh, PullRefreshBuilder, pull_to_refresh};
-    pub use crate::searchfield::{SearchField, SearchFieldBuilder, search_field};
+    pub use crate::searchfield::{SearchBar, SearchField, SearchFieldBuilder, search_field};
     pub use crate::stepper::{
         NumberField, NumberFieldBuilder, Stepper, StepperBuilder, StepperIdiom, number_field,
         stepper,
