@@ -1523,9 +1523,9 @@ fn ns_role(role: day_spec::Role) -> Option<&'static objc2_app_kit::NSAccessibili
     use day_spec::Role;
     use objc2_app_kit::{
         NSAccessibilityButtonRole, NSAccessibilityCheckBoxRole, NSAccessibilityGroupRole,
-        NSAccessibilityHeadingRole, NSAccessibilityImageRole, NSAccessibilityLevelIndicatorRole,
-        NSAccessibilityOutlineRole, NSAccessibilityRadioButtonRole, NSAccessibilityRowRole,
-        NSAccessibilitySliderRole, NSAccessibilityTabGroupRole, NSAccessibilityTextFieldRole,
+        NSAccessibilityImageRole, NSAccessibilityLevelIndicatorRole, NSAccessibilityOutlineRole,
+        NSAccessibilityRadioButtonRole, NSAccessibilityRowRole, NSAccessibilitySliderRole,
+        NSAccessibilityTabGroupRole, NSAccessibilityTextFieldRole,
     };
     // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
     unsafe {
@@ -1538,11 +1538,10 @@ fn ns_role(role: day_spec::Role) -> Option<&'static objc2_app_kit::NSAccessibili
             Role::TabList => NSAccessibilityTabGroupRole,
             Role::Slider => NSAccessibilitySliderRole,
             Role::TextInput => NSAccessibilityTextFieldRole,
-            // `AXHeading` lands the label in VoiceOver's headings rotor. The level has no
-            // AppKit attribute of its own: the only convention (the level as `AXValue`) would
-            // displace the text an NSTextField reports as its value, so the level stays
-            // unspoken.
-            Role::Heading(_) => NSAccessibilityHeadingRole,
+            // NSAccessibilityHeadingRole is exported only since macOS 26. Use its AX
+            // identifier directly so older SDKs can link and older systems can load Day.
+            // Keep the label's text as AXValue instead of replacing it with the level.
+            Role::Heading(_) => objc2_foundation::ns_string!("AXHeading"),
             Role::Image => NSAccessibilityImageRole,
             Role::Meter => NSAccessibilityLevelIndicatorRole,
             Role::Group => NSAccessibilityGroupRole,
@@ -1573,6 +1572,16 @@ fn day_role_from_ns(ax: &str) -> day_spec::Role {
         "AXRadioButton" => Role::Tab,
         "AXTabGroup" => Role::TabList,
         _ => Role::None,
+    }
+}
+
+#[test]
+fn heading_role_preserves_the_native_identifier_at_every_level() {
+    use day_spec::Role;
+    for level in 1..=6 {
+        let role = ns_role(Role::Heading(level)).unwrap().to_string();
+        assert_eq!(role, "AXHeading");
+        assert_eq!(day_role_from_ns(&role), Role::Heading(0));
     }
 }
 

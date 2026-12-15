@@ -4238,6 +4238,9 @@ canvas(…).a11y(|a| a.role(Role::Meter).value(move || format!("{:.0}%", level.g
 - Roles map to native: `Role::Button/Toggle/Slider/TextInput/Heading(level)/Image/Meter/Group/
   Tree/TreeItem/Tab/TabList` — most built-ins set their role automatically; `role` matters for
   canvas, custom pieces and composed chrome (the document strip's tabs).
+  AppKit maps every heading level to `AXHeading` and keeps the label text as its value.
+  Day uses the role identifier directly so apps can link and launch on systems predating
+  the `NSAccessibilityHeadingRole` export in macOS 26.
 - **Reduced motion**: `day::reduce_motion()` is the user's setting as a reactive read, and the
   gate Day's own animations already honor ([§8.4](#84-animation-and-display-frames)).
 - **Announcements**: `day::announce(text)` / `announce_urgent(text)` speak a sentence through the
