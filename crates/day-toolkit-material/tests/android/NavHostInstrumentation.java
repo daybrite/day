@@ -72,6 +72,30 @@ public final class NavHostInstrumentation extends Instrumentation {
         ui(() -> { host.removePage(pages.get(host).pop()); return null; });
     }
 
+    private void refreshScrollingMenu() throws Exception {
+        String titles = "A\u001fB\u001fC\u001fD\u001fE\u001fF\u001fG";
+        View menu = ui(() -> {
+            View view = DayBridge.makeNavMenu(-1005, titles, "", "");
+            DayBridge.setNavRefreshing(view, false);
+            scene.addView(view, new FrameLayout.LayoutParams(380, 600));
+            return view;
+        });
+        waitForIdleSync();
+        for (int i = 0; i < 20; i++) {
+            final boolean bottom = i % 2 != 0;
+            ui(() -> {
+                DayBridge.setNavMenuSelected(menu, bottom ? 6 : 0);
+                if (!bottom) DayBridge.updateNavMenu(menu, titles, "", "");
+                if (!DayBridge.navScrollToEdge(menu, bottom)) throw new AssertionError("Missing menu list");
+                return null;
+            });
+            // Refresh again while RecyclerView is laying out the previous selection.
+            SystemClock.sleep(25);
+        }
+        waitForIdleSync();
+        ui(() -> { scene.removeView(menu); return null; });
+    }
+
     private void savedState(DayNavHost host) throws Exception {
         CountDownLatch saved = new CountDownLatch(1);
         Application.ActivityLifecycleCallbacks listener = new Application.ActivityLifecycleCallbacks() {
@@ -128,6 +152,7 @@ public final class NavHostInstrumentation extends Instrumentation {
                         new FrameLayout.LayoutParams(-1, -1));
                 return open(-1001);
             });
+            refreshScrollingMenu();
             // AndroidX attaches the root during its own FragmentTransaction. A view or
             // fragment lifecycle observer can synchronously request another Day page there.
             DayNavHost observer = ui(() -> {

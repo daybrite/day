@@ -1954,7 +1954,7 @@ fn fixed_group_page(inst: Rc<Installed>, g: &Group, desktop: bool) -> AnyPiece {
     if !desktop {
         #[cfg(all(feature = "uikit", target_os = "ios"))]
         {
-            if let Some(p) = uikit_impl::group_page(inst.clone(), g) {
+            if let Some(p) = uikit_impl::group_page(&inst, g) {
                 return p;
             }
         }
@@ -1987,7 +1987,7 @@ fn group_body(inst: Rc<Installed>, g: &Group) -> AnyPiece {
 fn fixed_group_body(inst: Rc<Installed>, g: &Group) -> AnyPiece {
     #[cfg(all(feature = "uikit", target_os = "ios"))]
     {
-        if let Some(p) = uikit_impl::group_body(inst.clone(), g) {
+        if let Some(p) = uikit_impl::group_body(&inst, g) {
             return p;
         }
     }
@@ -2595,7 +2595,7 @@ pub(crate) fn root_entries(
 fn root_page(inst: Rc<Installed>) -> AnyPiece {
     #[cfg(all(feature = "uikit", target_os = "ios"))]
     {
-        if let Some(p) = uikit_impl::root_page(inst.clone()) {
+        if let Some(p) = uikit_impl::root_page(&inst) {
             return p;
         }
     }
@@ -2738,7 +2738,7 @@ fn about_page(inst: Rc<Installed>) -> AnyPiece {
     if inst.presentation == Presentation::Navigation {
         #[cfg(all(feature = "uikit", target_os = "ios"))]
         {
-            if let Some(p) = uikit_impl::about_page(inst.clone()) {
+            if let Some(p) = uikit_impl::about_page(&inst) {
                 return p;
             }
         }

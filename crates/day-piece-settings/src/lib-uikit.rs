@@ -218,7 +218,7 @@ impl RowParts {
 fn row_parts(inst: Rc<Installed>, r: &Row) -> RowParts {
     let id = r.id.clone();
     let enabled = r.enabled.clone();
-    let enabled_fn = move || enabled.as_ref().is_none_or(|e| e.get());
+    let enabled_fn = move || enabled.as_ref().is_none_or(Reactive::get);
     let with_id = |p: AnyPiece| match &id {
         Some(id) => p.id(id.clone()).any(),
         None => p,
@@ -318,7 +318,7 @@ fn row_parts(inst: Rc<Installed>, r: &Row) -> RowParts {
             let confirm_label = confirm_label.clone();
             let busy = busy.clone();
             let busy_gate = busy.clone();
-            let active = move || enabled_fn() && !busy_gate.as_ref().is_some_and(|b| b.get());
+            let active = move || enabled_fn() && !busy_gate.as_ref().is_some_and(Reactive::get);
             let gate = active.clone();
             let run = move || {
                 if !active() {
@@ -530,7 +530,6 @@ struct RowLayout;
 impl RowLayout {
     /// Measure the leaf and the child against `width`, returning `(leaf, child)`.
     fn parts(
-        &self,
         cx: &mut dyn LayoutOps,
         children: &[RNode],
         width: Option<f64>,
@@ -556,7 +555,7 @@ impl RowLayout {
 
 impl Layout for RowLayout {
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
-        let (leaf, child) = self.parts(cx, children, p.width);
+        let (leaf, child) = Self::parts(cx, children, p.width);
         let (cw, ch) = child.map_or((0.0, 0.0), |(_, s)| (s.width, s.height));
         let natural_w = if child.is_some() {
             leaf.width + GAP + cw
@@ -568,7 +567,7 @@ impl Layout for RowLayout {
     }
 
     fn place(&self, cx: &mut dyn LayoutOps, children: &[RNode], bounds: Rect) {
-        let (_, child) = self.parts(cx, children, Some(bounds.size.width));
+        let (_, child) = Self::parts(cx, children, Some(bounds.size.width));
         let Some((c, s)) = child else {
             return;
         };
@@ -645,7 +644,7 @@ define_class!(
             // SAFETY: plain super call of a UIView method on the main thread.
             let _: () = unsafe { msg_send![super(self), didMoveToSuperview] };
             if let Some(sv) = self.superview() {
-                for v in sv.subviews().iter() {
+                for v in &sv.subviews() {
                     if v.downcast_ref::<PrefsRow>().is_some() {
                         v.setNeedsLayout();
                     }
@@ -841,7 +840,7 @@ impl PrefsRow {
             Retained::as_ptr(&iv.separator).cast::<UIView>(),
         ];
         let mut child_w: CGFloat = 0.0;
-        for v in self.subviews().iter() {
+        for v in &self.subviews() {
             let p: *const UIView = Retained::as_ptr(&v);
             if own.contains(&p) || v.isHidden() {
                 continue;
@@ -921,9 +920,9 @@ impl PrefsRow {
             return;
         };
         let me = self.frame();
-        let my_ptr = (self as *const Self).cast::<UIView>();
+        let my_ptr = std::ptr::from_ref(self).cast::<UIView>();
         let mut next_top: Option<CGFloat> = None;
-        for v in sv.subviews().iter() {
+        for v in &sv.subviews() {
             let p: *const UIView = Retained::as_ptr(&v);
             if p == my_ptr || v.downcast_ref::<PrefsRow>().is_none() {
                 continue;
@@ -1038,6 +1037,7 @@ struct SectionTexts {
 #[derive(Clone, Debug, PartialEq)]
 struct TableProps {
     sections: Vec<SectionTexts>,
+    layout: Rc<TableLayout>,
 }
 
 /// Changes after realize: localized header/footer texts re-resolving.
@@ -1137,7 +1137,7 @@ impl GroupedCell {
     fn from_row(inst: Rc<Installed>, r: &Row) -> Self {
         let parts = row_parts(inst, r);
         let mut c = GroupedCell::new(r.title.clone());
-        c.caption = r.caption.clone();
+        c.caption.clone_from(&r.caption);
         c.value = parts.value;
         c.tone = parts.tone;
         c.accessory = parts.accessory;
@@ -1291,12 +1291,14 @@ struct Grouped {
 impl Piece for Grouped {
     fn build(self, cx: &mut BuildCx) -> RNode {
         let texts: Vec<SectionTexts> = self.sections.iter().map(GroupedSection::texts).collect();
+        let layout = Rc::new(TableLayout::default());
         let node = cx.native(
             TABLE_KIND,
             &TableProps {
                 sections: texts.clone(),
+                layout: layout.clone(),
             },
-            Rc::new(TableLayout),
+            layout,
             Flex {
                 grow_w: true,
                 grow_h: !self.hug,
@@ -1347,11 +1349,23 @@ impl Piece for Grouped {
 /// as tall as its content); the cells are measured against its width and given a frame of
 /// their Day child's size at the origin (the native cell positions the host view itself: at
 /// the trailing edge as the accessory, under the texts, or as the content).
-struct TableLayout;
+#[derive(Debug, Default, PartialEq)]
+struct TableLayout {
+    // Shared with the native table. Its delegate needs the Day children’s sizes
+    // when UIKit measures the rows, before Day places the children for the first time.
+    children: RefCell<Vec<Size>>,
+}
 
 impl Layout for TableLayout {
-    fn measure(&self, cx: &mut dyn LayoutOps, _children: &[RNode], p: Proposal) -> Size {
+    fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
         if p.height.is_none() {
+            let width = p.width.unwrap_or(NOMINAL_WIDTH);
+            let mut sizes = self.children.borrow_mut();
+            sizes.clear();
+            sizes.extend(
+                children.iter().map(|&c| cx.measure_child(c, Proposal::new(Some(width), None))),
+            );
+            drop(sizes);
             return cx.measure_leaf(p);
         }
         Size::new(
@@ -1435,31 +1449,33 @@ define_class!(
     struct Slot;
 
     impl Slot {
-        /// Day places this view at the origin with the child's size; the cell positions it.
+        /// Day places this view at the origin with the child's size.
         /// A new size means a new row height for a child under or instead of the texts.
         #[unsafe(method(setFrame:))]
         fn set_frame(&self, frame: CGRect) {
             // SAFETY: plain super call of a UIView method on the main thread.
             let _: () = unsafe { msg_send![super(self), setFrame: frame] };
-            let iv = self.ivars();
-            let old = iv.day_size.get();
-            if old.width == frame.size.width && old.height == frame.size.height {
-                return;
-            }
-            iv.day_size.set(frame.size);
-            if let Some(cell) = self.cell() {
-                cell.setNeedsLayout();
-            }
-            if matches!(iv.host, Host::Inline | Host::Fill)
-                && let Some(table) = self.table()
-            {
-                table.heights_changed();
-            }
+            self.record_size(frame.size);
         }
     }
 );
 
 impl Slot {
+    fn record_size(&self, size: CGSize) {
+        let iv = self.ivars();
+        if iv.day_size.replace(size) == size {
+            return;
+        }
+        if let Some(cell) = self.cell() {
+            cell.setNeedsLayout();
+        }
+        if matches!(iv.host, Host::Inline | Host::Fill)
+            && let Some(table) = self.table()
+        {
+            table.heights_changed();
+        }
+    }
+
     fn new(
         mtm: MainThreadMarker,
         node: NodeId,
@@ -1568,7 +1584,11 @@ impl SettingsCell {
                 self.setAccessoryView(Some(slot));
             }
             Host::Inline | Host::Fill => {
-                self.contentView().addSubview(slot);
+                // UIKit positions the container in the row. Day can then place its slot at
+                // (0, 0) on every pass without moving the control back over the row title.
+                let container = UIView::new(self.mtm());
+                self.contentView().addSubview(&container);
+                container.addSubview(slot);
             }
             Host::Empty => {
                 slot.setHidden(true);
@@ -1638,16 +1658,12 @@ impl SettingsCell {
                 .setColor(&UIColor::secondaryLabelColor());
             if self.ivars().host == Host::Inline {
                 let mut content = self.ivars().content.borrow_mut();
-                match content.as_ref() {
-                    Some(v) => v.setConfiguration(&cfg),
-                    None => {
-                        let v = UIListContentView::initWithConfiguration(
-                            UIListContentView::alloc(mtm),
-                            &cfg,
-                        );
-                        self.contentView().addSubview(&v);
-                        *content = Some(v);
-                    }
+                if let Some(v) = content.as_ref() {
+                    v.setConfiguration(&cfg);
+                } else {
+                    let v = UIListContentView::initWithConfiguration(UIListContentView::alloc(mtm), &cfg);
+                    self.contentView().addSubview(&v);
+                    *content = Some(v);
                 }
             } else {
                 self.setContentConfiguration(Some(ProtocolObject::from_ref(&*cfg)));
@@ -1691,9 +1707,9 @@ impl SettingsCell {
         {
             let mut p = self.ivars().props.borrow_mut();
             match patch {
-                CellPatch::Title(t) => p.title = t.clone(),
-                CellPatch::Caption(c) => p.caption = c.clone(),
-                CellPatch::Value(v) => p.value = v.clone(),
+                CellPatch::Title(t) => p.title.clone_from(t),
+                CellPatch::Caption(c) => p.caption.clone_from(c),
+                CellPatch::Value(v) => p.value.clone_from(v),
                 CellPatch::Enabled(on) => p.enabled = *on,
             }
         }
@@ -1737,8 +1753,7 @@ impl SettingsCell {
     fn row_height(&self, table_width: CGFloat) -> CGFloat {
         let child = self
             .slot()
-            .map(|s| s.ivars().day_size.get())
-            .unwrap_or(CGSize::new(0.0, 0.0));
+            .map_or(CGSize::new(0.0, 0.0), |s| s.ivars().day_size.get());
         match self.ivars().host {
             // SAFETY: an immutable static UIKit exports.
             Host::Empty | Host::Accessory => unsafe { objc2_ui_kit::UITableViewAutomaticDimension },
@@ -1750,18 +1765,14 @@ impl SettingsCell {
         }
     }
 
-    /// Place the hand-laid content view and the slot. An accessory slot is the cell's to
-    /// position; the others keep the size Day gave them (the child is laid out to it) and sit
-    /// centered in the content width.
+    /// Place the inline title and the native container for an inline or filling control.
     fn layout_slot(&self) {
-        let cv = self.contentView();
-        let b = cv.bounds();
         let Some(slot) = self.slot() else {
             return;
         };
+        let b = self.contentView().bounds();
         let size = slot.ivars().day_size.get();
-        let x = ((b.size.width - size.width) / 2.0).max(0.0).round();
-        match self.ivars().host {
+        let y = match self.ivars().host {
             Host::Inline => {
                 let ch = self.content_height(b.size.width);
                 if let Some(content) = self.ivars().content.borrow().as_ref() {
@@ -1770,19 +1781,55 @@ impl SettingsCell {
                         CGSize::new(b.size.width, ch),
                     ));
                 }
-                slot.setFrame(CGRect::new(CGPoint::new(x, ch), size));
+                ch
             }
-            Host::Fill => {
-                let y = ((b.size.height - size.height) / 2.0).max(0.0).round();
-                slot.setFrame(CGRect::new(CGPoint::new(x, y), size));
-            }
-            Host::Accessory | Host::Empty => {}
+            Host::Fill => ((b.size.height - size.height) / 2.0).max(0.0).round(),
+            Host::Accessory | Host::Empty => return,
+        };
+        if let Some(container) = slot.superview() {
+            let x = ((b.size.width - size.width) / 2.0).max(0.0).round();
+            container.setFrame(CGRect::new(CGPoint::new(x, y), size));
         }
     }
 }
 
 /// A filed row: the Day node's view and the cell that adopted it.
 type Filed = (Retained<Slot>, Retained<SettingsCell>);
+
+/// Exercise a same-size Day placement after UIKit has laid out a real, titled slider row.
+#[cfg(feature = "conformance")]
+#[day_macros::test(day_core)]
+fn settings_inline_slider_position() -> day_core::conformance::Case {
+    let id = day_core::id!(settings::inline_row);
+    day_core::conformance::Case::new()
+        .page(move || {
+            let mut row = GroupedCell::new(TextSource::Static("Text size".into())).with_id(id.clone());
+            row.host = Host::Inline;
+            row.child = Some(slider(Signal::new(0.5)).any());
+            scroll(Grouped { sections: vec![GroupedSection::new(vec![row])], hug: true })
+        })
+        .drive(|d| async move {
+            d.wait_idle().await?;
+            let handle = with_tree(|t| t.node_handle_any(t.find_by_id("settings::inline_row")?))
+                .and_then(|h| h.downcast::<Retained<UIView>>().ok())
+                .ok_or("missing inline settings row")?;
+            let slot = handle.downcast_ref::<Slot>().ok_or("missing native slot")?;
+            let cell = slot.cell().ok_or("missing native cell")?;
+            cell.layoutIfNeeded();
+            let cv = cell.contentView();
+            let content = cell.ivars().content.borrow();
+            let title = content.as_ref().ok_or("missing inline title")?;
+            let title_frame = title.convertRect_toView(title.bounds(), Some(&cv));
+            slot.setFrame(CGRect::new(CGPoint::ZERO, slot.bounds().size));
+            let frame = slot.convertRect_toView(slot.bounds(), Some(&cv));
+            d.check(
+                title_frame.size.height > 0.0 && frame.size.height > 0.0
+                    && frame.origin.y >= title_frame.origin.y + title_frame.size.height
+                    && frame.origin.y + frame.size.height <= cv.bounds().size.height + 1.0,
+                &format!("control {frame:?} must fit below title {title_frame:?} in {:?}", cv.bounds()),
+            )
+        })
+}
 
 struct TableDataIvars {
     /// The cells by section and row, in order; the table owns them through here.
@@ -1818,16 +1865,13 @@ define_class!(
 
         #[unsafe(method_id(tableView:cellForRowAtIndexPath:))]
         fn cell_for_row(&self, _tv: &UITableView, ip: &NSIndexPath) -> Retained<UITableViewCell> {
-            match self.at(ip) {
-                Some((_, cell)) => Retained::into_super(cell),
-                None => {
-                    let reuse: Option<&NSString> = None;
-                    UITableViewCell::initWithStyle_reuseIdentifier(
-                        UITableViewCell::alloc(self.mtm()),
-                        UITableViewCellStyle::Default,
-                        reuse,
-                    )
-                }
+            if let Some((_, cell)) = self.at(ip) {
+                Retained::into_super(cell)
+            } else {
+                let reuse: Option<&NSString> = None;
+                UITableViewCell::initWithStyle_reuseIdentifier(
+                    UITableViewCell::alloc(self.mtm()), UITableViewCellStyle::Default, reuse,
+                )
             }
         }
 
@@ -1939,6 +1983,7 @@ impl TableData {
 
 struct TableIvars {
     node: NodeId,
+    layout: Rc<TableLayout>,
     data: Retained<TableData>,
     /// A child under or instead of the texts changed size: re-ask every row height at the next
     /// layout, where UIKit expects the table to change.
@@ -2003,6 +2048,7 @@ impl SettingsTable {
         let data = TableData::new(mtm, p.sections.clone());
         let this = Self::alloc(mtm).set_ivars(TableIvars {
             node,
+            layout: p.layout.clone(),
             data: data.clone(),
             heights_dirty: Cell::new(false),
             self_sizing: Cell::new(false),
@@ -2061,6 +2107,16 @@ impl SettingsTable {
         let iv = self.ivars();
         if !iv.self_sizing.replace(true) {
             self.setScrollEnabled(false);
+        }
+        // Day builds the cells in section and row order. Use the sizes from this
+        // width proposal even when a child measure was served from Day’s cache.
+        // In particular, each inline slider contributes its height on the first pass.
+        for ((slot, _), size) in iv.data.ivars().sections.borrow().iter().flatten()
+            .zip(iv.layout.children.borrow().iter())
+        {
+            if matches!(slot.ivars().host, Host::Inline | Host::Fill) {
+                slot.record_size(CGSize::new(size.width, size.height));
+            }
         }
         // Tall enough for every row to be on screen while the heights are taken.
         self.setFrame(CGRect::new(
@@ -2191,8 +2247,8 @@ fn entry_cell(e: RootEntry) -> GroupedCell {
 /// The root list: the About header as the first section, a section per featured group, then one
 /// section of group rows with their icons (one listed group: its rows inline, as the composed
 /// root does).
-pub(super) fn root_page(inst: Rc<Installed>) -> Option<AnyPiece> {
-    let (about, featured, groups) = root_entries(&inst);
+pub(super) fn root_page(inst: &Rc<Installed>) -> Option<AnyPiece> {
+    let (about, featured, groups) = root_entries(inst);
     let mut sections: Vec<GroupedSection> = Vec::new();
     if let Some(a) = about {
         let open = a.open.clone();
@@ -2200,7 +2256,7 @@ pub(super) fn root_page(inst: Rc<Installed>) -> Option<AnyPiece> {
             .icon(a.icon.as_ref())
             .with_id(day_core::id!(settings_about))
             .tap(move || open());
-        cell.caption = a.subtitle.clone();
+        cell.caption.clone_from(&a.subtitle);
         cell.image_size = ABOUT_ICON;
         cell.image_radius = 9.0;
         cell.image_template = false;
@@ -2212,7 +2268,7 @@ pub(super) fn root_page(inst: Rc<Installed>) -> Option<AnyPiece> {
         if g.custom.is_some() {
             return None;
         }
-        sections.extend(group_sections(&inst, g));
+        sections.extend(group_sections(inst, g));
     } else {
         let cells: Vec<GroupedCell> = groups.into_iter().map(entry_cell).collect();
         if !cells.is_empty() {
@@ -2231,13 +2287,13 @@ pub(super) fn root_page(inst: Rc<Installed>) -> Option<AnyPiece> {
 
 /// One group's page: its sections as the table's. A group with a bespoke page piece keeps the
 /// composed page, where that piece has the room it was designed for.
-pub(super) fn group_page(inst: Rc<Installed>, g: &Group) -> Option<AnyPiece> {
-    group_table(&inst, g, false)
+pub(super) fn group_page(inst: &Rc<Installed>, g: &Group) -> Option<AnyPiece> {
+    group_table(inst, g, false)
 }
 
 /// One group's table as tall as its rows, for a sheet's own `scroll`.
-pub(super) fn group_body(inst: Rc<Installed>, g: &Group) -> Option<AnyPiece> {
-    group_table(&inst, g, true)
+pub(super) fn group_body(inst: &Rc<Installed>, g: &Group) -> Option<AnyPiece> {
+    group_table(inst, g, true)
 }
 
 fn group_table(inst: &Rc<Installed>, g: &Group, hug: bool) -> Option<AnyPiece> {
@@ -2256,7 +2312,7 @@ fn group_table(inst: &Rc<Installed>, g: &Group, hug: bool) -> Option<AnyPiece> {
 /// section of Acknowledgements / Licenses rows, the copyright as a footer line. The ids are
 /// the composed page's (`about-page`, `about-name`, `about-version`, `about-tagline`,
 /// `about-link-<n>`, `about-privacy`, `about-copyright`).
-pub(super) fn about_page(inst: Rc<Installed>) -> Option<AnyPiece> {
+pub(super) fn about_page(inst: &Rc<Installed>) -> Option<AnyPiece> {
     let about = inst.about.as_ref()?;
     let mut sections: Vec<GroupedSection> = Vec::new();
 
@@ -2316,7 +2372,7 @@ pub(super) fn about_page(inst: Rc<Installed>) -> Option<AnyPiece> {
     if !links.is_empty() {
         sections.push(GroupedSection::new(links));
     }
-    sections.extend(about.sections().iter().filter_map(|s| grouped_section(&inst, s)));
+    sections.extend(about.sections().iter().filter_map(|s| grouped_section(inst, s)));
 
     let mut notes: Vec<GroupedCell> = Vec::new();
     if let Some(c) = about.credits_text() {

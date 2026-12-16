@@ -5605,7 +5605,15 @@ public final class DayBridge extends DayRuntime {
         /** Each row's position in the menu's list, where headings and dividers take places of
          *  their own (fillNavMenu), for scrolling a row into view. */
         int[] rowPositions = new int[0];
-        DayRefreshNavigationView(android.content.Context context) { super(context); }
+        DayRefreshNavigationView(android.content.Context context) {
+            super(context);
+            RecyclerView rows = findNavigationList(this);
+            if (rows != null) {
+                // Material's adapter shares one header View across holders. A disappearing
+                // holder can still own it when a refreshed menu scrolls back to the header.
+                rows.setItemAnimator(null);
+            }
+        }
     }
 
     /** Lazily add the native Android pull affordance; selection and long-press still go to

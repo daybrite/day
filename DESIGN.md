@@ -5021,6 +5021,13 @@ at the start of this section.
 
 ### §15.2 Package layout and aggregation
 
+On UIKit, an embedded Settings group measures each Day control at the proposed table
+width before the native table computes its row and section heights. The enclosing scroll
+view receives the whole group’s height on its first layout, including inline sliders and
+custom content. UIKit still measures the native labels, section headers, and footers.
+For inline and custom rows, UIKit positions a container inside the cell. Day lays out
+the control at the origin of that container, preserving its position on later layout passes.
+
 HarmonyOS Settings group pages retain their native `ListItemGroup` cards inside a
 content-sized, non-scrolling `List`; a Day `scroll` owns the viewport. This lets tree-based
 `scroll_to` reveal controls inside `Group::custom`, which a native-only list viewport could

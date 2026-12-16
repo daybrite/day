@@ -909,6 +909,17 @@ impl AppKit {
                     {
                         bar_item.setTitle(&words);
                     }
+                    // A `toolbar_label` draws its words in a label of its own, which the
+                    // item's label does not reach. A search item's field is a text field too,
+                    // and its text is the query.
+                    if bar_item.downcast_ref::<NSSearchToolbarItem>().is_none()
+                        && let Some(view) = bar_item.view()
+                        && let Some(field) = view.downcast_ref::<NSTextField>()
+                        && !field.isEditable()
+                    {
+                        field.setStringValue(&words);
+                        field.sizeToFit();
+                    }
                     let tip = NSString::from_str(tooltip.as_deref().unwrap_or(label));
                     bar_item.setToolTip(Some(&tip));
                 }

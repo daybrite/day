@@ -14,7 +14,8 @@ use resvg::usvg;
 ///
 /// Returns usvg's message when `data` is not a valid SVG.
 pub fn parse(data: &[u8]) -> Result<usvg::Tree, String> {
-    usvg::Tree::from_data(data, &usvg::Options::default()).map_err(|e| e.to_string())
+    usvg::Tree::from_data(data, &usvg::Options::default(), &usvg::Resolvers::default())
+        .map_err(|e| e.to_string())
 }
 
 /// Render the tree into a `px`×`px` PNG, scaled uniformly to fit and centered. Transparent
