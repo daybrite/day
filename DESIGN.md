@@ -2060,8 +2060,12 @@ hop needed a dedicated protocol — this cannot be retrofitted after the spec fr
 > so UIKit can move eligible toolbar and tab
 > items to the side on iPhone Duo. In a split view the detail column can use that edge.
 > A scroll view fills its page vertically and uses UIKit’s adjusted content insets to clear
-> the bars. Its frame respects side insets, including an overlapping iPad sidebar. A form or
-> canvas stays inside all four safe-area edges. The window and its pages apply these rules
+> the bars. While a page hosts navigation search, its controller extends under the opaque
+> navigation bar. UIKit therefore includes the expanded search field in the top inset on
+> the first presentation, including for inline titles. Removing the field restores the
+> page’s previous layout setting. The scroll view’s frame respects side insets, including
+> an overlapping iPad sidebar. A form or canvas stays inside all four safe-area edges.
+> The window and its pages apply these rules
 > again when their content changes (`content_leaf`, `reask_content_frame`).
 >
 > **Immersive navigation pages.** `NavStack::immersive(predicate)` receives `None` for the

@@ -3741,6 +3741,7 @@ mod imp {
     struct PageSearch {
         /// The window root (`WINDOW_TOOLBARS` key) whose bar carried the item.
         root: usize,
+        extended_under_opaque_bars: bool,
         vc: Retained<UIViewController>,
         sc: Retained<objc2_ui_kit::UISearchController>,
         handler: Retained<DayPageSearch>,
@@ -3847,6 +3848,9 @@ mod imp {
                 .is_some_and(|sc| std::ptr::eq(&raw const *sc, &raw const *entry.sc))
             {
                 item.setSearchController(None);
+                entry
+                    .vc
+                    .setExtendedLayoutIncludesOpaqueBars(entry.extended_under_opaque_bars);
             }
         }
     }
@@ -3910,6 +3914,11 @@ mod imp {
                 objc2_ui_kit::UISearchController::alloc(mtm),
                 None,
             );
+            // A stacked search field changes the height of Day's opaque navigation bar.
+            // Include it in the page's safe area so UIKit adjusts the list from the first
+            // presentation, including on inline-title pages (iPadOS 15).
+            let extended_under_opaque_bars = vc.extendedLayoutIncludesOpaqueBars();
+            vc.setExtendedLayoutIncludesOpaqueBars(true);
             // SAFETY: The updater and bar delegate are weak; `PAGE_SEARCH` keeps `handler` with
             // `sc`. `setReturnKeyType:` takes the NSInteger `send_input_trait` needs.
             unsafe {
@@ -3947,6 +3956,7 @@ mod imp {
                     vc_key(&vc),
                     PageSearch {
                         root,
+                        extended_under_opaque_bars,
                         vc: vc.clone(),
                         sc: sc.clone(),
                         handler: handler.clone(),
