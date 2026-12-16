@@ -337,13 +337,18 @@ pub fn status_within(cmd: &mut Command, limit: Duration) -> Option<std::process:
 /// threads: a child that fills a pipe buffer would otherwise never exit, and the poll below
 /// would wait out the whole limit for a command that had already said everything.
 pub fn output_within(cmd: &mut Command, limit: Duration) -> Option<std::process::Output> {
+    try_output_within(cmd, limit).ok().flatten()
+}
+
+/// Like `output_within`, but distinguish an elapsed deadline (`Ok(None)`) from a launch or wait error.
+pub(crate) fn try_output_within(
+    cmd: &mut Command,
+    limit: Duration,
+) -> std::io::Result<Option<std::process::Output>> {
     use std::io::Read;
-    let mut child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let (mut out, mut err) = (child.stdout.take()?, child.stderr.take()?);
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut out = child.stdout.take().expect("stdout was piped");
+    let mut err = child.stderr.take().expect("stderr was piped");
     let o = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = out.read_to_end(&mut buf);
@@ -356,23 +361,21 @@ pub fn output_within(cmd: &mut Command, limit: Duration) -> Option<std::process:
     });
     let deadline = Instant::now() + limit;
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Err(_) => return None,
-            Ok(None) => {}
+        if let Some(status) = child.try_wait()? {
+            break status;
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return None;
+            return Ok(None);
         }
         std::thread::sleep(POLL);
     };
-    Some(std::process::Output {
+    Ok(Some(std::process::Output {
         status,
         stdout: o.join().unwrap_or_default(),
         stderr: e.join().unwrap_or_default(),
-    })
+    }))
 }
 
 /// How often the two waits above look at the child. Short enough that a fast command is not

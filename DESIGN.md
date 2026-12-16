@@ -3233,6 +3233,9 @@ Per-toolkit notes beyond pane's baseline (the day-new duties):
   UIKit's in-process renderer explicitly uses standard-range sRGB, independent of the display
   gamut, so PNG consumers and pixel assertions receive the same color values as AppKit's
   sRGB conversion. External simulator screenshots retain the platform's capture format.
+  If `simctl io screenshot` times out, the CLI kills and reaps that capture and retries
+  the same screen once before falling back to the in-process renderer. A command that
+  returns an error follows the usual display selection and fallback path immediately.
 - **list hosts ([§10](#10-native-list-integration)):** `UICollectionView` / `RecyclerView` / `NSTableView` / `GtkListView` /
   `ItemsRepeater` / virtualized DOM / `QListView` over a count-only model. Qt's view recycles
   *delegate paintings*, not live `QWidget` rows, so the recycling there is Day's: cells are
@@ -4537,6 +4540,11 @@ environment (`SIMCTL_CHILD_*` for the Simulator, intent extras on Android) — n
 debug or release. The launcher picks the port and generates the one-time token; every request
 carries it, and a wrong/missing token is refused. `day drive` attaches to the same session
 registry (`day stop` tears sessions down).
+
+If the native TCP listener's `accept` fails, the engine closes the socket and rebinds the
+same loopback port after 250 ms. A successful connection restores its recovery allowance.
+If the replacement also fails before accepting a client, the script thread exits and the app
+continues normally. This bounds idle CPU when iOS invalidates a socket during suspension.
 
 | environment | transport | handshake |
 |---|---|---|

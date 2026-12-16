@@ -1862,6 +1862,18 @@ pub(crate) fn booted_sims() -> Vec<String> {
 /// that has stopped answering would otherwise hold a run for good.
 const SIM_CAPTURE_LIMIT: Duration = Duration::from_mins(1);
 
+fn simulator_capture_output(
+    cmd: &mut Command,
+    limit: Duration,
+) -> Result<std::process::Output, String> {
+    let mut run = || crate::ops::try_output_within(cmd, limit).map_err(|e| e.to_string());
+    if let Some(out) = run()? {
+        return Ok(out);
+    }
+    eprintln!("    (simctl screenshot timed out; retrying the current screen once)");
+    run()?.ok_or_else(|| format!("no answer within {}s on either attempt", limit.as_secs()))
+}
+
 /// Capture a simulator's screen to `path` as a PNG.
 ///
 /// A simulator with two displays (iPhone Duo: the cover display, and the one inside the fold)
@@ -1877,8 +1889,7 @@ pub(crate) fn simulator_screenshot(udid: &str, path: &Path) -> Result<(), String
             cmd.arg(format!("--display={display}"));
         }
         cmd.arg(path);
-        let out = crate::ops::output_within(&mut cmd, SIM_CAPTURE_LIMIT)
-            .ok_or_else(|| format!("no answer within {}s", SIM_CAPTURE_LIMIT.as_secs()))?;
+        let out = simulator_capture_output(&mut cmd, SIM_CAPTURE_LIMIT)?;
         if out.status.success() {
             return Ok(());
         }
@@ -3813,6 +3824,29 @@ id = "org.example.Legacy-Mac"
 #[cfg(test)]
 mod simulator_capture_tests {
     use super::primary_display;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stalled_capture_retries_the_same_command_once() {
+        use std::{fs, process::Command, time::Duration};
+
+        let marker = std::env::temp_dir().join(format!("day-sim-capture-{}", std::process::id()));
+        let run = |script: &str| {
+            fs::write(&marker, "").unwrap();
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script, "capture"]).arg(&marker);
+            super::simulator_capture_output(&mut cmd, Duration::from_millis(500))
+        };
+        let recovered = run("if [ ! -s \"$1\" ]; then echo 1 >> \"$1\"; exec sleep 10; fi; echo 2 >> \"$1\"; echo image").unwrap();
+        assert!(recovered.status.success());
+        assert_eq!(recovered.stdout, b"image\n");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "1\n2\n");
+        assert!(run("echo x >> \"$1\"; exec sleep 10").is_err());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "x\nx\n");
+        assert!(!run("echo x >> \"$1\"; exit 2").unwrap().status.success());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "x\n");
+        fs::remove_file(marker).unwrap();
+    }
 
     #[test]
     fn the_primary_display_is_read_from_the_refusal() {

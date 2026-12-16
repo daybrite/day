@@ -218,6 +218,44 @@ pub use web::{web_init, web_line};
 fn serve(port: u16, token: &str) {
     // Give the app time to mount before binding traffic arrives.
     std::thread::sleep(Duration::from_millis(300));
+    serve_connections(
+        || bind_listener(port),
+        |listener| {
+            let (stream, _) = listener.accept()?;
+            handle_conn(stream, token);
+            Ok(())
+        },
+    );
+}
+
+// iOS can invalidate a listening socket across suspension. Every subsequent accept on
+// that descriptor can then fail immediately, even when no client is connecting.
+fn serve_connections<L>(
+    mut bind: impl FnMut() -> Option<L>,
+    mut accept: impl FnMut(&L) -> std::io::Result<()>,
+) {
+    let mut replacing = false;
+    while let Some(listener) = bind() {
+        let error = loop {
+            match accept(&listener) {
+                Ok(()) => replacing = false,
+                Err(error) => break error,
+            }
+        };
+        if replacing {
+            log::error!(
+                "day-script: replacement listener also failed ({error}); stopping the script server"
+            );
+            return;
+        }
+        log::warn!("day-script: accept failed ({error}); reopening the listener");
+        drop(listener);
+        replacing = true;
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn bind_listener(port: u16) -> Option<TcpListener> {
     // Retry, because the port is a fixed per-target number and a capture sweep relaunches the
     // app on it every variant: the previous instance can still be letting go of the socket when
     // this one starts. Giving up on the first EADDRINUSE is what made that silent: the engine
@@ -227,9 +265,9 @@ fn serve(port: u16, token: &str) {
     // of failing.
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let mut said = false;
-    let listener = loop {
+    loop {
         match TcpListener::bind(("127.0.0.1", port)) {
-            Ok(l) => break l,
+            Ok(listener) => return Some(listener),
             Err(e) if std::time::Instant::now() < deadline => {
                 // Once, not per attempt: a sweep that waits a second or two per variant would
                 // otherwise bury the run's own output.
@@ -246,12 +284,9 @@ fn serve(port: u16, token: &str) {
                     "day-script: bind 127.0.0.1:{port} failed after 15s: {e} — this app has NO \
                      dayscript engine; anything driving this port is reaching a DIFFERENT process"
                 );
-                return;
+                return None;
             }
         }
-    };
-    for stream in listener.incoming().flatten() {
-        handle_conn(stream, token);
     }
 }
 
@@ -2548,6 +2583,29 @@ pub fn b64decode(s: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_accept_replaces_the_listener_until_a_replacement_also_fails() {
+        let mut binds = 0;
+        let mut attempts = Vec::new();
+        serve_connections(
+            || {
+                binds += 1;
+                assert!(binds <= 3, "a persistent failure must stop the test server");
+                Some(binds)
+            },
+            |listener| {
+                attempts.push(*listener);
+                if attempts.as_slice() == [1, 2] {
+                    // One client reached the replacement, so it can recover independently later.
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from(std::io::ErrorKind::NotConnected))
+                }
+            },
+        );
+        assert_eq!(attempts, [1, 2, 2, 3]);
+    }
 
     #[test]
     fn a_step_before_the_backend_starts_waits_instead_of_panicking() {
