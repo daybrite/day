@@ -370,6 +370,10 @@ impl Gtk {
                             {
                                 b.set_label(label);
                             }
+                            // A label item is its words.
+                            if let Some(l) = w.downcast_ref::<gtk4::Label>() {
+                                l.set_label(label);
+                            }
                             w.set_tooltip_text(Some(tooltip.as_deref().unwrap_or(label)));
                             w.update_property(&[gtk4::accessible::Property::Label(label)]);
                         }

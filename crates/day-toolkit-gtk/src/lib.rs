@@ -4321,6 +4321,16 @@ fn restyle_dynamic_surfaces() {
 /// pane's page gets its pane's width — the dividers are user-draggable, so this runs on every
 /// drag and every allocation; stack: every page fills the host.
 fn nav_report(host_key: usize) {
+    nav_report_placed(host_key, None);
+}
+
+/// [`nav_report`] for a host Day has just given a frame (`set_frame`): `placed` is that
+/// frame's size. GTK allocates the host on its next frame, and the idle this runs from can
+/// come first, when the host still measures its old size. A stack's view is the host itself
+/// and its root page has no cell of its own to report the allocation when it comes, so a
+/// stack takes the placed size; without it a `nav_stack` inside a pane that narrows (an
+/// inspector's content when the panel opens) kept its page at the old width.
+fn nav_report_placed(host_key: usize, placed: Option<Size>) {
     let reports: Vec<(NodeId, Size)> = NAV_STATE.with(|m| {
         let m = m.borrow();
         let Some(state) = m.get(&host_key) else {
@@ -4328,7 +4338,10 @@ fn nav_report(host_key: usize) {
         };
         let (hw, hh) = match &state.present {
             NavPresent::Split(sp) => (f64::from(sp.outer.width()), f64::from(sp.outer.height())),
-            NavPresent::Stack(nv) => (f64::from(nv.width()), f64::from(nv.height())),
+            NavPresent::Stack(nv) => placed.map_or_else(
+                || (f64::from(nv.width()), f64::from(nv.height())),
+                |size| (size.width, size.height),
+            ),
             NavPresent::Documents(doc) => {
                 (f64::from(doc.view.width()), f64::from(doc.view.height()))
             }
@@ -10833,7 +10846,12 @@ impl Toolkit for Gtk {
             surface_resized(key, (frame.size.width, frame.size.height));
         }
         if stacked_nav {
-            gtk4::glib::idle_add_local_once(move || ffi_guard::contain((), || nav_report(key)));
+            // The size GTK is about to allocate: what `place_in_fixed` and the size request
+            // above round the frame to.
+            let placed = Size::new(frame.size.width.round(), frame.size.height.round());
+            gtk4::glib::idle_add_local_once(move || {
+                ffi_guard::contain((), || nav_report_placed(key, Some(placed)));
+            });
         }
     }
 

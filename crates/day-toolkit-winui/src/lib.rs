@@ -222,6 +222,9 @@ struct SplitNav {
     /// (page, node, title) — the title is attached by `NavPatch::Pushed`/`Title` so a pop can
     /// restore the PREVIOUS page's title into the `NavigationView` header (`stack_sync`).
     detail_pages: Vec<(*mut c_void, NodeId, String)>,
+    /// A stack's own title (`NavProps.title`), which its root page shows in the header. No
+    /// patch carries it: the pieces layer sends `Title` only when it changes.
+    root_title: String,
     /// A push/pop stack (NavProps.presentation == Stack): no menu/sidebar, every page stacks in the
     /// content region, and the `NavigationView` back button appears once a page is pushed.
     is_stack: bool,
@@ -453,6 +456,7 @@ mod deferred_nav_size_tests {
                     menu_node: 0,
                     sidebar_page: None,
                     detail_pages: vec![(std::ptr::without_provenance_mut(3), page, String::new())],
+                    root_title: String::new(),
                     is_stack: true,
                     resident: false,
                     selected: 0,
@@ -2228,6 +2232,11 @@ impl Toolkit for Xaml {
                                 menu_node: 0,
                                 sidebar_page: None,
                                 detail_pages: Vec::new(),
+                                root_title: if is_stack {
+                                    p.title.clone()
+                                } else {
+                                    String::new()
+                                },
                                 is_stack,
                                 resident: p.presentation.rows_are_chrome(),
                                 selected: 0,
@@ -3218,7 +3227,13 @@ impl Toolkit for Xaml {
                 // Detail / stack page → nv.Content (day positions it by absolute frame).
                 // SAFETY: live shim handles on the UI thread (crate note "Unsafe calls").
                 unsafe { ffi::day_xaml_add_child(s.content_host, child.0) };
-                s.detail_pages.push((child.0, node, String::new()));
+                // A stack's first page is its root, titled by the stack itself.
+                let title = if s.is_stack && s.detail_pages.is_empty() {
+                    s.root_title.clone()
+                } else {
+                    String::new()
+                };
+                s.detail_pages.push((child.0, node, title));
                 NavInsert::Content {
                     node,
                     host_id: s.node,

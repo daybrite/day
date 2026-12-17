@@ -750,6 +750,24 @@ extern "C" void day_xaml_toolbar_set_checked(void* win, const char* id, int on) 
     g_toolbar_setting_checked = false;
 }
 
+// An item's new words (a label that reports a page number, a language change). A label item is
+// its words. A command keeps its glyph and takes them as its label, which is what the overflow
+// menu shows, with `tooltip` when the model gives one.
+extern "C" void day_xaml_toolbar_set_label(void* win, const char* id, const char* label, const char* tooltip) try {
+    auto e = find_toolbar_elem(win, id);
+    if (!e) return;
+    auto words = hs(label ? label : "");
+    if (auto caption = e.try_as<WUXC::TextBlock>()) {
+        if (caption.Text() != words) caption.Text(words);
+        return;
+    }
+    if (auto toggle = e.try_as<WUXC::AppBarToggleButton>()) toggle.Label(words);
+    else if (auto button = e.try_as<WUXC::AppBarButton>()) button.Label(words);
+    else return;
+    if (tooltip) WUXC::ToolTipService::SetToolTip(e, winrt::box_value(hs(tooltip)));
+} catch (...) {
+}
+
 extern "C" void day_xaml_toolbar_set_enabled(void* win, const char* id, int on) try {
     auto e = find_toolbar_elem(win, id);
     if (!e) return;

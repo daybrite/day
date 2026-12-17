@@ -393,8 +393,8 @@ Notes that are not obvious from the table:
 
 ## Limits
 
-- On WinUI, a language change may leave item labels, tooltips, and search placeholders unchanged
-  until the bar's structure changes.
+- On WinUI, a language change may leave a search item's placeholder unchanged until the bar's
+  structure changes.
 - Toolbar customization and Qt dock-area dragging are not exposed by the portable API.
 - GTK does not place contributions in separate navigation-column header bars.
 - Contributions within a placement group follow registration order. A conditional contribution

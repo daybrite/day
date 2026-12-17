@@ -900,6 +900,12 @@ unsafe extern "C" {
     pub fn day_xaml_toolbar_set_checked(win: *mut c_void, id: *const c_char, on: c_int);
     pub fn day_xaml_toolbar_set_selected(win: *mut c_void, id: *const c_char, index: c_int);
     pub fn day_xaml_toolbar_set_enabled(win: *mut c_void, id: *const c_char, on: c_int);
+    pub fn day_xaml_toolbar_set_label(
+        win: *mut c_void,
+        id: *const c_char,
+        label: *const c_char,
+        tooltip: *const c_char,
+    );
     /// The app menu docked in a SECONDARY window (docs/windows.md): day's app menu has no
     /// window parameter, so the same spec is installed into each window that opens.
     pub fn day_xaml_window_set_menu2(win: *mut c_void, spec: *const c_char);

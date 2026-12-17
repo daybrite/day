@@ -352,10 +352,28 @@ impl Xaml {
                 // outlives the call.
                 unsafe { ffi::day_xaml_toolbar_set_enabled(win, id.as_ptr(), c_int::from(*on)) };
             }
-            // Not applied yet: the shim has no setter for a command's label, tooltip or a search
-            // box's prompt, so a language change leaves the old words until the bar is next
-            // edited (docs/toolbars.md "Follow-ups").
-            ToolbarPatch::Label { .. } | ToolbarPatch::Placeholder { .. } => {}
+            ToolbarPatch::Label {
+                item,
+                label,
+                tooltip,
+            } => {
+                let (id, words) = (cstr(item), cstr(label));
+                let tip = tooltip.as_deref().map(cstr);
+                // SAFETY: `win` is a live window token (crate note "Unsafe calls"); every string
+                // outlives the call, and a null tooltip leaves the item's own in place.
+                unsafe {
+                    ffi::day_xaml_toolbar_set_label(
+                        win,
+                        id.as_ptr(),
+                        words.as_ptr(),
+                        tip.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()),
+                    );
+                }
+            }
+            // Not applied yet: the shim has no setter for a search box's prompt, so a language
+            // change leaves the old one until the bar is next edited (docs/toolbars.md
+            // "Limits").
+            ToolbarPatch::Placeholder { .. } => {}
         }
     }
 }

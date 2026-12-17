@@ -4079,11 +4079,41 @@ void day_xaml_nav_set_selected(void* navh, int idx) {
     });
 }
 
+// A stack's NavigationView (LeftMinimal, no pane button) places its header for a bar that
+// carries the back button. With the button collapsed, which is the stack at its root, the stock
+// margin starts the title before the leading edge and cuts its first letters off. A stack's
+// header is therefore a TextBlock, which takes its type from the control like the string it
+// replaces and carries an inset of its own while there is no back button beside it.
+static constexpr double DAY_NAV_ROOT_TITLE_INSET = 40;
+
+static bool nav_is_stack(WUXC::NavigationView const& nv) {
+    return nv.PaneDisplayMode() == WUXC::NavigationViewPaneDisplayMode::LeftMinimal
+        && !nv.IsPaneToggleButtonVisible();
+}
+
+static void nav_inset_header(WUXC::NavigationView const& nv) {
+    auto title = nv.Header().try_as<WUXC::TextBlock>();
+    if (!title) return;
+    const bool back = nv.IsBackButtonVisible() != WUXC::NavigationViewBackButtonVisible::Collapsed;
+    title.Margin(WUX::Thickness{ back ? 0 : DAY_NAV_ROOT_TITLE_INSET, 0, 0, 0 });
+}
+
 // The prominent page-title header (the current destination), shown at the top of the content area.
 void day_xaml_nav_set_header(void* navh, const char* title) {
     guard([&] {
         auto nv = elem(navh).try_as<WUXC::NavigationView>();
-        if (nv) nv.Header(winrt::box_value(hs(title)));
+        if (!nv) return;
+        if (!nav_is_stack(nv)) {
+            nv.Header(winrt::box_value(hs(title)));
+            return;
+        }
+        auto block = nv.Header().try_as<WUXC::TextBlock>();
+        if (!block) {
+            block = WUXC::TextBlock{};
+            nv.Header(block);
+        }
+        block.Text(hs(title));
+        nav_inset_header(nv);
     });
 }
 
@@ -4108,6 +4138,7 @@ void day_xaml_nav_set_back_visible(void* navh, int visible) {
             // IsBackEnabled defaults to false, and a visible-but-disabled button is drawn greyed and
             // never raises BackRequested, so enablement follows visibility.
             nv.IsBackEnabled(visible != 0);
+            nav_inset_header(nv);
         }
     });
 }

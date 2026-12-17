@@ -8789,6 +8789,8 @@ void day_qt_toolbar_set_words(void *win, const char *id, const char *label, cons
         w->setToolTip(tip);
         w->setAccessibleName(text);
         if (auto *b = qobject_cast<QAbstractButton *>(w); b && !b->text().isEmpty()) b->setText(text);
+        // A label item is its words: show the new ones.
+        if (auto *l = qobject_cast<QLabel *>(w)) l->setText(text);
     }
 }
 

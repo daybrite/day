@@ -71,9 +71,15 @@ fn update(_backend: &mut Gtk, h: &gtk4::Widget, patch: &SearchPatch) {
 }
 
 fn measure(_backend: &mut Gtk, h: &gtk4::Widget, p: Proposal) -> Size {
-    // Grow to the proposed width; natural (single-line) height.
+    // Grow to the proposed width; natural (single-line) height. Asked with the size request
+    // lifted: GTK never measures a widget smaller than its request, which Day set to the last
+    // frame, so a field that filled a row once would report that width as its natural one, and
+    // a wrapping row would break its line as soon as a sibling grew.
+    let (req_w, req_h) = h.size_request();
+    h.set_size_request(-1, -1);
     let (_, nat_w, _, _) = h.measure(gtk4::Orientation::Horizontal, -1);
     let (_, nat_h, _, _) = h.measure(gtk4::Orientation::Vertical, -1);
+    h.set_size_request(req_w, req_h);
     let w = p.width.unwrap_or(f64::from(nat_w)).max(120.0);
     Size::new(w, f64::from(nat_h).max(24.0))
 }
