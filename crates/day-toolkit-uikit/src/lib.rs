@@ -11821,6 +11821,7 @@ mod imp {
                     let key = std::ptr::from_ref(self) as usize;
                     let entry = LIST_STATE.with(|m| m.borrow().get(&key).cloned());
                     if let Some((table, data)) = entry {
+                        data.keep_jump(key, &table);
                         data.report_viewport(&table);
                     }
                 });
@@ -11872,7 +11873,29 @@ mod imp {
         held: RefCell<Option<HeldRows>>,
         /// The row count a change being applied ends on, while `apply_held` runs.
         applying: std::cell::Cell<Option<usize>>,
+        /// The app's last instant jump, while the table may still put it back
+        /// ([`ListJump`], `DayListData::keep_jump`).
+        jump: std::cell::Cell<Option<ListJump>>,
+        /// A jump the table put back, run again on the next turn.
+        rejump: std::cell::Cell<Option<day_spec::ListScroll>>,
     }
+
+    /// An instant programmatic jump of a list (`DayListData::scroll`), and the offset it left.
+    /// After a change of rows the table owes its layout a pass that keeps the rows that were
+    /// in view in place, measured from the offset the change began at. When that pass runs
+    /// after the jump, from UIKit's update cycle at the end of the turn (no layout or
+    /// transaction flush the jump could force first), it puts the old rows back: Reset in the
+    /// Showcase's list restores rows above the viewport, and a jump to the top right after it
+    /// landed back among the rows it left. The table's next layout passes compare.
+    #[derive(Clone, Copy)]
+    struct ListJump {
+        to: day_spec::ListScroll,
+        y: f64,
+        at: std::time::Instant,
+    }
+
+    /// How long after a jump a moved offset counts as the table putting the jump back.
+    const JUMP_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
     /// The changes of a list's rows the table has not taken yet: every `ListPatch` arrives
     /// inside day-core's borrow, often from a row bind's flush in the middle of the table's
@@ -12597,6 +12620,8 @@ mod imp {
                 headers: RefCell::new(Vec::new()),
                 held: RefCell::new(None),
                 applying: std::cell::Cell::new(None),
+                jump: std::cell::Cell::new(None),
+                rejump: std::cell::Cell::new(None),
             });
             // SAFETY: `this` is a fresh DayListData with ivars set; NSObject's `init` takes no
             // arguments and returns the initialized object.
@@ -12710,6 +12735,8 @@ mod imp {
             let Some(held) = self.ivars().held.borrow_mut().take() else {
                 return;
             };
+            // Rows changed after the jump: the offset the change keeps is the one to keep.
+            self.ivars().jump.set(None);
             let len = self
                 .ivars()
                 .source
@@ -12846,6 +12873,9 @@ mod imp {
         /// end): the reader is still at the end, and the report that would say so is the one
         /// already sent.
         fn note_reader_scroll(&self, table: &objc2_ui_kit::UITableView) {
+            // The reader's scroll replaces the app's last jump.
+            self.ivars().jump.set(None);
+            self.ivars().rejump.set(None);
             let reader = self
                 .ivars()
                 .source
@@ -12986,9 +13016,11 @@ mod imp {
         /// `Toolkit::list_scroll` (docs/list.md "Programmatic scrolling"), run a turn after the
         /// call so it lands behind the splice or reload that made its row. `UITableView`
         /// aligns and animates natively; a row whose bottom it cannot know yet (a self-sizing
-        /// list's estimate) is corrected after an instant jump, once the jump realized it.
+        /// list's estimate) is corrected after an instant jump, once the jump realized it. The
+        /// table's next layout passes keep an instant jump from being put back ([`ListJump`]).
         fn scroll(&self, table: &objc2_ui_kit::UITableView, to: day_spec::ListScroll) {
             use objc2_ui_kit::UITableViewScrollPosition as At;
+            self.ivars().jump.set(None);
             // The reader's finger holds the list (docs/list.md "Following the end"): UIKit
             // would run the app's scroll against it.
             if table.isTracking() {
@@ -13050,8 +13082,40 @@ mod imp {
                 table.setContentOffset(CGPoint::new(table.contentOffset().x, end));
             }
             if !to.animated {
+                self.ivars().jump.set(Some(ListJump {
+                    to,
+                    y: table.contentOffset().y,
+                    at: std::time::Instant::now(),
+                }));
                 self.report_viewport(table);
             }
+        }
+
+        /// From the table's `layoutSubviews`: a layout pass that moved the offset of the
+        /// app's last instant jump away from where it landed, before anyone else scrolled,
+        /// put the rows from before it back ([`ListJump`]). Jump again on the next turn,
+        /// once: the pass that kept the old rows has run.
+        fn keep_jump(&self, key: usize, table: &objc2_ui_kit::UITableView) {
+            let Some(jump) = self.ivars().jump.get() else {
+                return;
+            };
+            if jump.at.elapsed() > JUMP_SETTLE {
+                self.ivars().jump.set(None);
+                return;
+            }
+            if (table.contentOffset().y - jump.y).abs() <= 0.5 || table.isTracking() {
+                return;
+            }
+            self.ivars().jump.set(None);
+            self.ivars().rejump.set(Some(jump.to));
+            <Uikit as Platform>::post(Box::new(move || {
+                let entry = LIST_STATE.with(|m| m.borrow().get(&key).cloned());
+                let Some((table, data)) = entry else { return };
+                if let Some(to) = data.ivars().rejump.take() {
+                    data.scroll(&table, to);
+                    data.ivars().jump.set(None);
+                }
+            }));
         }
 
         /// The index path a scroll to display row `row` aims at: the row's own, or for a
@@ -22204,7 +22268,14 @@ mod imp {
                     .values()
                     .any(|t| t.pending_selection.get().is_some())
             });
-            let active = modal || top || nav.is_some() || selecting;
+            // A list's jump the table put back, about to run again: the rows in view are still
+            // the old ones.
+            let rejump = LIST_STATE.with(|m| {
+                m.borrow()
+                    .values()
+                    .any(|(_, data)| data.ivars().rejump.get().is_some())
+            });
+            let active = modal || top || nav.is_some() || selecting || rejump;
             if *DIAG_NAV && active {
                 log::debug!("DAYDIAG ui_idle busy modal={modal} top={top} nav={nav:x?}");
             }

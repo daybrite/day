@@ -77,6 +77,59 @@ Run `day launch` again. Use the field below the calendar to pick a date next mon
 
 The platform-specific code lives in Day. You can follow `date_picker` down to the [Android dialog](crates/day-toolkit-material/controls/datetime/src/DayDateTime.java), [Mac stepper](crates/day-toolkit-appkit/src/controls/datetime.rs), or [iPhone popover](crates/day-toolkit-uikit/src/controls/datetime.rs).
 
+## Native UI on every platform
+
+Day builds each screen from the platform's own UI toolkit. A Day app uses the same buttons, text fields, lists, and menus as the other apps on the device, so it looks and behaves the way people on that platform expect. Text editing, scrolling, keyboard shortcuts, and dark mode come from the toolkit.
+
+Accessibility comes from the toolkit too. VoiceOver, TalkBack, Narrator, and Orca read the standard controls with no extra code. Your app adds what a control can't work out for itself, such as a label for an icon-only button; the [accessibility guide](https://daybrite.dev/docs/how-to/accessibility/) shows how.
+
+The screenshots below show the item editor from [Day-Rise](https://github.com/daybrite/Day-Rise), the starter app that `day new app` creates. On a phone the editor fills the screen; on a tablet or a desktop it sits beside the list. The [Day-Rise gallery](https://daybrite.dev/gallery/Day-Rise/#editor) has every screen of the app on every platform.
+
+### macOS (AppKit)
+
+Day calls AppKit directly from Rust through [`objc2`](https://github.com/madsmtm/objc2). The app gets the macOS menu bar, a window with a sidebar and toolbar, and standard AppKit controls in the editor.
+
+<a href="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/4f3a0176ad7547d245106294d51fcb2b7dd943ecff4b4adf280e13b72f5f28a2.webp"><img src="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/4f3a0176ad7547d245106294d51fcb2b7dd943ecff4b4adf280e13b72f5f28a2.webp" width="720" alt="The Day-Rise item editor on macOS, drawn with AppKit" /></a>
+
+### iOS and iPadOS (UIKit)
+
+Day creates UIKit views: a tab bar and navigation bar on iPhone, and a split view with a sidebar on iPad. Text set in Day's semantic fonts follows the text size the user picks in Settings (Dynamic Type).
+
+<a href="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/5c88c78c6b323ecd1a5f6bb0ff3c217739d96d20f5e41cb5324d454e8e3d329c.webp"><img src="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/5c88c78c6b323ecd1a5f6bb0ff3c217739d96d20f5e41cb5324d454e8e3d329c.webp" height="360" alt="The Day-Rise item editor on iPhone, drawn with UIKit" /></a>
+<a href="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/f6186a6a40168e3567408d7113e11fe6d8506befa4d9ae8c6ed211d07ede7778.webp"><img src="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/f6186a6a40168e3567408d7113e11fe6d8506befa4d9ae8c6ed211d07ede7778.webp" height="360" alt="The Day-Rise item editor on iPad, drawn with UIKit" /></a>
+
+### Android (Material Components)
+
+Day creates [Material Components for Android](https://github.com/material-components/material-components-android) views from Rust over JNI, in a Gradle project it generates. On Android 12 and later, an app that sets no tint color takes the palette Android derives from the user's wallpaper.
+
+<a href="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/23b910c8a3824a73f3ad81940755c05f88b5025f2cbc03e03100986bc3485de0.webp"><img src="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/23b910c8a3824a73f3ad81940755c05f88b5025f2cbc03e03100986bc3485de0.webp" height="360" alt="The Day-Rise item editor on an Android phone, drawn with Material Components" /></a>
+<a href="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/b1ba74fbdf5f6eeb001d01c68597354fa79ff0e99b4b784087c8573f389525b4.webp"><img src="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/b1ba74fbdf5f6eeb001d01c68597354fa79ff0e99b4b784087c8573f389525b4.webp" height="360" alt="The Day-Rise item editor on an Android tablet, drawn with Material Components" /></a>
+
+### Windows (WinUI 3)
+
+Day creates WinUI 3 controls from the Windows App SDK, hosted in a Win32 window, and Narrator reads them through UI Automation. `day pack` puts the Windows App Runtime inside the `.msix` and the installer, so users install nothing extra.
+
+<a href="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/57f91546f209cea30cd6ed3f87da43b264d055d0d2bcc442b0ece163c23c4bfb.webp"><img src="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/57f91546f209cea30cd6ed3f87da43b264d055d0d2bcc442b0ece163c23c4bfb.webp" width="720" alt="The Day-Rise item editor on Windows, drawn with WinUI 3" /></a>
+
+### Linux (GTK 4 or Qt 6)
+
+You pick the toolkit with the build target. `linux-gtk` uses GTK 4 and libadwaita through [`gtk4-rs`](https://gtk-rs.org/), which matches GNOME apps. `linux-qt` uses Qt 6 Widgets through a small C++ shim, which matches KDE Plasma apps. Both reach Orca through AT-SPI, and Flatpak packages either one.
+
+<a href="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/8edb76c76054ca081fb9f740ab96107711798accfd50644b87c415880c547481.webp"><img src="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/8edb76c76054ca081fb9f740ab96107711798accfd50644b87c415880c547481.webp" width="410" alt="The Day-Rise item editor on Linux, drawn with GTK 4 and libadwaita" /></a>
+<a href="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/df9f4f7beab05a694ad8cc3b572faaab6bee13f66ae443eaa8d3d559cfbf50b6.webp"><img src="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/df9f4f7beab05a694ad8cc3b572faaab6bee13f66ae443eaa8d3d559cfbf50b6.webp" width="410" alt="The Day-Rise item editor on Linux, drawn with Qt 6 Widgets" /></a>
+
+### HarmonyOS (ArkUI, experimental)
+
+Day drives ArkUI's native components through the NDK C API and packages the app as a `.hap` with hvigor.
+
+<a href="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/edba72eba47c868270609507dcb700f4c57d4293a545d691c93730ce28eb5b30.webp"><img src="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/edba72eba47c868270609507dcb700f4c57d4293a545d691c93730ce28eb5b30.webp" width="576" alt="The Day-Rise item editor on a HarmonyOS tablet, drawn with ArkUI" /></a>
+
+### Web (browser DOM, experimental)
+
+The same Rust code, compiled to WebAssembly, creates standard HTML elements such as `<button>`, `<dialog>`, and `<input type="range">`. The browser lays them out, draws them, and exposes them to assistive technology. `day build -t web-dom` writes a static site you can host anywhere.
+
+<a href="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/3d6f85623aa01b87f8ace7f55001bffdd26ada3451ee8797ddc8702373f89530.webp"><img src="https://daybrite.dev/gallery-media/Day-Rise/v0.5.0/1e3ff531fbfa09ee-dedup/3d6f85623aa01b87f8ace7f55001bffdd26ada3451ee8797ddc8702373f89530.webp" width="720" alt="The Day-Rise item editor in a web browser, drawn with DOM elements" /></a>
+
 ## Platform Support
 
 | Platform | UI toolkit | Support |
