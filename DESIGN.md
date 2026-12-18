@@ -1050,6 +1050,7 @@ vector(res::vectors::home)         // resource/vectors/ glyph + .tint(color) / .
 divider()   divider().vertical()   spacer()   // a rule across a column, or down a row
 
 // layout containers
+column(children)   row(children)         // toolkit spacing between neighbors (§7.2)
 column(children).spacing(8.0).align(HAlign::Leading)
 row(children).spacing(8.0).align(VAlign::Center)
     .fit(RowFit::Wrap { run_spacing })   // what happens when the row outgrows its width
@@ -1084,6 +1085,7 @@ labeled(caption, control)          //   a settings row per platform (Cap::FormTr
                                    //   RowLabel::offered().claim() (docs/forms.md "Rows by platform")
 x.card()                           // the platform's grouped surface: its card corner, Space::L inset
 x.card_flush()                     //   the same surface with no inset, for full-width rows
+x.padded()                             // standard content inset, equivalent to .padding(Space::L)
 x.padding(Space::L).spacing(Space::S)  // tokens: Space::{XS,S,M,L,XL} beside raw points,
 x.corner_radius(Radius::M)         //   Radius::{XS,S,M,L,XL}, Corner::CAPSULE beside raw points;
 x.background(SystemColor::Surface) //   any Ink: Color, Ink::adaptive(light, dark), a role (docs/color.md)
@@ -1502,6 +1504,17 @@ cache an empty holder indefinitely on the first presentation of a modal library.
 Skipjack `dayscript/library.yaml` first-open flow exercises this path without warming up
 another list or forcing a search reload first.
 
+Android runs Day's layout inside its own layout pass whenever a root, a navigation page or a
+cover takes its size, and `DayFixed` places each view itself there. A view that asks for a
+layout while Day measures it in that pass (a Material button group gives its buttons new
+margins as it measures) marks the containers above it that Day has already placed, and Android
+runs no second pass for them, because the view that asked has been laid out by the end. A
+marked container passes no later request on, so nothing placed in it afterwards was laid out:
+a list rebuilt in a sheet kept a zero frame and its rows drew nothing. `DayFixed` notes each
+container marked during a pass and, once the pass is over, asks again from above the ones
+still marked. `crates/day-toolkit-material/tests/android/FixedLayoutInstrumentation.java`
+exercises it natively.
+
 AppKit shares one application-menu builder between startup defaults and reactive custom bars.
 It supplies About, optional Settings, native Services, Hide App (⌘H), Hide Others (⌥⌘H),
 Show All, and Quit. Hide targets `NSApplication`, so it hides the app without closing windows
@@ -1868,6 +1881,15 @@ pub trait Layout: 'static {
   Simulator and emulator.
 - `column`/`row` implement the SwiftUI-style flexible-space negotiation (rigid children first,
   remaining space divided among flexibles by priority; `spacer()` is a maximally-flexible child).
+- Stack spacing defaults to the toolkit's preferred gap. UIKit and AppKit use 8 points
+  between ordinary views. A flexible spacer supplies its own 8-point minimum in place
+  of both adjacent gaps. A column reads a direct label's current font for the gap
+  above and below it, with tighter leading between labels. These approximate SwiftUI
+  defaults on either side of the Liquid Glass transition. Other toolkits default to zero.
+  Stacks resolve gaps after expanding transparent groups, before distributing space,
+  and use the same calculation for measurement, baseline offsets and placement.
+  Explicit spacing (including zero) fixes every gap and removes the spacer minimum.
+  Wrapped rows use the ordinary gap between cells and keep their explicit run spacing.
 - **Child layout facts:** a parent cannot see into a child's wrappers, so `ChildRef` exposes a
   read-only facts surface — `priority()`, `is_spacer()`, `flexibility(axis)` — populated by
   decorator wrappers and leaves and forwarded through wrappers unless overridden (hop's
@@ -2346,6 +2368,8 @@ pub trait Toolkit: Sized + 'static {
 
     // native recycling lists (§10, docs/list.md)
     fn attach_list(&mut self, host, source: ListSource) {}
+    fn stack_spacing(&self) -> f64        // ordinary stack gap and flexible spacer minimum
+    fn label_spacing(&self, label: &Handle) -> Option<LabelSpacing> // text edges in a column
     fn grouped_row_metrics(&mut self) -> RowMetrics // eager grouped sections, no table required
     fn set_section_separators(&mut self, card, left, width, ys) // current row boundaries, empty clears
     fn style_list_cell(&mut self, cell, navigate, background) // item cells only

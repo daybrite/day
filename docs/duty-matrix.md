@@ -32,6 +32,8 @@ implement them, and this table proves it.
 | [`attach_refresh`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.attach_refresh) | · | ✓ | · | ✓ | · | · | · | · | · | · |
 | [`set_scroll_content`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.set_scroll_content) | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | [`scroll_bar_inset`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.scroll_bar_inset) | · | · | · | · | ✓ | · | · | · | · | ✓ |
+| [`stack_spacing`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.stack_spacing) | · | ✓ | ✓ | · | · | · | · | · | · | · |
+| [`label_spacing`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.label_spacing) | · | ✓ | ✓ | · | · | · | · | · | · | · |
 | [`grouped_row_metrics`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.grouped_row_metrics) | · | · | ✓ | · | · | · | · | · | · | · |
 | [`set_section_separators`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.set_section_separators) | · | · | ✓ | · | · | · | · | · | · | ✓ |
 | [`style_list_cell`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.style_list_cell) | · | · | ✓ | · | · | · | ✓ | · | · | ✓ |

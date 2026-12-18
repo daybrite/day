@@ -305,7 +305,15 @@ pub fn window_fold(root: RNode) -> Option<day_spec::Fold> {
 /// window's root otherwise. Writes only on a change, so a backend may report every layout pass.
 pub fn set_window_fold(window: day_spec::NodeId, fold: Option<day_spec::Fold>) {
     let root = if window == day_spec::WINDOW_NODE {
-        primary_root()
+        // UIKit can lay out the holder synchronously inside a window snapshot.
+        // Preserve the fold report without borrowing the same tree recursively.
+        let Some(root) = crate::tree::with_tree_if_free(|t| t.root_node()) else {
+            if !crate::tree::tree_absent() {
+                crate::tree::run_posted_or_defer(Box::new(move || set_window_fold(window, fold)));
+            }
+            return;
+        };
+        root
     } else {
         crate::tree::id_to_rnode(window)
     };

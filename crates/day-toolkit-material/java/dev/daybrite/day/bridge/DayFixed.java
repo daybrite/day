@@ -40,6 +40,51 @@ public class DayFixed extends ViewGroup {
         if (sizeListener != null) sizeListener.onSize(w, h);
     }
 
+    /** The containers a layout request reached during a layout pass, until that pass is over
+     *  (settleLayoutRequests). */
+    private static final java.util.ArrayList<DayFixed> askedInLayout = new java.util.ArrayList<>();
+    private static final android.os.Handler settler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean askedDuringLayout;
+
+    /** Day lays its views out inside Android's own layout pass whenever a root, a navigation
+     *  page or a cover takes its size: it measures each view and places it itself
+     *  (setChildFrame). A view that asks for a layout while Day measures it there (a Material
+     *  button group gives its buttons new margins as it measures, a label takes new text) marks
+     *  every ancestor that is not being laid out at that moment, and those are the containers
+     *  Day has already placed. Android runs a second pass only when the view that asked still
+     *  wants one at the end of the pass, and by then Day has laid that view out. The containers
+     *  above it keep their mark, and a marked view passes no later request on: nothing below it
+     *  is laid out again, a list there never lays out a row it binds, until something higher up
+     *  asks for a layout of its own. So note each container marked during a pass, and once the
+     *  pass is over ask again from above the ones still marked. */
+    @Override public void requestLayout() {
+        boolean pending = isLayoutRequested();
+        super.requestLayout();
+        if (!pending && !askedDuringLayout && isInLayout()) {
+            askedDuringLayout = true;
+            if (askedInLayout.isEmpty()) settler.post(DayFixed::settleLayoutRequests);
+            askedInLayout.add(this);
+        }
+    }
+
+    /** After a layout pass: for each container still marked, mark every ancestor that is not,
+     *  which carries the request to the window and brings the pass that lays the container
+     *  out. An ancestor already marked is either waiting for that pass or stranded like the
+     *  container, so the walk goes on past it. */
+    private static void settleLayoutRequests() {
+        DayFixed[] asked = askedInLayout.toArray(new DayFixed[0]);
+        askedInLayout.clear();
+        for (DayFixed fixed : asked) {
+            fixed.askedDuringLayout = false;
+            if (!fixed.isLayoutRequested() || !fixed.isAttachedToWindow()) continue;
+            for (android.view.ViewParent p = fixed.getParent(); p instanceof View; p = p.getParent()) {
+                View above = (View) p;
+                if (!above.isLayoutRequested()) above.requestLayout();
+            }
+        }
+    }
+
     public void setChildFrame(View v, int x, int y, int w, int h) {
         // Day recomputes every rect on a relayout and hands back the ones that did not move, so
         // most calls here ask for the frame the child already has. Re-measuring and scheduling a

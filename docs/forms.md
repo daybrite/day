@@ -78,7 +78,8 @@ On iOS a [`section`](https://docs.rs/day-pieces/latest/day_pieces/fn.section.htm
 list. A control or layout occupies one row. A keyed [`each`](https://docs.rs/day-pieces/latest/day_pieces/fn.each.html)
 contributes one row per visible item. UIKit measures a stock cell for the vertical
 insets and minimum height shared with [lists](/docs/reference/list). The card
-uses a 16-point side inset. A taller control grows the row, and an empty
+uses a 16-point side inset. The section title and footer align with the row
+content and use the secondary text color. A taller control grows the row, and an empty
 conditional child takes no space. When Dynamic Type changes, Day remeasures
 the rows without rebuilding the editors. A hairline separates neighboring rows
 at the content's leading edge, following insertions, moves and removals. A text field in the

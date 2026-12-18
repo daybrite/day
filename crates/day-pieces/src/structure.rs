@@ -517,7 +517,7 @@ impl<T: 'static, E: 'static> Piece for LoadPiece<T, E> {
 pub fn adaptive<C: PieceSeq>(children: C) -> Adaptive<C> {
     Adaptive {
         children,
-        spacing: 0.0,
+        spacing: None,
         at: day_spec::WidthClass::Compact,
         align: CrossAlign::Center,
     }
@@ -527,7 +527,7 @@ pub fn adaptive<C: PieceSeq>(children: C) -> Adaptive<C> {
 #[must_use]
 pub struct Adaptive<C: PieceSeq> {
     children: C,
-    spacing: f64,
+    spacing: Option<f64>,
     at: day_spec::WidthClass,
     align: CrossAlign,
 }
@@ -536,7 +536,7 @@ pub struct Adaptive<C: PieceSeq> {
 impl<C: PieceSeq> Adaptive<C> {
     /// The gap between children, in either arrangement: a [`Space`](crate::Space) step or points.
     pub fn spacing(mut self, s: impl Into<f64>) -> Self {
-        self.spacing = s.into();
+        self.spacing = Some(s.into());
         self
     }
     /// The widest [`WidthClass`](day_spec::WidthClass) at which the children stack.
@@ -561,7 +561,7 @@ impl<C: PieceSeq> Adaptive<C> {
 /// flips, so a crossing is a relayout of the same nodes.
 struct AdaptiveLayout {
     axis: std::cell::Cell<Axis>,
-    spacing: f64,
+    spacing: Option<f64>,
     row_align: CrossAlign,
 }
 

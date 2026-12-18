@@ -1718,6 +1718,10 @@ impl<P: Piece> Decorated<P> {
     pub fn window_drag_region(self) -> Self {
         self.push(op_window_drag_region())
     }
+    /// Use the standard all-around content inset ([`Space::L`](crate::Space::L)).
+    pub fn padded(self) -> Self {
+        self.padding(crate::Space::L)
+    }
     pub fn padding<M>(self, insets: impl IntoReactive<Insets, M>) -> Self {
         self.push(op_padding(insets.into_reactive()))
     }
@@ -1912,7 +1916,7 @@ impl<P: Piece> Decorated<P> {
     /// steals hit testing from the content. The corner is the platform's where it has one
     /// (iOS's grouped section, Material's 12dp card); the radius here serves the rest.
     pub fn card(self) -> Self {
-        self.padding(crate::Space::L).push(op_surface(
+        self.padded().push(op_surface(
             day_spec::SurfaceRole::SectionCard,
             crate::Radius::M.points(),
         ))
@@ -2242,6 +2246,12 @@ pub trait Decorate: Piece + Sized {
     /// (docs/tweaks.md). The ref clears automatically when the piece's scope is disposed.
     fn native_ref(self, r: &NativeRef) -> Decorated<Self> {
         Decorated::new(self).native_ref(r)
+    }
+
+    /// Use the standard all-around content inset ([`Space::L`](crate::Space::L)).
+    /// Use [`Self::padding`] for individual edges or a custom inset.
+    fn padded(self) -> Decorated<Self> {
+        Decorated::new(self).padded()
     }
 
     /// Space between the piece and its frame: points on all four sides, a
@@ -3104,6 +3114,7 @@ pub(crate) mod conformance {
                     .frame(60.0, 20.0)
                     .id(second),
             ))
+            .spacing(0.0)
         };
         Case::new()
             .proves_modifier("layout_direction")
@@ -3229,6 +3240,36 @@ pub(crate) mod conformance {
                     },
                 )
                 .await
+            })
+    }
+
+    /// Both entry points for the standard content inset add a large step per edge.
+    #[day_macros::test(day_core)]
+    fn standard_padding() -> Case {
+        Case::new()
+            .proves_modifier("padded")
+            .page(|| {
+                column((
+                    rectangle()
+                        .fill(Color::hex(0x0033_6699))
+                        .frame(40.0, 20.0)
+                        .padded()
+                        .wrapper_id(day_core::id!(padded_frame)),
+                    label("Hg").padded().wrapper_id(day_core::id!(padded_text)),
+                    label("Hg")
+                        .padding(crate::Space::L)
+                        .wrapper_id(day_core::id!(explicit_text)),
+                ))
+            })
+            .drive(|d: Drive| async move {
+                d.assert_frame("padded_frame", size(72.0, 52.0)).await?;
+                let reference = day_core::with_tree(|tree| {
+                    tree.node_frame(tree.find_by_id("explicit_text").unwrap())
+                        .unwrap()
+                        .size
+                });
+                d.assert_frame("padded_text", size(reference.width, reference.height))
+                    .await
             })
     }
 

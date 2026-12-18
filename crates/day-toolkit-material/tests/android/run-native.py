@@ -13,7 +13,7 @@ p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--serial',required=True)
 p.add_argument('--package',required=True)
 p.add_argument('--classes',required=True,type=pathlib.Path)
-p.add_argument('--test',default='ContextMenu',choices=['ContextMenu','DragHold','Feedback','Cover','NavHost','Disclosure'])
+p.add_argument('--test',default='ContextMenu',choices=['ContextMenu','DragHold','Feedback','Cover','NavHost','Disclosure','FixedLayout'])
 p.add_argument('--sdk',type=pathlib.Path,default=os.environ.get('ANDROID_HOME'))
 # Where the Android tools keep it when the variable is set, as Gradle's debug signing does.
 p.add_argument('--keystore',type=pathlib.Path,default=pathlib.Path(os.environ.get('ANDROID_USER_HOME') or pathlib.Path.home()/'.android')/'debug.keystore')

@@ -10564,6 +10564,19 @@ mod imp {
         objc2_foundation::NSArray::from_retained_slice(&items)
     }
 
+    fn divider_thickness(view: &UIView) -> f64 {
+        use objc2_ui_kit::UITraitEnvironment as _;
+        let traits = view.traitCollection();
+        // SAFETY: read both traits from the live view on the main thread.
+        let (category, scale) =
+            unsafe { (traits.preferredContentSizeCategory(), traits.displayScale()) };
+        if objc2_ui_kit::UIContentSizeCategoryIsAccessibilityCategory(&category) {
+            1.0
+        } else {
+            1.0 / scale.max(1.0)
+        }
+    }
+
     /// The size of a sidebar row's glyph. An SF Symbol scales itself to the row's text style
     /// and is left alone. Day's staged vectors (docs/vectors.md) have an intrinsic size, the
     /// canvas they were authored on, so left alone they draw at that size and drag the row's
@@ -20112,6 +20125,17 @@ mod imp {
             Some(view)
         }
 
+        fn stack_spacing(&self) -> f64 {
+            8.0
+        }
+
+        fn label_spacing(&self, h: &Handle) -> Option<day_spec::LabelSpacing> {
+            let font = h.downcast_ref::<UILabel>()?.font()?;
+            // SAFETY: the label retains its current font on the main thread.
+            let (points, leading) = unsafe { (font.pointSize(), font.leading()) };
+            Some(day_spec::LabelSpacing::from_em(points, leading))
+        }
+
         fn measure(&mut self, h: &Handle, kind: PieceKind, p: Proposal) -> Size {
             let fit = |w: f64, hh: f64| {
                 let s = h.sizeThatFits(CGSize::new(w, hh));
@@ -20136,7 +20160,9 @@ mod imp {
                 }
                 kinds::LABEL => {
                     let w = p.width.unwrap_or(1.0e6);
-                    let s = fit(w, 1.0e6);
+                    // UILabel already fits to display pixels. Rounding again to
+                    // whole points adds up to nearly a point per line in a stack.
+                    let s = h.sizeThatFits(CGSize::new(w, 1.0e6));
                     Size::new(s.width.min(w), s.height)
                 }
                 kinds::BUTTON | kinds::TOGGLE => {
@@ -20174,7 +20200,7 @@ mod imp {
                     }
                     Size::new(p.width.unwrap_or(180.0), fit(1.0e6, 1.0e6).height.max(34.0))
                 }
-                kinds::DIVIDER => Size::new(p.width.unwrap_or(0.0), 1.0),
+                kinds::DIVIDER => Size::new(p.width.unwrap_or(0.0), divider_thickness(h)),
                 // UIKit sizes its own row content: the stack fitted at the row's width.
                 kinds::LIST_ITEM => {
                     let width = p.width.unwrap_or(1.0e4);
@@ -20438,8 +20464,18 @@ mod imp {
             };
             let sides = table.layoutMargins();
             let mut row = self.grouped_row_metrics();
-            row.insets.leading = sides.left.max(row.insets.leading);
-            row.insets.trailing = sides.right.max(row.insets.trailing);
+            // An inset-grouped table can report zero side margins inside a
+            // navigation page. Its own default separator still tracks the
+            // width-dependent content inset. Individual cell anchors never
+            // change the table's value.
+            let inset = if table.style() == objc2_ui_kit::UITableViewStyle::InsetGrouped {
+                let separator = table.separatorInset();
+                separator.left.max(separator.right)
+            } else {
+                0.0
+            };
+            row.insets.leading = sides.left.max(row.insets.leading).max(inset);
+            row.insets.trailing = sides.right.max(row.insets.trailing).max(inset);
             row
         }
 

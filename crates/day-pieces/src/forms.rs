@@ -193,15 +193,25 @@ impl<C: PieceSeq + 'static> Piece for FormSection<C> {
             node
         });
         let note = |t: TextSource| Label::from_source(t).font(Font::Footnote);
-        let footer_insets = day_spec::Insets {
-            top: 0.0,
-            leading: 12.0,
-            bottom: 0.0,
-            trailing: 12.0,
+        // A grouped card's heading and footnote follow the content edge,
+        // including under right-to-left layout. Plain panels keep flush titles.
+        let grouped = list_rows();
+        let side = if grouped { Space::L } else { Space::M };
+        let header = |t| {
+            let title = note(t);
+            if grouped {
+                title
+                    .secondary()
+                    .padding(day_spec::Insets::horizontal(side.points()))
+                    .any()
+            } else {
+                title.any()
+            }
         };
+        let footer_insets = day_spec::Insets::horizontal(side.points());
         match (self.title, self.footer) {
             (None, None) => card.build(cx),
-            (Some(t), None) => column((note(t), card))
+            (Some(t), None) => column((header(t), card))
                 .spacing(6.0)
                 .align(HAlign::Leading)
                 .build(cx),
@@ -210,7 +220,7 @@ impl<C: PieceSeq + 'static> Piece for FormSection<C> {
                 .align(HAlign::Leading)
                 .build(cx),
             (Some(t), Some(f)) => {
-                column((note(t), card, note(f).secondary().padding(footer_insets)))
+                column((header(t), card, note(f).secondary().padding(footer_insets)))
                     .spacing(6.0)
                     .align(HAlign::Leading)
                     .build(cx)

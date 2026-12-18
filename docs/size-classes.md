@@ -280,6 +280,37 @@ does not move the split off the hinge.
 | [iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | From iOS 27.1, on a foldable iPhone: the display's division region (`reservedRegionsOfKind:options:`, inactive regions included, so a device opened flat reports a fold that does not separate), and the hinge's status from a `UIHingeInteraction` for the posture. The fold separates while the region is active, while the device is half open, and while an active occlusion region hides part of the screen. A closed device runs the app on its outer screen, with no fold. Reported on each layout pass of the window and on each hinge update. |
 | every other toolkit | none: [`day::fold()`](https://docs.rs/day-app/latest/day/fn.fold.html) answers `None` |
 
+## Default spacing
+
+On iOS and macOS, a [`row`](https://docs.rs/day-pieces/latest/day_pieces/fn.row.html) or
+[`column`](https://docs.rs/day-pieces/latest/day_pieces/fn.column.html) leaves 8 points between ordinary
+views. A [`spacer`](https://docs.rs/day-pieces/latest/day_pieces/fn.spacer.html) takes at least 8 points
+and replaces the gaps on either side. In a column, neighboring labels sit closer
+together. The distance from a label to an image or divider follows the label’s
+current font size, even when it wraps. A padded or framed label counts as a box.
+Other platforms start with zero spacing.
+
+```rust
+column((
+    label(title).font(Font::Headline),
+    label(subtitle),
+    divider(),
+    label(description),
+))
+.align(HAlign::Leading)
+.padded()
+```
+
+Use [`.padded()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.padded)
+for the standard content inset (`Space::L`, currently 16 points on each edge).
+Set [`.spacing(0.0)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ColumnBuilder.html#tymethod.spacing)
+for flush edges, or pass a step or a distance for a uniform gap. Explicit spacing
+also lets a spacer shrink to zero. Wrapped rows use the ordinary horizontal gap
+and the line spacing you supply.
+
+A [`divider`](https://docs.rs/day-pieces/latest/day_pieces/fn.divider.html) takes one display pixel
+on iOS and one point at accessibility text sizes. On macOS it takes one point.
+
 ## Row fit policies
 
 A [`row`](https://docs.rs/day-pieces/latest/day_pieces/fn.row.html) keeps its children on one line no matter what. That is the right contract for a label

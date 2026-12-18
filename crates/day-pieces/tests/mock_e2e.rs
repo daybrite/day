@@ -2593,10 +2593,14 @@ fn composed_content_list_splits_on_a_separating_fold() {
         posture,
         separating,
     };
-    day_core::set_window_fold(
-        day_spec::WINDOW_NODE,
-        Some(fold(day_spec::FoldPosture::HalfOpened, true)),
-    );
+    // A native layout callback during a snapshot reports the hinge while the
+    // tree is already borrowed. Apply the report at the next safe point.
+    day_core::with_tree(|_| {
+        day_core::set_window_fold(
+            day_spec::WINDOW_NODE,
+            Some(fold(day_spec::FoldPosture::HalfOpened, true)),
+        );
+    });
     flush_sync();
     // The pair ends at the window's trailing edge, so its leading edge is 1000 - pair in.
     let list = 600.0 - (1000.0 - pair);

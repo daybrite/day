@@ -70,3 +70,11 @@ temporarily detaches and reattaches a host, hides a guarded host, pushes twice o
 different stacks in the same event, and releases an older host while a sibling still has
 two pages to pop. It sends the Activity to Home, changes the requested pages after Android
 saves the Activity, then returns and checks that both restored pages respond to Back.
+
+## Layout requests inside a layout pass
+
+`--test FixedLayout` builds two `DayFixed` containers and a group that gives its child new
+layout params each time it is measured, as Material's button group does. It places them the
+way Day does when a cover takes its size, from inside Android's layout pass, and checks that
+neither container is left waiting for a layout afterwards and that a view added and placed
+later is laid out. Without that, a list rebuilt in a sheet keeps a zero frame.

@@ -94,7 +94,7 @@ impl<P: Piece, F: Fn() -> P + 'static> Piece for DisclosureGroup<F> {
                 &(),
                 std::rc::Rc::new(StackLayout {
                     axis: Axis::Vertical,
-                    spacing: 0.0,
+                    spacing: Some(0.0),
                     align: CrossAlign::Leading,
                 }),
                 Flex::default(),

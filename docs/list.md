@@ -399,7 +399,7 @@ a row piece holds only its content: [`row((icon, label))`](https://docs.rs/day-p
 
 | Toolkit | Margins (top, sides) | Minimum height | Source |
 |---|---|---|---|
-| [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | a stock cell's top margin; the table's layout margins at the sides (16 or 20pt) | the height [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") fits a stock cell with one line of its default content configuration | measured from [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") at runtime |
+| [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | a stock cell's top margin and the table's side margins (16 or 20pt). Inset-grouped rows also respect the table's default separator inset | the height [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") fits a stock cell with one line of its default content configuration | measured from [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") at runtime |
 | [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | 8dp, 16dp | 56dp | Material one-line list item |
 | [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | 4pt, 8pt | 28pt | [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") table row |
 | [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") | 8px, 12px | 44px | Adwaita rich-list row |

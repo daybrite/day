@@ -38,6 +38,14 @@ pub trait Layout: 'static {
 
 /// The engine surface visible to `Layout` implementations.
 pub trait LayoutOps {
+    /// Preferred distance between ordinary stack children.
+    fn stack_spacing(&self) -> f64 {
+        0.0
+    }
+    /// Vertical spacing for a bare text child, using its current font.
+    fn label_spacing(&self, _child: RNode) -> Option<LabelSpacing> {
+        None
+    }
     /// Metrics for an eager row inside a grouped form section.
     fn grouped_row_metrics(&mut self) -> day_spec::RowMetrics;
     /// Update a grouped section's hairlines from the positions of its visible rows.
@@ -92,6 +100,16 @@ pub struct EngineCx<'a, B: Toolkit> {
 }
 
 impl<B: Toolkit> LayoutOps for EngineCx<'_, B> {
+    fn stack_spacing(&self) -> f64 {
+        self.tree.toolkit.stack_spacing()
+    }
+    fn label_spacing(&self, child: RNode) -> Option<LabelSpacing> {
+        let node = self.tree.node(child)?;
+        if node.kind != kinds::LABEL {
+            return None;
+        }
+        self.tree.toolkit.label_spacing(node.handle.as_ref()?)
+    }
     fn grouped_row_metrics(&mut self) -> day_spec::RowMetrics {
         self.tree.toolkit.grouped_row_metrics()
     }
@@ -685,15 +703,78 @@ impl CrossAlign {
     }
 }
 
+#[cfg(test)]
+mod stack_tests;
+
 /// Column/row negotiation (§7.2): rigid children first, remaining main-axis space divided
 /// among flexible children; `spacer()` is maximally flexible; group anchors expand inline.
 pub struct StackLayout {
     pub axis: Axis,
-    pub spacing: f64,
+    /// None uses the toolkit's preferred distances between neighboring views.
+    pub spacing: Option<f64>,
     pub align: CrossAlign,
 }
 
+// Keep the same gaps for negotiation, baseline offsets and placement.
+// Fixed spacing (including zero) needs no per-child storage or native queries.
+struct StackGaps {
+    fixed: f64,
+    between: Vec<f64>,
+    total: f64,
+    spacer_min: f64,
+}
+
+impl StackGaps {
+    fn after(&self, index: usize) -> f64 {
+        self.between.get(index).copied().unwrap_or(self.fixed)
+    }
+}
+
 impl StackLayout {
+    fn gaps(&self, cx: &dyn LayoutOps, kids: &[RNode]) -> StackGaps {
+        let count = kids.len().saturating_sub(1);
+        let gap = self.spacing.unwrap_or_else(|| cx.stack_spacing());
+        if self.spacing.is_some() || gap == 0.0 {
+            return StackGaps {
+                fixed: gap,
+                between: Vec::new(),
+                total: count as f64 * gap,
+                spacer_min: 0.0,
+            };
+        }
+        let mut between = Vec::with_capacity(count);
+        let mut prev_text: Option<LabelSpacing> = None;
+        let mut prev_spacer = false;
+        for (i, &kid) in kids.iter().enumerate() {
+            let spacer = cx.flex_of(kid).is_spacer;
+            let text = if self.axis == Axis::Vertical && count != 0 {
+                cx.label_spacing(kid)
+            } else {
+                None
+            };
+            if i > 0 {
+                between.push(if spacer || prev_spacer {
+                    0.0
+                } else {
+                    match (prev_text, text) {
+                        (Some(_), Some(next)) => next.after_text,
+                        (Some(prev), None) => prev.below,
+                        (None, Some(next)) => next.above,
+                        (None, None) => gap,
+                    }
+                });
+            }
+            prev_text = text;
+            prev_spacer = spacer;
+        }
+        StackGaps {
+            fixed: 0.0,
+            total: between.iter().sum(),
+            between,
+            spacer_min: gap,
+        }
+    }
+
     fn main(&self, s: Size) -> f64 {
         match self.axis {
             Axis::Vertical => s.height,
@@ -756,7 +837,14 @@ impl StackLayout {
         }
     }
 
-    fn negotiate(&self, cx: &mut dyn LayoutOps, kids: &[RNode], p: Proposal) -> Vec<Size> {
+    fn negotiate(
+        &self,
+        cx: &mut dyn LayoutOps,
+        kids: &[RNode],
+        p: Proposal,
+    ) -> (Vec<Size>, StackGaps) {
+        let gaps = self.gaps(cx, kids);
+        let mut spacing_total = gaps.total;
         let (main_p, cross_p) = self.split(p);
         let mut sizes = vec![Size::ZERO; kids.len()];
         let mut flex_idx = Vec::new();
@@ -765,6 +853,9 @@ impl StackLayout {
         for (i, &k) in kids.iter().enumerate() {
             let f = cx.flex_of(k);
             if self.grows_main(f) {
+                if f.is_spacer {
+                    spacing_total += gaps.spacer_min;
+                }
                 flex_idx.push(i);
             } else if self.yields_main(f) {
                 yield_idx.push(i);
@@ -781,7 +872,6 @@ impl StackLayout {
         // content (a capped message bubble, a long label) folds instead of spilling out of the
         // stack.
         if let Some(mp) = main_p {
-            let spacing_total = self.spacing * (kids.len().saturating_sub(1)) as f64;
             let available = (mp - spacing_total).max(0.0);
             if rigid_main > available {
                 let mut budget = available;
@@ -803,13 +893,11 @@ impl StackLayout {
         // Yielding children, in order, against what the rigid ones (and any yielding one before
         // them) left: a capped scroll shrinks before the button under it is pushed out.
         for &i in &yield_idx {
-            let spacing_total = self.spacing * (kids.len().saturating_sub(1)) as f64;
             let left = main_p.map(|mp| (mp - rigid_main - spacing_total).max(0.0));
             sizes[i] = cx.measure_child(kids[i], self.proposal(left, cross_p));
             rigid_main += self.main(sizes[i]);
         }
         if !flex_idx.is_empty() {
-            let spacing_total = self.spacing * (kids.len().saturating_sub(1)) as f64;
             match main_p {
                 Some(mp) => {
                     let remaining = (mp - rigid_main - spacing_total).max(0.0);
@@ -820,7 +908,7 @@ impl StackLayout {
                         let f = cx.flex_of(kids[i]);
                         let share = remaining * f.weight() / total;
                         sizes[i] = if f.is_spacer {
-                            self.mk(share, 0.0)
+                            self.mk(share + gaps.spacer_min, 0.0)
                         } else {
                             cx.measure_child(kids[i], self.proposal(Some(share), cross_p))
                         };
@@ -830,7 +918,7 @@ impl StackLayout {
                     for &i in &flex_idx {
                         let f = cx.flex_of(kids[i]);
                         sizes[i] = if f.is_spacer {
-                            Size::ZERO
+                            self.mk(gaps.spacer_min, 0.0)
                         } else {
                             cx.measure_child(kids[i], self.proposal(None, cross_p))
                         };
@@ -838,7 +926,7 @@ impl StackLayout {
                 }
             }
         }
-        sizes
+        (sizes, gaps)
     }
 
     /// Each child's first baseline at the size it settled on, or `None` where it has none
@@ -888,8 +976,8 @@ impl Layout for StackLayout {
             return Size::ZERO;
         }
         let (main_p, cross_p) = self.split(p);
-        let sizes = self.negotiate(cx, &kids, p);
-        let spacing_total = self.spacing * (kids.len() - 1) as f64;
+        let (sizes, gaps) = self.negotiate(cx, &kids, p);
+        let spacing_total = gaps.total;
         let has_flex = kids.iter().any(|&k| self.grows_main(cx.flex_of(k)));
         // A stack with a stretching child fills what it is offered, but never reports less
         // than its children need together (a `.min_width`, fixed-size pairs), so an overflow
@@ -923,7 +1011,7 @@ impl Layout for StackLayout {
         if kids.is_empty() {
             return None;
         }
-        let sizes = self.negotiate(cx, &kids, Proposal::exact(size));
+        let (sizes, gaps) = self.negotiate(cx, &kids, Proposal::exact(size));
         match self.axis {
             Axis::Horizontal => {
                 let baselines: Vec<Option<f64>> = kids
@@ -948,11 +1036,11 @@ impl Layout for StackLayout {
             }
             Axis::Vertical => {
                 let mut pos = 0.0;
-                for (&k, &s) in kids.iter().zip(&sizes) {
+                for (i, (&k, &s)) in kids.iter().zip(&sizes).enumerate() {
                     if let Some(b) = cx.baseline_of(k, s) {
                         return Some(pos + b);
                     }
-                    pos += self.main(s) + self.spacing;
+                    pos += self.main(s) + gaps.after(i);
                 }
                 None
             }
@@ -965,13 +1053,12 @@ impl Layout for StackLayout {
         if kids.is_empty() {
             return;
         }
-        let sizes = self.negotiate(cx, &kids, Proposal::exact(bounds.size));
+        let (sizes, gaps) = self.negotiate(cx, &kids, Proposal::exact(bounds.size));
         // The children's settled extent against what this stack was actually given: rigid
         // children are free to answer a shrink proposal with their natural size (native
         // buttons and labels routinely do), and then the tail of the stack lands offscreen
         // with every assertion still green. Say so, once, where a developer will see it.
-        let needed = sizes.iter().map(|&s| self.main(s)).sum::<f64>()
-            + self.spacing * (kids.len() - 1) as f64;
+        let needed = sizes.iter().map(|&s| self.main(s)).sum::<f64>() + gaps.total;
         let available = self.main(bounds.size);
         // A container with no extent is not overflowing, it is not laid out yet: the state a
         // native-owned surface is in until the backend reports its frame (a `cover` lays its
@@ -1003,7 +1090,7 @@ impl Layout for StackLayout {
                 Axis::Horizontal => Rect::new(pos, cross_off, s.width, s.height),
             };
             cx.place_child(k, rect);
-            pos += self.main(s) + self.spacing;
+            pos += self.main(s) + gaps.after(i);
         }
     }
 }
@@ -1016,7 +1103,7 @@ impl Layout for StackLayout {
 /// `spacer()` contributes nothing. RTL mirroring comes from `place_child`, the same as every
 /// layout.
 pub struct FlowLayout {
-    pub spacing: f64,
+    pub spacing: Option<f64>,
     /// Vertical gap between lines.
     pub run_spacing: f64,
     /// How children align within their own line (a line is as tall as its tallest child).
@@ -1045,7 +1132,7 @@ struct FlowPlan {
 impl FlowLayout {
     /// Pack natural sizes into lines under `max_w`. Unbounded → one line, the degenerate case
     /// that keeps a flow inside a horizontal scroll behaving like a plain row.
-    fn pack(&self, sizes: &[Size], max_w: Option<f64>) -> Vec<FlowLine> {
+    fn pack(spacing: f64, sizes: &[Size], max_w: Option<f64>) -> Vec<FlowLine> {
         let mut lines = Vec::new();
         let mut start = 0;
         let mut w = 0.0;
@@ -1054,7 +1141,7 @@ impl FlowLayout {
             let grown = if i == start {
                 s.width
             } else {
-                w + self.spacing + s.width
+                w + spacing + s.width
             };
             if i > start && max_w.is_some_and(|m| grown > m + 0.5) {
                 lines.push(FlowLine {
@@ -1083,7 +1170,7 @@ impl FlowLayout {
     /// Hand each line's leftover width to its growing children, by weight, and settle the
     /// line's height on what they measure at their new widths.
     fn grow_lines(
-        &self,
+        spacing: f64,
         cx: &mut dyn LayoutOps,
         kids: &[RNode],
         sizes: &mut [Size],
@@ -1108,7 +1195,7 @@ impl FlowLayout {
                 continue;
             }
             let used = sizes[range.clone()].iter().map(|s| s.width).sum::<f64>()
-                + self.spacing * (range.len() - 1) as f64;
+                + spacing * (range.len() - 1) as f64;
             let spare = (max_w - used).max(0.0);
             if spare <= 0.0 {
                 continue;
@@ -1135,12 +1222,13 @@ impl FlowLayout {
     /// Solve the flow for an available width: ragged lines at natural widths, or, under
     /// `uniform`, one column width for every cell with as many columns per line as fit.
     fn plan(&self, cx: &mut dyn LayoutOps, kids: &[RNode], max_w: Option<f64>) -> FlowPlan {
+        let spacing = self.spacing.unwrap_or_else(|| cx.stack_spacing());
         let natural = Self::natural_sizes(cx, kids);
         if !self.uniform {
-            let mut lines = self.pack(&natural, max_w);
+            let mut lines = Self::pack(spacing, &natural, max_w);
             let mut sizes = natural;
             if let Some(max_w) = max_w {
-                self.grow_lines(cx, kids, &mut sizes, &mut lines, max_w);
+                Self::grow_lines(spacing, cx, kids, &mut sizes, &mut lines, max_w);
             }
             return FlowPlan { sizes, lines };
         }
@@ -1150,7 +1238,7 @@ impl FlowLayout {
             // How many whole columns fit, counting the gutter between them; never zero, or a
             // window narrower than one cell would produce no lines at all.
             Some(m) if cell_w > 0.0 => {
-                (((m + self.spacing) / (cell_w + self.spacing)).floor() as usize).max(1)
+                (((m + spacing) / (cell_w + spacing)).floor() as usize).max(1)
             }
             // Unbounded (inside a horizontal scroll): one line, like a plain row.
             _ => kids.len().max(1),
@@ -1161,7 +1249,7 @@ impl FlowLayout {
         // last column.
         let col_w = match max_w {
             Some(m) if kids.iter().any(|&k| cx.flex_of(k).grow_w) => {
-                ((m - self.spacing * (cols - 1) as f64) / cols as f64).max(cell_w)
+                ((m - spacing * (cols - 1) as f64) / cols as f64).max(cell_w)
             }
             _ => cell_w,
         };
@@ -1201,6 +1289,7 @@ impl Layout for FlowLayout {
         if kids.is_empty() {
             return Size::ZERO;
         }
+        let spacing = self.spacing.unwrap_or_else(|| cx.stack_spacing());
         let plan = self.plan(cx, &kids, p.width);
         let height = plan.lines.iter().map(|l| l.height).sum::<f64>()
             + self.run_spacing * plan.lines.len().saturating_sub(1) as f64;
@@ -1208,7 +1297,7 @@ impl Layout for FlowLayout {
         // unbounded → the single packed line's own extent.
         let width = p.width.unwrap_or_else(|| {
             plan.sizes.iter().map(|s| s.width).sum::<f64>()
-                + self.spacing * plan.sizes.len().saturating_sub(1) as f64
+                + spacing * plan.sizes.len().saturating_sub(1) as f64
         });
         Size::new(width, height)
     }
@@ -1219,6 +1308,7 @@ impl Layout for FlowLayout {
         if kids.is_empty() {
             return;
         }
+        let spacing = self.spacing.unwrap_or_else(|| cx.stack_spacing());
         let plan = self.plan(cx, &kids, Some(bounds.size.width));
         let mut y = 0.0;
         for line in &plan.lines {
@@ -1227,7 +1317,7 @@ impl Layout for FlowLayout {
             for (&k, &s) in kids[range.clone()].iter().zip(&plan.sizes[range]) {
                 let dy = ((line.height - s.height) * self.align.fraction()).max(0.0);
                 cx.place_child(k, Rect::new(x, y + dy, s.width, s.height));
-                x += s.width + self.spacing;
+                x += s.width + spacing;
             }
             y += line.height + self.run_spacing;
         }

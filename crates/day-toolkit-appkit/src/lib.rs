@@ -13263,6 +13263,18 @@ impl Toolkit for AppKit {
         content_of(parent).addSubview(child);
     }
 
+    fn stack_spacing(&self) -> f64 {
+        8.0
+    }
+
+    fn label_spacing(&self, h: &Handle) -> Option<day_spec::LabelSpacing> {
+        let font = h.downcast_ref::<NSTextField>()?.font()?;
+        Some(day_spec::LabelSpacing::from_em(
+            font.pointSize(),
+            font.leading(),
+        ))
+    }
+
     fn measure(&mut self, h: &Handle, kind: PieceKind, p: Proposal) -> Size {
         match kind {
             kinds::LABEL => {
@@ -13307,7 +13319,7 @@ impl Toolkit for AppKit {
                     s.height.max(22.0).ceil(),
                 )
             }
-            kinds::DIVIDER => Size::new(p.width.unwrap_or(0.0), 5.0),
+            kinds::DIVIDER => Size::new(p.width.unwrap_or(0.0), 1.0),
             // The stack's own fitting size, at least a table row's 28pt; the words truncate to
             // the row's width.
             kinds::LIST_ITEM => {

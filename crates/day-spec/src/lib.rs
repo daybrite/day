@@ -10033,6 +10033,31 @@ pub struct RowMetrics {
     pub min_height: f64,
 }
 
+/// Vertical distances around a label in a stack with automatic spacing.
+/// All distances are in points and refer to the edges of the label's line box.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LabelSpacing {
+    /// Gap from an ordinary view to this label.
+    pub above: f64,
+    /// Gap from this label to an ordinary view.
+    pub below: f64,
+    /// Gap from another label to this label.
+    pub after_text: f64,
+}
+
+impl LabelSpacing {
+    /// Approximate SwiftUI's optical spacing around system text. On both Apple
+    /// platforms the air above and below a line is about 3/8 and 5/8 of an em.
+    /// Using the current font keeps a wrapped paragraph from multiplying the gap.
+    pub fn from_em(points: f64, after_text: f64) -> Self {
+        Self {
+            above: points * 0.375,
+            below: points * 0.625,
+            after_text: after_text.max(0.0),
+        }
+    }
+}
+
 pub trait Toolkit: Sized + 'static {
     // `'static` so a handle clone can cross the object-safe TreeOps boundary boxed as `Any`
     // (`node_handle_any`, the tweaks door, docs/tweaks.md).
@@ -10183,6 +10208,15 @@ pub trait Toolkit: Sized + 'static {
     // every backend whose bars overlay the content (AppKit, GTK, UIKit, Android, XAML, DOM).
     fn scroll_bar_inset(&mut self, _h: &Self::Handle, _vertical: bool) -> f64 {
         0.0
+    }
+    /// Default distance between neighbors in a row or column. A flexible
+    /// spacer takes this much room itself instead of adding two gaps.
+    fn stack_spacing(&self) -> f64 {
+        0.0
+    }
+    /// Override the default vertical gap at an unboxed label's edges.
+    fn label_spacing(&self, _label: &Self::Handle) -> Option<LabelSpacing> {
+        None
     }
     /// Insets and minimum for a composed grouped row. Only used by grouped forms.
     /// The default preserves the historical compact section geometry.

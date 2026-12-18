@@ -41,23 +41,24 @@ pub enum VAlign {
 #[must_use]
 pub struct Column<C: PieceSeq> {
     children: C,
-    spacing: f64,
+    spacing: Option<f64>,
     align: CrossAlign,
 }
 
 pub fn column<C: PieceSeq>(children: C) -> Column<C> {
     Column {
         children,
-        spacing: 0.0,
+        spacing: None,
         align: CrossAlign::Center,
     }
 }
 
 #[day_macros::builder(ColumnBuilder)]
 impl<C: PieceSeq> Column<C> {
-    /// The gap between children: a [`Space`](crate::Space) step or points.
+    /// Fix the gap between children at a [`Space`](crate::Space) step or points.
+    /// Omit to use the platform default. Zero places children flush.
     pub fn spacing(mut self, s: impl Into<f64>) -> Self {
-        self.spacing = s.into();
+        self.spacing = Some(s.into());
         self
     }
     pub fn align(mut self, a: HAlign) -> Self {
@@ -128,7 +129,7 @@ pub enum RowFit {
 #[must_use]
 pub struct Row<C: PieceSeq> {
     children: C,
-    spacing: f64,
+    spacing: Option<f64>,
     align: CrossAlign,
     fit: RowFit,
 }
@@ -136,7 +137,7 @@ pub struct Row<C: PieceSeq> {
 pub fn row<C: PieceSeq>(children: C) -> Row<C> {
     Row {
         children,
-        spacing: 0.0,
+        spacing: None,
         align: CrossAlign::Center,
         fit: RowFit::Clip,
     }
@@ -144,9 +145,10 @@ pub fn row<C: PieceSeq>(children: C) -> Row<C> {
 
 #[day_macros::builder(RowBuilder)]
 impl<C: PieceSeq> Row<C> {
-    /// The gap between children: a [`Space`](crate::Space) step or points.
+    /// Fix the gap between children at a [`Space`](crate::Space) step or points.
+    /// Omit to use the platform default. Zero places children flush.
     pub fn spacing(mut self, s: impl Into<f64>) -> Self {
-        self.spacing = s.into();
+        self.spacing = Some(s.into());
         self
     }
     pub fn align(mut self, a: VAlign) -> Self {
@@ -340,7 +342,7 @@ impl<C: PieceSeq> Piece for GridRow<C> {
         let node = cx.layout_only(
             Rc::new(StackLayout {
                 axis: Axis::Horizontal,
-                spacing: 0.0,
+                spacing: Some(0.0),
                 align: self.valign.unwrap_or_default(),
             }),
             Flex {
@@ -861,6 +863,52 @@ pub(crate) mod conformance {
             relative_to: Some(relative_to.into()),
             ..Default::default()
         }
+    }
+
+    /// Automatic gaps use the toolkit's ordinary spacing and text metrics.
+    #[day_macros::test(day_core)]
+    fn automatic_stack_spacing() -> Case {
+        Case::new()
+            .proves_duty("stack_spacing")
+            .proves_duty("label_spacing")
+            .page(|| {
+                let blue = Color::rgb(0.0, 0.0, 1.0);
+                column((
+                    row((
+                        block(blue, day_core::id!(first), 20.0, 10.0),
+                        block(blue, day_core::id!(second), 20.0, 10.0),
+                    )),
+                    block(blue, day_core::id!(box_top), 20.0, 10.0),
+                    block(blue, day_core::id!(box_bottom), 20.0, 10.0),
+                    label("Hg").id(day_core::id!(first_label)),
+                    label("Hg").id(day_core::id!(second_label)),
+                ))
+                .align(HAlign::Leading)
+            })
+            .drive(|d: Drive| async move {
+                let apple = matches!(day_core::toolkit_key(), Some("appkit" | "uikit"));
+                let gap = if apple { 8.0 } else { 0.0 };
+                d.assert_frame("second", at("first", Some(20.0 + gap), None))
+                    .await?;
+                d.assert_frame("box_bottom", at("box_top", None, Some(10.0 + gap)))
+                    .await?;
+                if apple {
+                    let frame = |id: &str| {
+                        day_core::with_tree(|tree| {
+                            tree.node_frame(tree.find_by_id(id).unwrap()).unwrap()
+                        })
+                    };
+                    let first = frame("first_label");
+                    let above = first.origin.y - frame("box_bottom").origin.y - 10.0;
+                    let leading =
+                        frame("second_label").origin.y - first.origin.y - first.size.height;
+                    d.check(
+                        above > leading && leading >= -0.01,
+                        "labels keep tighter leading than a label below a box",
+                    )?;
+                }
+                Ok(())
+            })
     }
 
     /// A column stacks its children with the spacing it is given.
