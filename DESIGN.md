@@ -5536,7 +5536,8 @@ command tree with flags and descriptions for agent consumption).
 > **Status: shipped leaner.** The CLI kept the small set — `clap` v4 (derive), `anstream` for
 > terminal color, `inquire` for the interactive `day new`, `serde` + **`serde_norway`** for
 > YAML (DP-14's resolution held) — and skipped the rest of the designed stack: no `indicatif`,
-> `miette`, `tracing`, or `tokio`; progress is plain line output, errors are typed enums with
+> `miette`, `tracing`, or `tokio`; progress is status lines plus, in a terminal, a live
+> progress panel drawn by `day-cli/src/progress.rs` (§16.3), errors are typed enums with
 > exit codes (usage 2, build 4, script/assertion 5, signing 6), and processes are
 > `std::process` with a signal module that tears down launched sessions and their log pipes
 > (`day stop`; Ctrl-C kills the process group). The designed per-OS Job-Object/process-group
@@ -5577,6 +5578,25 @@ paths are not shown in CLI help.
 > (the short alias)/`--log-file` and the full event vocabulary below were not built — the `result`
 > event and stable exit codes were, and `day metadata --json` / `day help` cover machine
 > discovery. The design below remains the target shape for a future `day daemon`.
+>
+> When stderr is a terminal and `--verbose` is off, the slow steps of `day build`, `day launch`
+> and `day pack` draw a live two-row progress panel under the status lines
+> (`day-cli/src/progress.rs`). The first row holds the step, a bar and its elapsed time; the
+> second, dimmed, says what the tool is doing (the crates in flight, the xcodebuild action,
+> cargo's index fetches and download summary while it resolves a cold graph), and adds how long
+> one detail has stood once it holds for ten seconds, so a long last crate or link is visibly
+> alive. cargo's unit count and git's object count fill the bar in a sunrise gradient (24-bit
+> color where the terminal has it, the 256-color cube otherwise) and add an estimate of the time
+> left; uncounted steps sweep a beam instead. cargo's units are very unequal (on a cold
+> Day-Showcase build 90% of them are done at roughly 40–65% of the time), so the estimate maps
+> the unit share through a curve measured on cold builds, counts down while the count stands
+> still, and the bar shows the share of time rather than of units. Each step that drew the panel
+> leaves one summary line (`Compiled 513 build units in 2:39`). The steps covered are the clone
+> under `launch --git`, dependency resolution (`cargo metadata`), cargo builds, xcodebuild, and
+> gradle. cargo is told to write its progress frames into the pipe
+> (`CARGO_TERM_PROGRESS_WHEN=always`); day reads them and keeps them out of the captured output.
+> Anywhere else (CI, a pipe, an editor's output pane, a dumb terminal) nothing is drawn and the
+> output is unchanged.
 
 ```
 --project <dir>          # default: nearest ancestor with Day.toml
@@ -6700,8 +6720,9 @@ manifest through `day metadata --json` (a versioned envelope), never by parsing 
   (exported by `day build`) wins, then `command -v day`, then the standard install locations
   (`~/.cargo/bin`, Homebrew, `/usr/local/bin`), with a named error rather than sh's bare
   `day: command not found`. `day build` runs the cargo half itself before invoking xcodebuild
-  (2026-09), so cargo's output streams to the terminal as it compiles (live under `--verbose`,
-  captured and shown on failure otherwise); the phase's own cargo run then finds everything
+  (2026-09), so cargo's progress reaches the terminal as it compiles (live under `--verbose`;
+  otherwise captured and shown on failure, with the progress panel of §16.3 counting its units
+  in a terminal); the phase's own cargo run then finds everything
   fresh. xcodebuild holds a script phase's output until the phase ends — measured, with and
   without `-verbose` — so output routed through the phase could only ever arrive as one burst.
   It exists because a build started from the Xcode GUI runs on

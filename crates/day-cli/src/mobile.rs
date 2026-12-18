@@ -42,7 +42,17 @@ pub(crate) fn rustup_cargo() -> Result<(PathBuf, PathBuf), String> {
 /// narration is the content. The deadline exists because the same tools wait forever for a
 /// device that stopped answering (ops.rs `INSTALL_TIMEOUT/LAUNCH_TIMEOUT`).
 pub(crate) fn run_quiet(cmd: &mut Command, what: &str, limit: Duration) -> Result<(), String> {
-    let out = crate::ops::run_capture_within(cmd, what, limit)?;
+    run_quiet_watched(cmd, what, limit, None)
+}
+
+/// [`run_quiet`] that also feeds the progress panel ([`crate::progress`]) when `watch` is given.
+pub(crate) fn run_quiet_watched(
+    cmd: &mut Command,
+    what: &str,
+    limit: Duration,
+    watch: Option<crate::progress::Watch>,
+) -> Result<(), String> {
+    let out = crate::ops::run_capture_watched(cmd, what, limit, watch)?;
     if out.status.success() {
         return Ok(());
     }
@@ -660,7 +670,12 @@ fn cargo_ahead_of_xcodebuild(
         "Compiling",
         &format!("{target_dir_name} (cargo, {})", triples.join(" + ")),
     );
-    let run = |cmd: &mut Command, what: &str| run_quiet(cmd, what, crate::ops::BUILD_TIMEOUT);
+    // The longest quiet stretch of a first build: the progress panel counts cargo's units.
+    let task = crate::progress::task(crate::progress::Step::Compile);
+    let watch = task.watch();
+    let run = |cmd: &mut Command, what: &str| {
+        run_quiet_watched(cmd, what, crate::ops::BUILD_TIMEOUT, watch)
+    };
     cargo_apple_staticlibs(
         project,
         profile,
@@ -880,7 +895,8 @@ pub fn build_macos_xcode(
         cmd.arg(setting);
     }
     cmd.arg("build");
-    let out = crate::ops::run_capture(&mut cmd, "xcodebuild")?;
+    let out =
+        crate::progress::task(crate::progress::Step::Xcode).capture(&mut cmd, "xcodebuild")?;
     if !out.status.success() {
         return Err(format!("xcodebuild failed:\n{}", diagnose_xcodebuild(&out)));
     }
@@ -1519,7 +1535,7 @@ pub fn build_ios_for(
         cmd.arg("build");
         // Capture for the stale-bundle retry + failure distillation below; `run_capture` also
         // forwards the raw build log live under `--verbose`.
-        crate::ops::run_capture(&mut cmd, "xcodebuild")
+        crate::progress::task(crate::progress::Step::Xcode).capture(&mut cmd, "xcodebuild")
     };
     let mut out = xcodebuild()?;
     if !out.status.success() && is_stale_bundle_failure(&out) {
@@ -3074,7 +3090,12 @@ pub fn build_android(
     // job past the build ceiling.
     let mut attempt = 1;
     let out = loop {
-        let out = crate::ops::run_capture_within(&mut cmd, "gradle", crate::ops::BUILD_TIMEOUT)?;
+        let out = crate::ops::run_capture_watched(
+            &mut cmd,
+            "gradle",
+            crate::ops::BUILD_TIMEOUT,
+            crate::progress::task(crate::progress::Step::Gradle).watch(),
+        )?;
         let failed_fetching = !out.status.success()
             && gradle_repository_hiccup(&format!(
                 "{}{}",

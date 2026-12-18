@@ -170,6 +170,13 @@ pub(crate) struct Cli {
     /// Show output from build tools and other subprocesses (also `DAY_VERBOSE=1`)
     #[arg(long, global = true)]
     verbose: bool,
+    /// Draw the live progress panel during slow steps even outside an interactive terminal or in
+    /// CI (also `DAY_PROGRESS=1`; by default it is drawn in an interactive terminal outside CI)
+    #[arg(long, global = true, overrides_with = "no_progress")]
+    progress: bool,
+    /// Never draw the live progress panel (also `DAY_PROGRESS=0`)
+    #[arg(long, global = true, overrides_with = "progress")]
+    no_progress: bool,
     /// Build this flavor of the app: the overrides in `Day-<FLAVOR>.toml` (also `DAY_FLAVOR`)
     #[arg(long, global = true, value_name = "FLAVOR")]
     flavor: Option<String>,
@@ -1380,6 +1387,20 @@ pub fn run(snap_scrubbed: &[String]) -> i32 {
         cli.verbose = matches!(std::env::var("DAY_VERBOSE").as_deref(), Ok("1" | "true"));
     }
     crate::ops::set_verbose(cli.verbose);
+    // `--progress`/`--no-progress`, the later one winning; `DAY_PROGRESS` ("1"/"true",
+    // "0"/"false") when neither is given; otherwise progress.rs decides from the terminal and the
+    // CI variables.
+    crate::progress::force(if cli.progress {
+        Some(true)
+    } else if cli.no_progress {
+        Some(false)
+    } else {
+        match std::env::var("DAY_PROGRESS").as_deref() {
+            Ok("1" | "true") => Some(true),
+            Ok("0" | "false") => Some(false),
+            _ => None,
+        }
+    });
     if cli.verbose && !snap_scrubbed.is_empty() {
         crate::ops::status(
             "Environment",

@@ -402,7 +402,10 @@ fn cargo_metadata_inner(
     if let Some(platform) = platform {
         cmd.args(["--filter-platform", platform]);
     }
-    let out = cmd.output().map_err(|e| format!("cargo metadata: {e}"))?;
+    // On a machine that has never built a Day app, this is where cargo downloads every crate and
+    // git source in the graph, so it runs under the progress panel.
+    let out = crate::progress::output(&mut cmd, crate::progress::Step::Resolve)
+        .map_err(|e| format!("cargo metadata: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "cargo metadata failed: {}",

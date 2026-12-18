@@ -113,7 +113,7 @@ pub(crate) fn missing_rust_targets(installed: &str, wanted: &[&str]) -> Vec<Stri
 }
 
 pub fn status(prefix: &str, msg: &str) {
-    anstream::eprintln!("{HEADER}{prefix:>12}{HEADER:#} {msg}");
+    crate::progress::above(|| anstream::eprintln!("{HEADER}{prefix:>12}{HEADER:#} {msg}"));
 }
 
 /// `--verbose` (global flag): forward every sub-command's raw stdout/stderr to the terminal as it
@@ -237,6 +237,36 @@ pub fn scrub_snap_env() -> Vec<String> {
         .map(|(name, _)| name)
         .filter(|name| !name.ends_with(SNAP_ORIG_SUFFIX))
         .collect()
+}
+
+/// Whether this process runs in a CI job, by the variables CI services set. `CI` is the common
+/// one (GitHub Actions, GitLab, Travis, Buildkite, Bitbucket and most others set it); `CI=false`
+/// or `CI=0` says "not CI" outright. For the services that don't set it there are their own
+/// names: Azure Pipelines' `TF_BUILD`, Jenkins' `JENKINS_URL` and `BUILD_NUMBER`, and
+/// `TEAMCITY_VERSION`.
+pub fn ci() -> bool {
+    ci_in(|name| std::env::var(name).ok())
+}
+
+/// [`ci`] over the variables `var` reads.
+fn ci_in(var: impl Fn(&str) -> Option<String>) -> bool {
+    match var("CI").as_deref() {
+        Some("false" | "0") => false,
+        Some(v) if !v.is_empty() => true,
+        _ => [
+            "GITHUB_ACTIONS",
+            "CONTINUOUS_INTEGRATION",
+            "BUILD_NUMBER",
+            "TF_BUILD",
+            "JENKINS_URL",
+            "TEAMCITY_VERSION",
+            "GITLAB_CI",
+            "BUILDKITE",
+            "CIRCLECI",
+        ]
+        .into_iter()
+        .any(|name| var(name).is_some_and(|v| !v.is_empty())),
+    }
 }
 
 /// Whether this process runs inside a GitHub Actions job. The documented signal is
@@ -400,9 +430,37 @@ pub(crate) fn run_capture_within(
     what: &str,
     limit: Duration,
 ) -> Result<std::process::Output, String> {
-    fn tee(src: &mut impl Read, forward: bool) -> Vec<u8> {
+    run_capture_watched(cmd, what, limit, None)
+}
+
+/// [`run_capture_within`] that also hands the tool's output to the live progress panel
+/// ([`crate::progress`]) when `watch` is given. Each line and each `\r`-ended redraw frame goes to
+/// [`crate::progress::read`]; the frames are left out of the captured output, which then reads
+/// as the tool's log would without a terminal.
+pub(crate) fn run_capture_watched(
+    cmd: &mut Command,
+    what: &str,
+    limit: Duration,
+    watch: Option<crate::progress::Watch>,
+) -> Result<std::process::Output, String> {
+    fn tee(
+        src: &mut impl Read,
+        forward: bool,
+        watch: Option<crate::progress::Watch>,
+        stderr: bool,
+    ) -> Vec<u8> {
         let mut collected = Vec::new();
         let mut chunk = [0u8; 8192];
+        let mut splitter = crate::progress::Splitter::default();
+        let keep = |text: &[u8], frame: bool, collected: &mut Vec<u8>| {
+            if let Some(watch) = watch {
+                crate::progress::read(watch, text, frame, stderr);
+            }
+            if !frame {
+                collected.extend_from_slice(text);
+                collected.push(b'\n');
+            }
+        };
         while let Ok(n) = src.read(&mut chunk) {
             if n == 0 {
                 break;
@@ -412,11 +470,21 @@ pub(crate) fn run_capture_within(
                 let _ = w.write_all(&chunk[..n]);
                 let _ = w.flush();
             }
-            collected.extend_from_slice(&chunk[..n]);
+            if watch.is_some() {
+                splitter.feed(&chunk[..n], &mut |t, f| keep(t, f, &mut collected));
+            } else {
+                collected.extend_from_slice(&chunk[..n]);
+            }
+        }
+        if watch.is_some() {
+            splitter.finish(&mut |t, f| keep(t, f, &mut collected));
         }
         collected
     }
     use std::io::{Read, Write};
+    if let Some(watch) = watch {
+        crate::progress::prepare(cmd, watch);
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -427,8 +495,8 @@ pub(crate) fn run_capture_within(
     let mut child_err = child.stderr.take().expect("stderr was piped");
     // The same byte-chunk tee as `run_capture`, on a thread per stream; killing the child
     // closes the pipes, which is what lets the reads (and the join below) finish.
-    let out_reader = std::thread::spawn(move || tee(&mut child_out, forward));
-    let err_reader = std::thread::spawn(move || tee(&mut child_err, forward));
+    let out_reader = std::thread::spawn(move || tee(&mut child_out, forward, watch, false));
+    let err_reader = std::thread::spawn(move || tee(&mut child_err, forward, watch, true));
     let deadline = Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
@@ -445,11 +513,15 @@ pub(crate) fn run_capture_within(
         }
         std::thread::sleep(POLL);
     };
-    Ok(std::process::Output {
+    let output = std::process::Output {
         status,
         stdout: out_reader.join().unwrap_or_default(),
         stderr: err_reader.join().unwrap_or_default(),
-    })
+    };
+    if let Some(watch) = watch {
+        crate::progress::finished(watch, status.success());
+    }
+    Ok(output)
 }
 
 /// The one wording for a tool that hit its deadline, naming the tool so the reader knows what
@@ -890,7 +962,17 @@ fn build_native(
                 }
             }
             status("Building", &format!("{} ({})", target.name, profile));
-            let out = cmd.status().map_err(|e| format!("cargo: {e}"))?;
+            // cargo's output reaches the terminal either way. Under the progress panel it is
+            // printed above the panel, which counts cargo's units in place of cargo's own bar.
+            let task = crate::progress::task(crate::progress::Step::Compile);
+            let out = match task.watch() {
+                Some(watch) => {
+                    run_capture_watched(&mut cmd, "cargo", BUILD_TIMEOUT, Some(watch.echoed()))?
+                        .status
+                }
+                None => cmd.status().map_err(|e| format!("cargo: {e}"))?,
+            };
+            drop(task);
             if !out.success() {
                 return Err(format!("cargo build failed for {}", target.name));
             }
@@ -2323,5 +2405,35 @@ mod snap_env_tests {
                 edit("LD_LIBRARY_PATH", Some("/opt/lib")),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod ci_tests {
+    use super::ci_in;
+
+    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    #[test]
+    fn ci_is_read_from_the_services_variables() {
+        assert!(!ci_in(env(&[])));
+        assert!(ci_in(env(&[("CI", "true")])));
+        assert!(ci_in(env(&[("CI", "1")])));
+        assert!(ci_in(env(&[("TF_BUILD", "True")])));
+        assert!(ci_in(env(&[("GITHUB_ACTIONS", "true")])));
+        // An explicit `CI=false` wins over a service's own variable; an empty one says nothing.
+        assert!(!ci_in(env(&[
+            ("CI", "false"),
+            ("JENKINS_URL", "http://ci")
+        ])));
+        assert!(!ci_in(env(&[("CI", "0")])));
+        assert!(!ci_in(env(&[("CI", ""), ("BUILD_NUMBER", "")])));
     }
 }

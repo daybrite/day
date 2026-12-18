@@ -332,17 +332,21 @@ fn clone(dest: &Path, spec: &Spec) -> Result<(), CliError> {
         std::fs::create_dir_all(parent)
             .map_err(|e| CliError::failure(format!("{}: {e}", parent.display())))?;
     }
-    let cloned = run_capture(
-        Command::new("git")
-            // Day captures git's output, so a credential prompt would be an invisible hang: the
-            // terminal sits there with nothing on it and no way to know what it wants. Fail fast
-            // instead and say what to do about it.
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(["clone", &spec.url])
-            .arg(dest),
-        "git clone",
-    )
-    .map_err(CliError::failure)?;
+    let mut cmd = Command::new("git");
+    // Day captures git's output, so a credential prompt would be an invisible hang: the
+    // terminal sits there with nothing on it and no way to know what it wants. Fail fast
+    // instead and say what to do about it.
+    cmd.env("GIT_TERMINAL_PROMPT", "0").arg("clone");
+    // git reports its counts into a pipe only when asked, and the progress panel reads them.
+    let task = crate::progress::task(crate::progress::Step::Clone);
+    if task.watch().is_some() {
+        cmd.arg("--progress");
+    }
+    cmd.arg(&spec.url).arg(dest);
+    let cloned = task
+        .capture(&mut cmd, "git clone")
+        .map_err(CliError::failure)?;
+    drop(task);
     if !cloned.status.success() {
         // A half-written tree would be mistaken for a checkout by the next run, which would then
         // try to fetch inside it and report something unrelated to the real failure.

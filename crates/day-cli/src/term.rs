@@ -33,7 +33,8 @@ const fn fg(color: AnsiColor) -> Style {
 // background. Keep body text unstyled and errors/successes in their familiar semantic colors.
 const SUN: Style = fg(AnsiColor::BrightYellow).bold();
 const SKY_BOLD: Style = fg(AnsiColor::BrightCyan).bold();
-const SKY: Style = fg(AnsiColor::Cyan);
+/// Values in progress output: elapsed times (src/progress.rs).
+pub const SKY: Style = fg(AnsiColor::Cyan);
 
 /// Day's help and usage palette, inherited by every subcommand. Clap handles color detection.
 pub const fn help_styles() -> clap::builder::Styles {

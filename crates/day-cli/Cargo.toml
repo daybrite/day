@@ -26,6 +26,12 @@ clap = { version = "4.6", features = ["derive", "wrap_help"] }
 # consoles). Both are already in the tree via clap, so naming them adds no new compiled crates.
 anstyle = "1"
 anstream = "1"
+# The live progress line's width (src/progress.rs), so it never wraps. Already compiled for
+# clap's `wrap_help`.
+terminal_size = "0.4"
+# The progress panel's 24-bit color check and the Windows console's escape-sequence switch
+# (src/progress.rs). Already compiled for anstream.
+anstyle-query = "1"
 # Interactive `day new` prompts (src/interactive.rs): text input, single-select, and checkbox
 # multi-select (arrow keys / space to toggle / type-to-filter). inquire renders to stderr, so
 # stdout stays clean for `--format json` result events.

@@ -246,6 +246,21 @@ Linux, `%LOCALAPPDATA%\day\cache` on Windows). Every run prints the path:
    Launching macos-appkit
 ```
 
+The first run downloads and compiles every dependency, which takes a few minutes. In a terminal,
+a two-line progress panel under the status lines shows the current step and how long it has
+taken, with what the tool is working on beneath. While git clones or cargo compiles, the bar fills
+and the panel counts the work done and estimates how long is left; when one crate or the final
+link holds the build for a while, the second line shows how long it has been at it:
+
+```text
+   Compiling ━━━━━━━━━━━━━━━━━━━━━━━━━━╸─────────────  65%  448/513  1:04  about 40 s left
+             day-piece-webview · day-piece-lottie · day-showcase
+```
+
+Each step that finishes leaves one line behind, such as
+`Compiled 513 build units in 2:39`. The panel isn't drawn when the output goes to a file or a
+pipe, or under `--verbose`, which prints each tool's full output instead.
+
 That path is a working checkout, so `cd` there and start editing. The build tree lives inside it,
 which is why the second run is an incremental compile rather than a fresh one. A later run
 fetches and fast-forwards; once you've edited or committed in the checkout, it stops updating and

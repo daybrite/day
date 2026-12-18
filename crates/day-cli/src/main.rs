@@ -41,6 +41,7 @@ mod patch;
 mod permissions;
 mod pieces;
 mod plist;
+mod progress;
 mod provenance;
 mod rebuild;
 mod resources;

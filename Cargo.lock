@@ -494,6 +494,7 @@ version = "0.8.4"
 dependencies = [
  "anstream",
  "anstyle",
+ "anstyle-query",
  "clap",
  "day-build",
  "day-fonts",
@@ -514,6 +515,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "shlex",
+ "terminal_size",
  "toml",
  "toml_edit",
  "ureq",

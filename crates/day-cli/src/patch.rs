@@ -2005,10 +2005,10 @@ fn table_checkouts(config: &Path) -> Vec<PathBuf> {
 fn resolve_and_verify(project: &Project) -> Result<(), String> {
     let mut cmd = Command::new("cargo");
     apply_day_src(&mut cmd);
-    let out = cmd
-        .current_dir(&project.root)
-        .args(["metadata", "--format-version", "1", "--all-features"])
-        .output()
+    cmd.current_dir(&project.root)
+        .args(["metadata", "--format-version", "1", "--all-features"]);
+    // The first resolution of a fresh checkout downloads the whole graph.
+    let out = crate::progress::output(&mut cmd, crate::progress::Step::Resolve)
         .map_err(|e| format!("cargo metadata: {e}"))?;
     if !out.status.success() {
         // Resolution itself failing is the build's problem to report, with cargo's own words.
