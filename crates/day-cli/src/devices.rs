@@ -29,6 +29,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -901,17 +902,15 @@ pub fn boot(target: &str, spec: &BootSpec<'_>) -> Result<i32, CliError> {
             // port, and the two then fight over the app, the screenshots and the adb default
             // device. Held only for the wait below: dropping it does not stop the emulator.
             let mut started: Option<std::process::Child> = None;
-            let running = android_serials()
-                .into_iter()
-                .find(|s| avd_of_serial(s).as_deref() == Some(avd.as_str()));
-            let serial = if let Some(s) = running {
+            let serials = android_serials()?;
+            let serial = if let Some(s) = running_avd(&serials, &avd)? {
                 crate::ops::status("Found", &format!("emulator {avd} already up as {s}"));
                 s
             } else {
                 // A fixed console port, so the serial is known before the emulator exists.
                 // Discovering it afterwards means diffing `adb devices`, which races every
                 // other emulator on the machine, and a developer's Mac usually has one.
-                let port = free_emulator_port();
+                let port = free_emulator_port(&serials);
                 let serial = format!("emulator-{port}");
                 crate::ops::status("Booting", &format!("emulator {avd} as {serial}"));
                 started = Some(spawn_emulator(&avd, port, spec.headless, false)?);
@@ -921,7 +920,13 @@ pub fn boot(target: &str, spec: &BootSpec<'_>) -> Result<i32, CliError> {
             // caller did not ask for one. The alternative is rotating a device that is not there
             // and reporting a race as a failure.
             if spec.wait || spec.orientation.is_some() {
-                wait_for_android_boot(&serial, 600, &avd, started.as_mut())?;
+                wait_for_android_boot(
+                    &day_toolchain::adb_bin(),
+                    &serial,
+                    ANDROID_BOOT_TIMEOUT,
+                    &avd,
+                    started.as_mut(),
+                )?;
                 // Straight after boot, before anything is installed: the minutes that follow are
                 // when SystemUI misses its deadlines, and a dialog raised then stays on screen
                 // (mobile.rs `quiet_system_dialogs`).
@@ -1062,14 +1067,11 @@ pub fn shutdown(target: &str, id: &str) -> Result<i32, CliError> {
             // AVD name `boot` takes. An editor holds a serial (that is what `--android-device`
             // selects) while a person at a terminal thinks in AVD names, and a serial is not even
             // stable across boots, since the console port slides when one is taken.
-            let serials = android_serials();
+            let serials = android_serials()?;
             let serial = if serials.iter().any(|s| s == id) {
                 id.to_string()
-            } else if let Some(s) = serials
-                .iter()
-                .find(|s| avd_of_serial(s).as_deref() == Some(id))
-            {
-                s.clone()
+            } else if let Some(s) = running_avd(&serials, id)? {
+                s
             } else {
                 // Nothing running under either name is the state that was asked for.
                 crate::ops::status("Found", &format!("no running emulator for {id}"));
@@ -1097,7 +1099,7 @@ pub fn shutdown(target: &str, id: &str) -> Result<i32, CliError> {
             // rather than an emulator that is on its way out; the same reason `boot --wait`
             // exists, at a scale that costs seconds rather than minutes.
             for _ in 0..40 {
-                if !android_serials().contains(&serial) {
+                if !android_serials()?.contains(&serial) {
                     return Ok(0);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
@@ -1759,22 +1761,51 @@ fn cmdline_tool(name: &str) -> String {
     exe
 }
 
-/// Serials `adb` currently lists, in any state.
-fn android_serials() -> Vec<String> {
-    Command::new(day_toolchain::adb_bin())
-        .arg("devices")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map_or_default(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .skip(1)
-                .filter_map(|l| l.split_whitespace().next())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
+const ADB_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const ANDROID_BOOT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Read a short ADB reply. A successful empty property is distinct from a missing reply.
+fn adb_query(cmd: &mut Command, what: &str, limit: Duration) -> Result<String, CliError> {
+    if limit.is_zero() {
+        return Err(CliError::failure(format!("{what}: deadline expired")));
+    }
+    let output = crate::ops::try_output_within(cmd, limit)
+        .map_err(|e| {
+            let hint = if e.kind() == std::io::ErrorKind::NotFound {
+                ". Install Android SDK platform-tools or set ANDROID_HOME to their SDK"
+            } else {
+                ""
+            };
+            CliError::failure(format!(
+                "{what} ({}): {e}{hint}",
+                cmd.get_program().to_string_lossy()
+            ))
+        })?
+        .ok_or_else(|| CliError::failure(format!("{what} timed out")))?;
+    if !output.status.success() {
+        return Err(CliError::failure(format!(
+            "{what} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Serials from `adb devices`, including devices that are still offline.
+fn listed_serials(output: &str) -> impl Iterator<Item = &str> {
+    output
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_whitespace().next())
+}
+
+fn android_serials() -> Result<Vec<String>, CliError> {
+    let output = adb_query(
+        Command::new(day_toolchain::adb_bin()).arg("devices"),
+        "adb devices",
+        ADB_PROBE_TIMEOUT,
+    )?;
+    Ok(listed_serials(&output).map(str::to_owned).collect())
 }
 
 /// An emulator console port nothing is using, so the serial is known before the emulator starts.
@@ -1782,8 +1813,8 @@ fn android_serials() -> Vec<String> {
 /// Letting the emulator pick means discovering its serial afterwards by diffing `adb devices`,
 /// which races every other emulator on the machine, and a developer's Mac usually has one. Ports
 /// are even and start at 5554 (`emulator-5554`), the odd port beside each being the adb channel.
-fn free_emulator_port() -> u16 {
-    let busy: Vec<u16> = android_serials()
+fn free_emulator_port(serials: &[String]) -> u16 {
+    let busy: Vec<u16> = serials
         .iter()
         .filter_map(|s| s.strip_prefix("emulator-")?.parse().ok())
         .collect();
@@ -1794,20 +1825,31 @@ fn free_emulator_port() -> u16 {
 }
 
 /// Which AVD a running emulator is, via its console (`adb emu avd name`).
-fn avd_of_serial(serial: &str) -> Option<String> {
-    let out = Command::new(day_toolchain::adb_bin())
-        .args(["-s", serial, "emu", "avd", "name"])
-        .output()
-        .ok()?;
-    out.status.success().then(|| {
-        // Two lines: the name, then "OK".
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_string()
-    })
+fn avd_of_serial(serial: &str) -> Result<String, CliError> {
+    let out = adb_query(
+        Command::new(day_toolchain::adb_bin()).args(["-s", serial, "emu", "avd", "name"]),
+        &format!("adb -s {serial} emu avd name"),
+        ADB_PROBE_TIMEOUT,
+    )?;
+    // Two lines: the name, then "OK".
+    out.lines()
+        .next()
+        .map(|line| line.trim().to_owned())
+        .ok_or_else(|| CliError::failure(format!("adb returned no AVD name for {serial}")))
+}
+
+/// An unanswered console query could belong to the requested AVD. Try the other
+/// emulators before giving up, and only start another instance after a complete listing.
+fn running_avd(serials: &[String], avd: &str) -> Result<Option<String>, CliError> {
+    let mut result = Ok(None);
+    for serial in serials.iter().filter(|s| s.starts_with("emulator-")) {
+        match avd_of_serial(serial) {
+            Ok(name) if name == avd => return Ok(Some(serial.clone())),
+            Err(e) => result = Err(e),
+            Ok(_) => {}
+        }
+    }
+    result
 }
 
 /// Where an emulator's output is kept, so a boot that never completes can be explained.
@@ -2014,7 +2056,14 @@ pub(crate) fn restart_emulator(serial: &str) -> Result<(), String> {
     );
     stop_processes(&pids);
     let mut child = spawn_emulator(&avd, port, headless, true).map_err(|e| e.to_string())?;
-    wait_for_android_boot(serial, 600, &avd, Some(&mut child)).map_err(|e| e.to_string())?;
+    wait_for_android_boot(
+        &day_toolchain::adb_bin(),
+        serial,
+        ANDROID_BOOT_TIMEOUT,
+        &avd,
+        Some(&mut child),
+    )
+    .map_err(|e| e.to_string())?;
     crate::mobile::quiet_system_dialogs(serial);
     if let Some(orientation) = avd_config_value(&avd, "hw.initialOrientation") {
         rotate_android(serial, &orientation).map_err(|e| e.to_string())?;
@@ -2179,19 +2228,19 @@ pub(crate) fn emulator_log_tails(lines: usize) -> Vec<(std::path::PathBuf, Strin
         .collect()
 }
 
-/// One `adb -s <serial> shell …`, trimmed. `None` when adb itself fails.
+/// One orientation query or settings change, trimmed. A stalled device also returns `None`.
 fn adb_shell(serial: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(day_toolchain::adb_bin())
-        .args(["-s", serial, "shell"])
-        .args(args)
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    adb_query(
+        Command::new(day_toolchain::adb_bin())
+            .args(["-s", serial, "shell"])
+            .args(args),
+        "adb shell",
+        ADB_PROBE_TIMEOUT,
+    )
+    .ok()
 }
 
-/// Block until the emulator has finished booting, or give up after `secs`.
+/// Block until the emulator has finished booting or the shared probe deadline expires.
 ///
 /// `sys.boot_completed` is the only property worth waiting on: `adb wait-for-device` returns as
 /// soon as adbd answers, which is minutes before the launcher exists, and installing into that
@@ -2206,36 +2255,36 @@ fn adb_shell(serial: &str, args: &[&str]) -> Option<String> {
 /// emulator process itself: an emulator that has exited will never boot, so waiting out the
 /// remaining timeout only delays a failure whose cause is already in the log.
 fn wait_for_android_boot(
+    adb: &str,
     serial: &str,
-    secs: u64,
+    timeout: Duration,
     avd: &str,
-    child: Option<&mut std::process::Child>,
+    mut child: Option<&mut std::process::Child>,
 ) -> Result<(), CliError> {
-    // First, whether adb can be run at all. Every check below asks it, and a missing adb answers
-    // each one with "no device", which is indistinguishable from a device that has not booted
-    // yet. That is the exact shape of a CI failure that polled for ten minutes reporting "adb
-    // sees it: no" while the emulator sat there fully booted: the question was never being asked.
-    if Command::new(day_toolchain::adb_bin())
-        .arg("version")
-        .output()
-        .is_err()
-    {
-        return Err(CliError::failure(format!(
-            "adb could not be run ({}), so a boot can never be observed — install the Android SDK \
-             platform-tools, or set ANDROID_HOME to an SDK that has them",
-            day_toolchain::adb_bin()
-        )));
-    }
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let secs = timeout.as_secs();
+    let budget = || {
+        deadline
+            .saturating_duration_since(Instant::now())
+            .min(ADB_PROBE_TIMEOUT)
+    };
+    adb_query(Command::new(adb).arg("version"), "adb version", budget())?;
+    let shell = |args: &[&str]| {
+        adb_query(
+            Command::new(adb).args(["-s", serial, "shell"]).args(args),
+            "adb shell",
+            budget(),
+        )
+        .ok()
+    };
     crate::ops::status(
         "Waiting",
         &format!("{serial} to finish booting (up to {secs}s)"),
     );
-    let started = std::time::Instant::now();
-    let deadline = started + std::time::Duration::from_secs(secs);
-    let mut child = child;
-    let mut last_report = std::time::Instant::now();
-    let mut last_line = String::new();
-    while std::time::Instant::now() < deadline {
+    let mut last_report = started;
+    let mut last_line = String::from("no boot observation");
+    while Instant::now() < deadline {
         // If the emulator died, nothing else is worth waiting for.
         if let Some(c) = child.as_deref_mut()
             && let Ok(Some(status)) = c.try_wait()
@@ -2246,10 +2295,17 @@ fn wait_for_android_boot(
                 emulator_log_tail(avd, 20)
             )));
         }
-        let listed = android_serials().iter().any(|s| s == serial);
-        let booted = adb_shell(serial, &["getprop", "sys.boot_completed"]).unwrap_or_default();
-        let anim = adb_shell(serial, &["getprop", "init.svc.bootanim"]).unwrap_or_default();
-        if booted == "1" && anim != "running" {
+        let devices = adb_query(Command::new(adb).arg("devices"), "adb devices", budget());
+        let listed = devices.as_deref().map_or("unavailable", |text| {
+            if listed_serials(text).any(|s| s == serial) {
+                "yes"
+            } else {
+                "no"
+            }
+        });
+        let booted = shell(&["getprop", "sys.boot_completed"]);
+        let anim = shell(&["getprop", "init.svc.bootanim"]);
+        if booted.as_deref() == Some("1") && anim.as_deref().is_some_and(|v| v != "running") {
             crate::ops::status(
                 "Booted",
                 &format!("{serial} in {}s", started.elapsed().as_secs()),
@@ -2257,7 +2313,7 @@ fn wait_for_android_boot(
             // What the guest got: the facts a post-mortem needs and cannot ask a frozen guest
             // for later. A tablet AVD that boots with a phone's RAM behind a 2560×1600 panel
             // looks exactly like a healthy one until it stops answering.
-            let mem = adb_shell(serial, &["grep", "MemTotal", "/proc/meminfo"])
+            let mem = shell(&["grep", "MemTotal", "/proc/meminfo"])
                 .unwrap_or_default()
                 .split_whitespace()
                 .nth(1)
@@ -2266,8 +2322,8 @@ fn wait_for_android_boot(
                     || "RAM unknown".into(),
                     |kb| format!("{} MB RAM", kb / 1024),
                 );
-            let cpus = adb_shell(serial, &["nproc"]).unwrap_or_default();
-            let size = adb_shell(serial, &["wm", "size"]).unwrap_or_default();
+            let cpus = shell(&["nproc"]).unwrap_or_else(|| "unknown".into());
+            let size = shell(&["wm", "size"]).unwrap_or_else(|| "screen size unknown".into());
             crate::ops::status(
                 "Guest",
                 &format!(
@@ -2282,34 +2338,31 @@ fn wait_for_android_boot(
         }
         // One line per interval, and only when it says something new or the interval elapsed:
         // a wall of identical lines is as unreadable as silence.
+        let property = |value: Option<String>| {
+            value.map_or_else(|| "unavailable".into(), |s| format!("{s:?}"))
+        };
         let line = format!(
-            "adb sees it: {}, sys.boot_completed={:?}, bootanim={:?}",
-            if listed { "yes" } else { "no" },
-            booted,
-            anim
+            "adb sees it: {listed}, sys.boot_completed={}, bootanim={}",
+            property(booted),
+            property(anim)
         );
         // Every poll under `--verbose`; otherwise on a state change (which is the interesting
         // moment) or every 15s, so a long wait still shows it is alive.
-        let due = last_report.elapsed() >= std::time::Duration::from_secs(15);
+        let due = last_report.elapsed() >= Duration::from_secs(15);
         if crate::ops::verbose() || due || line != last_line {
             crate::ops::status(
                 "Booting",
                 &format!("{}s elapsed — {line}", started.elapsed().as_secs()),
             );
-            last_report = std::time::Instant::now();
+            last_report = Instant::now();
             last_line = line;
         }
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::thread::sleep(
+            Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
     Err(CliError::failure(format!(
-        "{serial} did not finish booting within {secs}s. Last seen: adb {} it, \
-         sys.boot_completed={:?}.{}",
-        if android_serials().iter().any(|s| s == serial) {
-            "listed"
-        } else {
-            "never listed"
-        },
-        adb_shell(serial, &["getprop", "sys.boot_completed"]).unwrap_or_default(),
+        "{serial} did not finish booting within {secs}s. Last seen: {last_line}.{}",
         emulator_log_tail(avd, 20)
     )))
 }
@@ -2639,7 +2692,7 @@ fn android() -> Report {
         // that survives a restart (the console port slides when one is taken), so it is the AVD
         // that ties a stopped device to the row it came from, and a caller that means to start
         // this one again needs the name to hand to `devices boot`.
-        let avd = emulator.then(|| avd_of_serial(serial)).flatten();
+        let avd = emulator.then(|| avd_of_serial(serial).ok()).flatten();
         if let Some(name) = &avd {
             live_avds.push(name.clone());
         }
@@ -2833,6 +2886,64 @@ fn ohos() -> Report {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn android_boot_bounds_stalled_properties_and_requires_an_animation_reply() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::time::{Duration, Instant};
+
+        // Synthetic adb: one guest hangs after the device listing, one cannot read
+        // the animation property, and an older image returns a successful empty value.
+        let dir = std::env::temp_dir().join(format!("day-boot-probes-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let adb = dir.join("adb");
+        std::fs::write(
+            &adb,
+            r#"#!/bin/sh
+echo "$*" >> "$0.calls"
+case "$*" in
+  devices) printf 'List of devices attached\nstalled\tdevice\npartial\tdevice\nready\tdevice\n' ;;
+  '-s stalled shell getprop sys.boot_completed') exec sleep 8 ;;
+  *'shell getprop sys.boot_completed') echo 1 ;;
+  '-s partial shell getprop init.svc.bootanim') exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let wait = |serial, timeout| {
+            super::wait_for_android_boot(adb.to_str().unwrap(), serial, timeout, "fixture", None)
+        };
+        let started = Instant::now();
+        let error = wait("stalled", Duration::from_secs(1))
+            .unwrap_err()
+            .to_string();
+        assert!(started.elapsed() < Duration::from_secs(4), "{error}");
+        assert!(
+            error.contains("adb sees it: yes, sys.boot_completed=unavailable"),
+            "{error}"
+        );
+        let calls = std::fs::read_to_string(dir.join("adb.calls")).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            [
+                "version",
+                "devices",
+                "-s stalled shell getprop sys.boot_completed"
+            ]
+        );
+
+        let error = wait("partial", Duration::from_secs(1))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(r#"sys.boot_completed="1", bootanim=unavailable"#),
+            "{error}"
+        );
+        wait("ready", Duration::from_secs(5)).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn sdk_install_recovers_from_corrupt_archive_on_either_stream() {
