@@ -9353,6 +9353,12 @@ pub mod props {
         /// Which side of the content the pane sits on. `Trailing` is the classic inspector;
         /// `Leading` is a utility pane like a layer panel (docs/tree.md).
         pub edge: PaneEdge,
+        /// Whether the panel is one scroll view over its content, the piece's default, or
+        /// lays its content out in the pane itself (`not_scrollable`, docs/inspector.md). A
+        /// backend whose trailing pane reaches up under the window's title bar starts a panel
+        /// that does not scroll below the bar: nothing else would bring its first control
+        /// out from under it.
+        pub panel_scrolls: bool,
     }
 
     /// Which side an inspector pane occupies (docs/inspector.md).

@@ -663,7 +663,7 @@ pub fn display_path(path: &Path) -> String {
 }
 
 fn warn(msg: &str) {
-    anstream::eprintln!("{WARN}warning{WARN:#} {msg}");
+    crate::progress::above(|| anstream::eprintln!("{WARN}warning{WARN:#} {msg}"));
 }
 
 #[cfg(test)]

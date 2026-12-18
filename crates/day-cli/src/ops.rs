@@ -240,23 +240,28 @@ pub fn scrub_snap_env() -> Vec<String> {
 }
 
 /// Whether this process runs in a CI job, by the variables CI services set. `CI` is the common
-/// one (GitHub Actions, GitLab, Travis, Buildkite, Bitbucket and most others set it); `CI=false`
-/// or `CI=0` says "not CI" outright. For the services that don't set it there are their own
-/// names: Azure Pipelines' `TF_BUILD`, Jenkins' `JENKINS_URL` and `BUILD_NUMBER`, and
-/// `TEAMCITY_VERSION`.
+/// one (GitHub Actions, GitLab, Travis, Buildkite, Bitbucket and most others set it); `false`,
+/// `0`, `no` or `off` in any case says "not CI" outright. For the services that don't set it
+/// there are their own names: Azure Pipelines' `TF_BUILD`, Jenkins' `JENKINS_URL`, and
+/// `TEAMCITY_VERSION`. Generic names such as `BUILD_NUMBER` are left out: developers export them
+/// on their own machines too.
 pub fn ci() -> bool {
     ci_in(|name| std::env::var(name).ok())
 }
 
 /// [`ci`] over the variables `var` reads.
 fn ci_in(var: impl Fn(&str) -> Option<String>) -> bool {
-    match var("CI").as_deref() {
-        Some("false" | "0") => false,
+    match var("CI").as_deref().map(str::trim) {
+        Some(v)
+            if ["false", "0", "no", "off"]
+                .iter()
+                .any(|n| v.eq_ignore_ascii_case(n)) =>
+        {
+            false
+        }
         Some(v) if !v.is_empty() => true,
         _ => [
             "GITHUB_ACTIONS",
-            "CONTINUOUS_INTEGRATION",
-            "BUILD_NUMBER",
             "TF_BUILD",
             "JENKINS_URL",
             "TEAMCITY_VERSION",
@@ -430,17 +435,18 @@ pub(crate) fn run_capture_within(
     what: &str,
     limit: Duration,
 ) -> Result<std::process::Output, String> {
-    run_capture_watched(cmd, what, limit, None)
+    run_capture_watched(cmd, what, Some(limit), None)
 }
 
 /// [`run_capture_within`] that also hands the tool's output to the live progress panel
 /// ([`crate::progress`]) when `watch` is given. Each line and each `\r`-ended redraw frame goes to
 /// [`crate::progress::read`]; the frames are left out of the captured output, which then reads
-/// as the tool's log would without a terminal.
+/// as the tool's log would without a terminal. `limit` is the deadline the same command has when
+/// it runs unwatched, `None` for none: whether the panel is drawn changes the screen only.
 pub(crate) fn run_capture_watched(
     cmd: &mut Command,
     what: &str,
-    limit: Duration,
+    limit: Option<Duration>,
     watch: Option<crate::progress::Watch>,
 ) -> Result<std::process::Output, String> {
     fn tee(
@@ -497,14 +503,16 @@ pub(crate) fn run_capture_watched(
     // closes the pipes, which is what lets the reads (and the join below) finish.
     let out_reader = std::thread::spawn(move || tee(&mut child_out, forward, watch, false));
     let err_reader = std::thread::spawn(move || tee(&mut child_err, forward, watch, true));
-    let deadline = Instant::now() + limit;
+    let deadline = limit.map(|limit| (Instant::now() + limit, limit));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Err(e) => return Err(format!("{what}: {e}")),
             Ok(None) => {}
         }
-        if Instant::now() >= deadline {
+        if let Some((deadline, limit)) = deadline
+            && Instant::now() >= deadline
+        {
             let _ = child.kill();
             let _ = child.wait();
             let _ = out_reader.join();
@@ -816,10 +824,13 @@ pub fn build(
         ));
     }
     if let Some(successor) = target.deprecated {
-        eprintln!(
-            "warning: {} is deprecated; move to {successor} (`day project add-target {successor}`)",
-            target.name
-        );
+        crate::progress::above(|| {
+            eprintln!(
+                "warning: {} is deprecated; move to {successor} (`day project add-target \
+                 {successor}`)",
+                target.name
+            );
+        });
     }
     let start = std::time::Instant::now();
     // The derived host files (icon catalogs, mipmaps, HarmonyOS media) live under
@@ -967,8 +978,7 @@ fn build_native(
             let task = crate::progress::task(crate::progress::Step::Compile);
             let out = match task.watch() {
                 Some(watch) => {
-                    run_capture_watched(&mut cmd, "cargo", BUILD_TIMEOUT, Some(watch.echoed()))?
-                        .status
+                    run_capture_watched(&mut cmd, "cargo", None, Some(watch.echoed()))?.status
                 }
                 None => cmd.status().map_err(|e| format!("cargo: {e}"))?,
             };
@@ -2434,6 +2444,11 @@ mod ci_tests {
             ("JENKINS_URL", "http://ci")
         ])));
         assert!(!ci_in(env(&[("CI", "0")])));
-        assert!(!ci_in(env(&[("CI", ""), ("BUILD_NUMBER", "")])));
+        assert!(!ci_in(env(&[("CI", "False")])));
+        assert!(!ci_in(env(&[("CI", "no")])));
+        assert!(!ci_in(env(&[("CI", ""), ("TF_BUILD", "")])));
+        // Generic names a developer may export at home say nothing on their own.
+        assert!(!ci_in(env(&[("BUILD_NUMBER", "42")])));
+        assert!(!ci_in(env(&[("CONTINUOUS_INTEGRATION", "true")])));
     }
 }

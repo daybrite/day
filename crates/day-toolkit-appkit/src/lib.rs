@@ -4194,6 +4194,33 @@ fn place_below_strip(wrap: &NSView, strip: f64) {
     };
 }
 
+/// Place an inspector's panel below the title bar strip once its pane has a size.
+///
+/// A pane that was collapsed when the host was framed (`set_frame`) had no size then, and a
+/// panel placed in it would grow with the pane to the pane's whole height: `strip` too tall,
+/// with the foot of its content below the window. Runs on the next main-loop turn, because
+/// laying the split out realizes the rows of a list in the panel, which needs the tree the
+/// patch that showed the panel still holds.
+fn place_shown_panel(host: usize) {
+    <AppKit as Platform>::post(Box::new(move || {
+        let placed = INSPECTOR_STATE.with(|m| {
+            m.borrow().get(&host).and_then(|state| {
+                state.panel_below_bar.then(|| {
+                    (
+                        state.split_vc.splitView(),
+                        state.panel_wrap.clone(),
+                        state.strip.get(),
+                    )
+                })
+            })
+        });
+        if let Some((split, wrap, strip)) = placed {
+            split.layoutSubtreeIfNeeded();
+            place_below_strip(&wrap, strip);
+        }
+    }));
+}
+
 /// The stack presentation's back header: a chevron + centered title docked above the pages,
 /// hidden at the root. Desktop has no system back affordance, so a pushed page carries its own
 /// way out (docs/navigation.md).
@@ -4607,9 +4634,13 @@ struct InspectorState {
     /// Retained so the controller (the split's delegate) lives as long as its split.
     split_vc: Retained<objc2_app_kit::NSSplitViewController>,
     panel_item: Retained<objc2_app_kit::NSSplitViewItem>,
-    /// `PaneEdge::Leading`: a plain item, whose panel is held below the title bar strip with
-    /// the content (`set_frame`).
-    leading: bool,
+    /// The panel is held below the title bar strip with the content (`set_frame`): a leading
+    /// panel, a plain item, and a trailing one that lays out its own content, which no
+    /// scroll view insets for the bar.
+    panel_below_bar: bool,
+    /// The title bar strip the host reached up under when it was last framed (`set_frame`),
+    /// for placing a panel that is shown after that.
+    strip: Cell<f64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -11208,16 +11239,16 @@ impl Toolkit for AppKit {
                 view_of(&canvas)
             }
             Some(Builtin::Inspector) => {
-                let (visible, width, leading) =
-                    props
-                        .downcast_ref::<InspectorProps>()
-                        .map_or((false, 280.0, false), |p| {
-                            (
-                                p.visible,
-                                p.width,
-                                p.edge == day_spec::props::PaneEdge::Leading,
-                            )
-                        });
+                let (visible, width, leading, panel_scrolls) = props
+                    .downcast_ref::<InspectorProps>()
+                    .map_or((false, 280.0, false, true), |p| {
+                        (
+                            p.visible,
+                            p.width,
+                            p.edge == day_spec::props::PaneEdge::Leading,
+                            p.panel_scrolls,
+                        )
+                    });
                 let content_wrap = view_of(&DayFlipped::new(mtm));
                 let panel_flipped = DayFlipped::new(mtm);
                 // The panel draws an opaque window-background backdrop over the item's
@@ -11234,10 +11265,13 @@ impl Toolkit for AppKit {
                 // The content sits in a pane of its own, as a nav host's pages do: a host at
                 // the top of the window is framed up under the title bar (`set_frame`), and
                 // the content stays below that strip (`place_below_strip`). So does a leading
-                // panel, a plain item whose content may start with a control. A trailing
-                // panel keeps the inspector item's full height, which its material expects.
+                // panel, a plain item whose content may start with a control, and a trailing
+                // panel that lays out its own content (`InspectorProps::panel_scrolls`). A
+                // trailing panel that scrolls keeps the inspector item's full height, which
+                // its material expects, and its scroll view insets itself for the bar.
+                let panel_below_bar = leading || !panel_scrolls;
                 content_vc.setView(&pane_under_title_bar(mtm, &content_wrap));
-                if leading {
+                if panel_below_bar {
                     panel_vc.setView(&pane_under_title_bar(mtm, &panel_wrap));
                 } else {
                     panel_vc.setView(&panel_wrap);
@@ -11284,7 +11318,8 @@ impl Toolkit for AppKit {
                             panel_wrap,
                             split_vc,
                             panel_item,
-                            leading,
+                            panel_below_bar,
+                            strip: Cell::new(0.0),
                         },
                     )
                 });
@@ -12421,6 +12456,9 @@ impl Toolkit for AppKit {
                             state.panel_item.setCollapsed(!*v);
                         }
                     });
+                    if *v {
+                        place_shown_panel(ptr_of(h));
+                    }
                 }
             }
             kinds::SPLIT => {
@@ -13627,8 +13665,9 @@ impl Toolkit for AppKit {
             // at the top of the window started under the toolbar.
             INSPECTOR_STATE.with(|m| {
                 if let Some(state) = m.borrow().get(&ptr_of(h)) {
+                    state.strip.set(strip);
                     place_below_strip(&state.content_wrap, strip);
-                    if state.leading {
+                    if state.panel_below_bar {
                         place_below_strip(&state.panel_wrap, strip);
                     }
                 }

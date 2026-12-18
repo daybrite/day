@@ -30,6 +30,7 @@ with your project values before running a command.
 | `launch --fast` / `--dialogs` | Require `--script`; dialogs accepts `scripted` or `native` |
 | `launch --dir DIR` | Requires `--git` |
 | `--format json` | NDJSON result events; inspect the current command schema before parsing it |
+| `--progress` / `--no-progress` | Progress panel drawn in an interactive terminal outside CI; `DAY_PROGRESS=1` or `0` sets it from the environment |
 | `doctor --toolkit TOOLKIT` | Toolkit selector, not necessarily a target ID ([`harmonyos`](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui"), not [`harmony-arkui`](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui")) |
 
 Exit codes from `ErrKind::exit_code`: 0 success; 1 general failure; 2 invocation/configuration;
@@ -259,7 +260,10 @@ link holds the build for a while, the second line shows how long it has been at 
 
 Each step that finishes leaves one line behind, such as
 `Compiled 513 build units in 2:39`. The panel isn't drawn when the output goes to a file or a
-pipe, or under `--verbose`, which prints each tool's full output instead.
+pipe, or in a CI job (`CI` or a CI service's own variable is set), where each redraw would land
+in the log as a line of its own. Pass `--no-progress` to turn it off in a terminal, or
+`--progress` to draw it anyway; `DAY_PROGRESS=0` and `DAY_PROGRESS=1` do the same from the
+environment. Under `--verbose` the panel gives way to each tool's full output.
 
 That path is a working checkout, so `cd` there and start editing. The build tree lives inside it,
 which is why the second run is an incremental compile rather than a fresh one. A later run
@@ -855,6 +859,10 @@ default) fails without stopping the run. The guide is
 Use the shared [GitHub Actions workflow](/docs/how-to/github-actions) to build an app, run dayscripts,
 capture screenshots and publish packages. [App Store Submissions](/docs/how-to/app-store-submissions)
 covers signing credentials and store uploads.
+
+In a CI job, `day` leaves out the live progress panel and prints only its ordinary status lines,
+so the job's log stays readable. It recognizes the `CI` variable that most services set, plus the
+services' own variables (such as `GITHUB_ACTIONS`, `TF_BUILD` and `JENKINS_URL`).
 
 Day's own CI tests the Showcase app across platforms. Its captures populate this site's
 [gallery](/examples); [Platform support](/docs/reference/platforms) describes the supported targets.

@@ -153,6 +153,7 @@ fn build_native<V: Binding<bool>>(inspector: Inspector<V>, cx: &mut BuildCx) -> 
             visible: initial,
             width,
             edge,
+            panel_scrolls: scrollable,
         },
         Rc::new(InspectorLayout {
             sizes: sizes.clone(),

@@ -163,6 +163,10 @@ harness = false
 name = "native_color"
 harness = false
 
+[[test]]
+name = "native_inspector_panel"
+harness = false
+
 [dev-dependencies]
 # tests/native_list_scroll.rs builds a list with the piece vocabulary.
 day-pieces = { path = "../day-pieces" }

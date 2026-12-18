@@ -20,9 +20,15 @@
 //! `NO_COLOR` keeps the heavy and light line glyphs, which still read as filled and empty.
 //! A step that succeeds leaves one line behind saying what it did and how long it took.
 //!
-//! The panel is drawn only when stderr is a terminal and `--verbose` is off. Everywhere else (CI,
-//! a pipe, an editor's output pane) a task does nothing and the output is what it was before.
-//! [`crate::ops::status`] prints through [`above`], so status lines land above the panel.
+//! By default the panel is drawn only when stderr is a terminal outside CI and `--verbose` is off;
+//! `--progress`/`--no-progress` (or `DAY_PROGRESS`) override that. Everywhere else (CI, a pipe,
+//! an editor's output pane) a task does nothing and the output is what it was before. Neither
+//! choice changes how a command runs, its deadline included: only what reaches the screen.
+//!
+//! Clearing the panel assumes nothing else was written to the terminal since it was drawn, so
+//! anything printed while a task is live must go through [`above`], which lifts the panel, prints,
+//! and draws it again. [`crate::ops::status`] and the warnings printed between build steps do;
+//! a bare `eprintln!` or `println!` there would leave the old panel's rows on the screen.
 
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write};
@@ -176,13 +182,11 @@ impl Task {
         })
     }
 
-    /// [`crate::ops::run_capture`] for a build step under this task: watched, with the build
-    /// ceiling as its deadline, when the panel is drawn, and exactly as before when it is not.
+    /// [`crate::ops::run_capture`] for a build step under this task: watched when the panel is
+    /// drawn, and exactly as before when it is not. Neither has a deadline.
     pub(crate) fn capture(&self, cmd: &mut Command, what: &str) -> Result<Output, String> {
         match self.watch() {
-            Some(watch) => {
-                crate::ops::run_capture_watched(cmd, what, crate::ops::BUILD_TIMEOUT, Some(watch))
-            }
+            Some(watch) => crate::ops::run_capture_watched(cmd, what, None, Some(watch)),
             None => crate::ops::run_capture(cmd, what),
         }
     }
@@ -257,13 +261,8 @@ pub(crate) fn task(step: Step) -> Task {
 pub(crate) fn output(cmd: &mut Command, step: Step) -> std::io::Result<Output> {
     let task = task(step);
     match task.watch() {
-        Some(watch) => crate::ops::run_capture_watched(
-            cmd,
-            step.label(),
-            crate::ops::BUILD_TIMEOUT,
-            Some(watch),
-        )
-        .map_err(std::io::Error::other),
+        Some(watch) => crate::ops::run_capture_watched(cmd, step.label(), None, Some(watch))
+            .map_err(std::io::Error::other),
         None => cmd.output(),
     }
 }

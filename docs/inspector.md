@@ -48,7 +48,8 @@ inspector(show, editor(), || form((section((/* property rows */,)),)))
   split item (not the system inspector item, whose treatment is trailing-specific). Where the
   host sits at the top of the window its split reaches up under the title bar, and the
   content pane and a leading panel start below the bar, so a panel may begin with a control
-  (a search field over a list); a trailing panel keeps the inspector item's full height; GTK
+  (a search field over a list); a trailing panel keeps the inspector item's full height while
+  it scrolls, and starts below the bar too when it is [`.not_scrollable()`](https://docs.rs/day-pieces/latest/day_pieces/trait.InspectorBuilder.html#tymethod.not_scrollable); GTK
   makes the panel the [`GtkPaned`](https://docs.gtk.org/gtk4/class.Paned.html)'s start child; Qt puts the splitter's panel pane
   first (the panes are positional; day-toolkit-qt maps roles onto positions at realize). The composed form mounts the pane
   before the content, and, unlike the trailing pane, it stays a side pane at every width
@@ -81,13 +82,19 @@ Panels containing a native [`list`](https://docs.rs/day-pieces/latest/day_pieces
 disabling that wrapper gives a recycling list a bounded viewport in both desktop panes
 and compact sheets, avoiding nested scrolling and unbounded measurement.
 
+A panel that does not scroll lays out its own content, so it may begin with a control over
+its list: a segmented picker, a search field. On AppKit a trailing pane reaches up under the
+window's title bar. A scrolling panel's scroll view insets itself for the bar, and a panel
+that does not scroll starts below it (`InspectorProps::panel_scrolls`), on a pane that was
+showing at launch and on one shown later.
+
 ## Per-toolkit presentation
 
 Platform guidance: [Apple: layout](https://developer.apple.com/design/human-interface-guidelines/layout).
 
 | toolkit | `Cap::Inspector` | pane |
 |---|---|---|
-| [macos-appkit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | Native | [`NSSplitViewItem`](https://developer.apple.com/documentation/appkit/nssplitviewitem) **inspector** item (`inspectorWithViewController:`), full-height under the titlebar. The panel paints an opaque window-background backdrop over the item's vibrancy material; the vibrant variants of the system fills only composite correctly in `allowsVibrancy` views, so grouped cards on the raw material came out near-black in dark mode (and materials capture black offscreen). Width pinned; visibility is Day's alone (the item cannot be user-collapsed). |
+| [macos-appkit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | Native | [`NSSplitViewItem`](https://developer.apple.com/documentation/appkit/nssplitviewitem) **inspector** item (`inspectorWithViewController:`), full-height under the titlebar; a panel that does not scroll starts below the bar. The panel paints an opaque window-background backdrop over the item's vibrancy material; the vibrant variants of the system fills only composite correctly in `allowsVibrancy` views, so grouped cards on the raw material came out near-black in dark mode (and materials capture black offscreen). Width pinned; visibility is Day's alone (the item cannot be user-collapsed). |
 | [linux-gtk](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") / [macos-gtk](https://daybrite.dev/docs/reference/platforms "toolkit:macos-gtk") | Native | A [`GtkPaned`](https://docs.gtk.org/gtk4/class.Paned.html) with the panel as its end child (start for `PaneEdge::Leading`), each pane a filling `DayCell` so Day's frames never become pane minimums; the divider is draggable down to 160pt and the panel keeps its dragged width across a hide and a reveal; visibility flips at once, no transition (the screenshot rule). Since 2026-09 — the [`AdwOverlaySplitView`](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/class.OverlaySplitView.html) it replaced pinned the width by the GNOME idiom ([docs/navigation](navigation.md) records the decision). |
 | [linux-qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") / [macos-qt](https://daybrite.dev/docs/reference/platforms "toolkit:macos-qt") | Native | The nav [`QSplitter`](https://doc.qt.io/qt-6/qsplitter.html) mirrored: content pane stretches, panel pane trailing at its preferred width, divider draggable. It is not a [`QDockWidget`](https://doc.qt.io/qt-6/qdockwidget.html); `DayWindow` is a plain [`QWidget`](https://doc.qt.io/qt-6/qwidget.html) with hand-managed chrome, and dock areas need [`QMainWindow`](https://doc.qt.io/qt-6/qmainwindow.html) (the same trade the toolbar records in the shim). |
 | [windows-winui](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | Native | [`SplitView`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.splitview) with `PanePlacement=Right`, `DisplayMode=Inline`: the pane sits beside the content, never over it. |

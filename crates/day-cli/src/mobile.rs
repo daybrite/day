@@ -52,7 +52,7 @@ pub(crate) fn run_quiet_watched(
     limit: Duration,
     watch: Option<crate::progress::Watch>,
 ) -> Result<(), String> {
-    let out = crate::ops::run_capture_watched(cmd, what, limit, watch)?;
+    let out = crate::ops::run_capture_watched(cmd, what, Some(limit), watch)?;
     if out.status.success() {
         return Ok(());
     }
@@ -3093,7 +3093,7 @@ pub fn build_android(
         let out = crate::ops::run_capture_watched(
             &mut cmd,
             "gradle",
-            crate::ops::BUILD_TIMEOUT,
+            Some(crate::ops::BUILD_TIMEOUT),
             crate::progress::task(crate::progress::Step::Gradle).watch(),
         )?;
         let failed_fetching = !out.status.success()

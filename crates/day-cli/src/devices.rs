@@ -1099,7 +1099,8 @@ pub fn shutdown(target: &str, id: &str) -> Result<i32, CliError> {
             // rather than an emulator that is on its way out; the same reason `boot --wait`
             // exists, at a scale that costs seconds rather than minutes.
             for _ in 0..40 {
-                if !android_serials()?.contains(&serial) {
+                // A listing that fails once says nothing about the emulator: ask again.
+                if android_serials().is_ok_and(|serials| !serials.contains(&serial)) {
                     return Ok(0);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
@@ -1762,6 +1763,9 @@ fn cmdline_tool(name: &str) -> String {
 }
 
 const ADB_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Starting the adb server, which the first adb call on a fresh machine (a new CI runner) has to
+/// do, takes longer than a probe of a running one.
+const ADB_SERVER_START_TIMEOUT: Duration = Duration::from_secs(30);
 const ANDROID_BOOT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Read a short ADB reply. A successful empty property is distinct from a missing reply.
@@ -1800,6 +1804,15 @@ fn listed_serials(output: &str) -> impl Iterator<Item = &str> {
 }
 
 fn android_serials() -> Result<Vec<String>, CliError> {
+    // Once per process, with its own deadline, so the probe below never pays for the start. A
+    // failure here is left for `adb devices` to report in its own words.
+    static SERVER: std::sync::Once = std::sync::Once::new();
+    SERVER.call_once(|| {
+        let _ = crate::ops::try_output_within(
+            Command::new(day_toolchain::adb_bin()).arg("start-server"),
+            ADB_SERVER_START_TIMEOUT,
+        );
+    });
     let output = adb_query(
         Command::new(day_toolchain::adb_bin()).arg("devices"),
         "adb devices",
@@ -1824,32 +1837,65 @@ fn free_emulator_port(serials: &[String]) -> u16 {
         .unwrap_or(5554)
 }
 
-/// Which AVD a running emulator is, via its console (`adb emu avd name`).
-fn avd_of_serial(serial: &str) -> Result<String, CliError> {
-    let out = adb_query(
+/// Which AVD a running emulator is, via its console (`adb emu avd name`): `Some(name)` when the
+/// console answers, `None` when nothing is listening behind the entry (adb exits at once with
+/// "Connection refused", as for the stale `offline` entry an emulator that crashed leaves), and an
+/// error when the console does not answer in time, which a frozen emulator does.
+fn avd_of_serial(serial: &str) -> Result<Option<String>, CliError> {
+    let what = format!("adb -s {serial} emu avd name");
+    let output = crate::ops::try_output_within(
         Command::new(day_toolchain::adb_bin()).args(["-s", serial, "emu", "avd", "name"]),
-        &format!("adb -s {serial} emu avd name"),
         ADB_PROBE_TIMEOUT,
-    )?;
+    )
+    .map_err(|e| CliError::failure(format!("{what}: {e}")))?
+    .ok_or_else(|| {
+        CliError::failure(format!(
+            "{what} timed out after {}s",
+            ADB_PROBE_TIMEOUT.as_secs()
+        ))
+    })?;
+    if !output.status.success() {
+        return Ok(None);
+    }
     // Two lines: the name, then "OK".
-    out.lines()
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
         .next()
         .map(|line| line.trim().to_owned())
-        .ok_or_else(|| CliError::failure(format!("adb returned no AVD name for {serial}")))
+        .filter(|name| !name.is_empty()))
 }
 
-/// An unanswered console query could belong to the requested AVD. Try the other
-/// emulators before giving up, and only start another instance after a complete listing.
+/// The serial of the emulator running `avd`, if one is. An emulator whose console does not
+/// answer in time could be that AVD, so the lookup refuses rather than guess: guessing "not
+/// running" starts a second copy, and the two then fight over the app, the screenshots and the
+/// adb default device. Every other emulator is asked first, and an entry with nothing behind it
+/// is skipped.
 fn running_avd(serials: &[String], avd: &str) -> Result<Option<String>, CliError> {
-    let mut result = Ok(None);
+    running_avd_with(serials, avd, avd_of_serial)
+}
+
+/// [`running_avd`] over the console lookup `avd_of`.
+fn running_avd_with(
+    serials: &[String],
+    avd: &str,
+    avd_of: impl Fn(&str) -> Result<Option<String>, CliError>,
+) -> Result<Option<String>, CliError> {
+    let mut unanswered = None;
     for serial in serials.iter().filter(|s| s.starts_with("emulator-")) {
-        match avd_of_serial(serial) {
-            Ok(name) if name == avd => return Ok(Some(serial.clone())),
-            Err(e) => result = Err(e),
+        match avd_of(serial) {
+            Ok(Some(name)) if name == avd => return Ok(Some(serial.clone())),
             Ok(_) => {}
+            Err(e) => unanswered = Some((serial, e)),
         }
     }
-    result
+    match unanswered {
+        None => Ok(None),
+        Some((serial, e)) => Err(CliError::failure(format!(
+            "{e}. {serial} may be {avd} frozen, so day will not guess whether {avd} is running. \
+             Stop it with `adb -s {serial} emu kill` (or end its emulator process if that \
+             hangs too), then run this again"
+        ))),
+    }
 }
 
 /// Where an emulator's output is kept, so a boot that never completes can be explained.
@@ -2692,7 +2738,9 @@ fn android() -> Report {
         // that survives a restart (the console port slides when one is taken), so it is the AVD
         // that ties a stopped device to the row it came from, and a caller that means to start
         // this one again needs the name to hand to `devices boot`.
-        let avd = emulator.then(|| avd_of_serial(serial).ok()).flatten();
+        let avd = emulator
+            .then(|| avd_of_serial(serial).ok().flatten())
+            .flatten();
         if let Some(name) = &avd {
             live_avds.push(name.clone());
         }
@@ -2942,6 +2990,57 @@ esac
         );
         wait("ready", Duration::from_secs(5)).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn listed_serials_skip_the_header_and_keep_offline_devices() {
+        let listing = "List of devices attached\nemulator-5554\tdevice\nemulator-5556\toffline\n\
+                       R5CT\tunauthorized\n\n";
+        assert_eq!(
+            super::listed_serials(listing).collect::<Vec<_>>(),
+            ["emulator-5554", "emulator-5556", "R5CT"]
+        );
+        assert_eq!(
+            super::listed_serials("List of devices attached\n").count(),
+            0
+        );
+    }
+
+    #[test]
+    fn running_avd_skips_dead_consoles_and_refuses_on_a_frozen_one() {
+        use super::{CliError, running_avd_with};
+        let serials: Vec<String> = ["R5CT", "emulator-5554", "emulator-5556", "emulator-5558"]
+            .map(String::from)
+            .into();
+        // 5554 is another AVD, 5556 has nothing behind it (a crashed emulator's stale entry),
+        // 5558 is the one asked for.
+        let lookup = |frozen: &'static str| {
+            move |serial: &str| match serial {
+                s if s == frozen => Err(CliError::failure(format!("{s} timed out"))),
+                "emulator-5554" => Ok(Some("Pixel_9".to_owned())),
+                "emulator-5556" => Ok(None),
+                "emulator-5558" => Ok(Some("Tablet".to_owned())),
+                other => panic!("asked a device that is not an emulator: {other}"),
+            }
+        };
+        assert_eq!(
+            running_avd_with(&serials, "Tablet", lookup("")).unwrap(),
+            Some("emulator-5558".to_owned())
+        );
+        assert_eq!(
+            running_avd_with(&serials, "Foldable", lookup("")).unwrap(),
+            None
+        );
+        // A frozen console that might be the AVD blocks a "not running" answer, and says what to
+        // do about it, but not a match found on another emulator.
+        let error = running_avd_with(&serials, "Foldable", lookup("emulator-5554"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("adb -s emulator-5554 emu kill"), "{error}");
+        assert_eq!(
+            running_avd_with(&serials, "Tablet", lookup("emulator-5554")).unwrap(),
+            Some("emulator-5558".to_owned())
+        );
     }
 
     #[cfg(unix)]
