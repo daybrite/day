@@ -19,6 +19,13 @@ fn specimen(scale: Signal<f64>) -> impl Piece {
     column((
         label("Ag").preset(&body).id(day::id!(metric_first)),
         label("Ag").preset(&body).id(day::id!(metric_second)),
+        // These wrappers change the paint or width, leaving the text edges intact.
+        label("Ag")
+            .preset(&body)
+            .background(SystemColor::Surface)
+            .padding(Insets::symmetric(4.0, 0.0))
+            .width(120.0)
+            .wrapper_id(day::id!(metric_decorated)),
         row((
             label("Ag")
                 .preset(&body)
@@ -35,12 +42,16 @@ fn specimen(scale: Signal<f64>) -> impl Piece {
             .preset(&body)
             .id(day::id!(metric_span))
             .grow(Dimension::Width),
+        label("Ag")
+            .preset(&body)
+            .max_text_scale(1.0)
+            .id(day::id!(metric_capped)),
     ))
     .align(HAlign::Leading)
 }
 
 // Distances are in logical units relative to siblings, independent of the window origin.
-fn metrics() -> Option<[f64; 6]> {
+fn metrics() -> Option<[f64; 8]> {
     day_core::try_with_tree(|tree| {
         let frame = |id| tree.node_frame(tree.find_by_id(id)?);
         let first = frame("metric_first")?;
@@ -54,6 +65,8 @@ fn metrics() -> Option<[f64; 6]> {
             caption.origin.y - lead.origin.y,
             frame("metric_wrap")?.size.height,
             frame("metric_span")?.size.width,
+            frame("metric_decorated")?.origin.y - second.origin.y - second.size.height,
+            frame("metric_capped")?.size.height,
         ])
     })?
 }
@@ -69,6 +82,10 @@ fn layout_metrics_round_trip() -> Case {
             d.check(
                 original.is_some_and(|m| m[0] > 0.0 && m[1] >= -0.5 && m[4] >= m[0] && m[5] > 0.0),
                 "body labels have positive height and do not overlap",
+            )?;
+            d.check(
+                original.is_some_and(|m| (m[6] - m[1]).abs() <= 0.5),
+                "the decorated label keeps the bare label's vertical spacing",
             )?;
             scale.set(1.5);
             d.wait_idle().await?;

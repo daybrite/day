@@ -24,6 +24,11 @@ use crate::tree::{Flex, RNode, Tree, TreeOps};
 pub trait Layout: 'static {
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size;
     fn place(&self, cx: &mut dyn LayoutOps, children: &[RNode], bounds: Rect);
+    /// Allow the parent stack to read the single child's text spacing through this
+    /// wrapper. Only wrappers that preserve both vertical text edges should opt in.
+    fn forwards_label_spacing(&self) -> bool {
+        false
+    }
     /// Where this node's own first text baseline falls, measured from the top of a box of
     /// `size` (docs/baseline.md). `None` (the default) means the node has no baseline to
     /// offer, so a baseline-aligned parent falls back to box alignment for it.
@@ -42,7 +47,7 @@ pub trait LayoutOps {
     fn stack_spacing(&self) -> f64 {
         ToolkitMetrics::DEFAULT.stack_spacing
     }
-    /// Vertical spacing for a bare text child, using its current font.
+    /// Vertical spacing for a label, including through wrappers that preserve its edges.
     fn label_spacing(&self, _child: RNode) -> Option<LabelSpacing> {
         None
     }
@@ -104,11 +109,20 @@ impl<B: Toolkit> LayoutOps for EngineCx<'_, B> {
         self.tree.toolkit.metrics().stack_spacing
     }
     fn label_spacing(&self, child: RNode) -> Option<LabelSpacing> {
-        let node = self.tree.node(child)?;
-        if node.kind != kinds::LABEL {
-            return None;
+        let mut node = self.tree.node(child)?;
+        while node.kind != kinds::LABEL {
+            let [next] = node.children.as_slice() else {
+                return None;
+            };
+            if !node.layout.forwards_label_spacing() {
+                return None;
+            }
+            node = self.tree.node(*next)?;
         }
-        self.tree.toolkit.label_spacing(node.handle.as_ref()?)
+        let handle = node.handle.as_ref()?;
+        *node
+            .spacing_cache
+            .get_or_init(|| self.tree.toolkit.label_spacing(handle))
     }
     fn grouped_row_metrics(&mut self) -> day_spec::RowMetrics {
         self.tree.toolkit.grouped_row_metrics()
@@ -645,6 +659,9 @@ impl PassThrough {
 pub struct FillThrough;
 
 impl Layout for FillThrough {
+    fn forwards_label_spacing(&self) -> bool {
+        true
+    }
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
         match children.first() {
             Some(&c) => cx.measure_child(c, p),
@@ -1958,6 +1975,9 @@ pub struct PaddingLayout {
 }
 
 impl Layout for PaddingLayout {
+    fn forwards_label_spacing(&self) -> bool {
+        self.insets.get().top == 0.0 && self.insets.get().bottom == 0.0
+    }
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
         let inner = Proposal::new(
             p.width
@@ -2043,6 +2063,9 @@ pub struct GrowLayout {
 }
 
 impl Layout for GrowLayout {
+    fn forwards_label_spacing(&self) -> bool {
+        !self.h
+    }
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
         let cs = match children.first() {
             Some(&c) => cx.measure_child(c, p),
@@ -2101,6 +2124,9 @@ pub struct MaxWidthLayout {
 }
 
 impl Layout for MaxWidthLayout {
+    fn forwards_label_spacing(&self) -> bool {
+        true
+    }
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
         let capped = Proposal::new(
             Some(p.width.map_or(self.max.get(), |w| w.min(self.max.get()))),
@@ -2173,6 +2199,9 @@ pub struct MinWidthLayout {
 }
 
 impl Layout for MinWidthLayout {
+    fn forwards_label_spacing(&self) -> bool {
+        true
+    }
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
         let floored = Proposal::new(p.width.map(|w| w.max(self.min.get())), p.height);
         match children.first() {
@@ -2273,6 +2302,9 @@ pub struct FrameLayout {
 }
 
 impl Layout for FrameLayout {
+    fn forwards_label_spacing(&self) -> bool {
+        self.height.is_none()
+    }
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
         let child_p = Proposal::new(self.width.or(p.width), self.height.or(p.height));
         let s = match children.first() {

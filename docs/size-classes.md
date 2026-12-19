@@ -287,7 +287,9 @@ On iOS and macOS, a [`row`](https://docs.rs/day-pieces/latest/day_pieces/fn.row.
 views. A [`spacer`](https://docs.rs/day-pieces/latest/day_pieces/fn.spacer.html) takes at least 8 points
 and replaces the gaps on either side. In a column, neighboring labels sit closer
 together. The distance from a label to an image or divider follows the label’s
-current font size, even when it wraps. A padded or framed label counts as a box.
+current font size, even when it wraps. A background, horizontal padding or a width
+constraint keeps the label’s text spacing. Vertical padding or a fixed height makes
+the label count as a box.
 Other platforms start with zero spacing.
 
 ```rust

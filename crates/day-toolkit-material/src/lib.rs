@@ -2566,7 +2566,7 @@ mod imp {
         static fn setLabel(v: android.view.View, text: JString),
         static fn setLabelAlignment(view: android.view.View, align: jint),
         static fn setLabelColor(v: android.view.View, argb: jint, on: jboolean),
-        static fn setLabelFont(v: android.view.View, sp: jfloat, weight: jint, italic: jboolean, family: JString, tabular: jboolean),
+        static fn setLabelFont(v: android.view.View, sp: jfloat, scale: jfloat, weight: jint, italic: jboolean, family: JString, tabular: jboolean),
         static fn setLabelRuns(v: android.view.View, node: jlong, text: JString, starts: jint[], ends: jint[], flags: jint[], colors: jint[], backgrounds: jint[], scales: jint[], links_joined: JString, decorations: jint[]),
         static fn setLabelSecondary(v: android.view.View, on: jboolean),
         static fn setLabelSingleLine(view: android.view.View),
@@ -4382,22 +4382,13 @@ mod imp {
         }
     }
 
-    /// (sp size, Android weight, italic, tabular) for `DayBridge.setLabelFont`. The size is
-    /// the style's times [`day_spec::FontSpec::scale`], still in sp, so it keeps following the
-    /// reader's font size setting (and a `max_text_scale` cap's scale lands here).
-    fn font_params(spec: day_spec::FontSpec) -> (f32, i32, bool, bool) {
+    /// Pass the style's sp size and Day's multiplier separately. Android's conversion
+    /// to pixels is nonlinear. A cap is relative to the original style's converted size.
+    pub(crate) fn apply_label_font(env: &mut Env, view: &Gref, spec: day_spec::FontSpec) {
         let (sp, inherent) = font_style(spec.style);
         let weight = android_weight(spec.weight.unwrap_or(inherent));
-        let sp = spec.resolved_points(f64::from(sp)) as f32;
-        (sp, weight, spec.italic, spec.tabular)
-    }
-
-    /// A label's whole font (`LabelProps::font`, `LabelPatch::Font`), and a text area's
-    /// (`TextAreaProps::font`), since an `EditText` is a `TextView`: size, weight, slant, the
-    /// family (a bundled one, or Android's `monospace` alias for `FontSpec::monospace`) and
-    /// the OpenType features (`tnum`, `smcp`, `onum`).
-    pub(crate) fn apply_label_font(env: &mut Env, view: &Gref, spec: day_spec::FontSpec) {
-        let (sp, weight, italic, tabular) = font_params(spec);
+        let sp = sp.max(1.0);
+        let scale = (spec.resolved_points(f64::from(sp)) / f64::from(sp)) as f32;
         // A whole-label monospace ask rides the family parameter: "monospace" is Android's own
         // alias for the system fixed-pitch face, so this is the same request
         // `TypefaceSpan("monospace")` makes for a single run.
@@ -4407,7 +4398,16 @@ mod imp {
             (None, false) => JString::default(),
         };
         let _ = java_in(env, |env| {
-            DayBridge::setLabelFont(env, view.as_obj(), sp, weight, italic, &fam, tabular)
+            DayBridge::setLabelFont(
+                env,
+                view.as_obj(),
+                sp,
+                scale,
+                weight,
+                spec.italic,
+                &fam,
+                spec.tabular,
+            )
         });
         // The role's line height and tracking travel as ratios of its size, so a scaled
         // semantic font (`FontSpec::scale`) keeps the role's proportions.

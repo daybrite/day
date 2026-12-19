@@ -588,6 +588,9 @@ impl ReactiveFrameLayout {
     }
 }
 impl Layout for ReactiveFrameLayout {
+    fn forwards_label_spacing(&self) -> bool {
+        self.frame().forwards_label_spacing()
+    }
     fn measure(
         &self,
         cx: &mut dyn LayoutOps,

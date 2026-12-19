@@ -1205,6 +1205,10 @@ jobs:
         with:
           gradle-version: "9.7.1"
           add-job-summary: "never"
+      # A cold Gradle cache on a shared runner can hit Maven Central's HTTP 429 limit.
+      # The included plugin build resolves its own dependencies before the app does.
+      - name: Use Google's Maven Central mirror for the Android scaffold
+        run: install -Dm644 scripts/ci/android-central.init.gradle "$GRADLE_USER_HOME/init.d/day-central.gradle"
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk

@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 APP = HERE.parents[1]
 DAY = "dev.daybrite.conformance"
 NATIVE = "dev.daybrite.layoutreference"
-NAMES = ("body", "gap", "lead", "captionOffset", "wrapped", "span")
+NAMES = ("body", "gap", "lead", "captionOffset", "wrapped", "span", "decoratedGap", "capped")
 
 
 def run(*args, **kwargs):
@@ -217,6 +217,12 @@ def verify(data):
             if (min(values["body"], values["lead"], values["span"]) <= 0 or
                     values["body"] + values["gap"] <= 0 or values["wrapped"] < values["body"]):
                 failures.append(f"{name} {setting} invalid bounds")
+            if abs(values["gap"] - values["decoratedGap"]) > 1.0:
+                failures.append(f"{name} {setting} decoration changed text spacing")
+            default = next(iter(data["day" if name == "cold" else name].values()))
+            target = min(values["body"], default["body"])
+            if abs(values["capped"] - target) > 0.5:
+                failures.append(f"{name} {setting} capped height {values['capped']} vs {target}")
             if setting == "return" or name == "cold":
                 expected = next(iter(readings.values())) if setting == "return" else data["day"][setting]
                 for key in NAMES:

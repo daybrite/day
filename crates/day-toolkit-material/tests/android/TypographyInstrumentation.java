@@ -34,7 +34,11 @@ public final class TypographyInstrumentation extends Instrumentation {
         DayBridge.setLabelBalanced(t);
         check(t.getBreakStrategy() == Layout.BREAK_STRATEGY_BALANCED, "heading strategy");
         for (float size : new float[] {16, 24}) {
-            DayBridge.setLabelFont(t, size, 400, false, null, false);
+            DayBridge.setLabelFont(t, size, 1f, 400, false, null, false);
+            float normal = t.getTextSize();
+            DayBridge.setLabelFont(t, size, 0.75f, 400, false, null, false);
+            check(Math.abs(t.getTextSize() - normal * 0.75f) < 0.01f, "scale after SP conversion");
+            DayBridge.setLabelFont(t, size, 1f, 400, false, null, false);
             Paint.FontMetricsInt metrics = t.getPaint().getFontMetricsInt();
             int natural = metrics.descent - metrics.ascent;
             int step = (int) Math.ceil(t.getTextSize() * 1.5f);

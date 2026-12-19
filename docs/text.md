@@ -240,6 +240,9 @@ Day applies the cap itself, on every toolkit: it asks the toolkit for the factor
 the label's style and scales the label's font down by `cap / factor` while the factor exceeds
 the cap. Where the platform scales every style by one number the result is exact. On iOS,
 Dynamic Type grows small styles more than large ones, so the toolkit answers per style.
+On Android, Day lets the system convert the original font size to pixels before applying
+the cap. This keeps the cap relative to the same style even when Android uses
+[nonlinear font scaling](https://developer.android.com/about/versions/14/features#non-linear-font-scaling).
 
 | Toolkit | Where the scale comes from | Follows a change while running |
 |---|---|---|

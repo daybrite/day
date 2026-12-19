@@ -83,7 +83,8 @@ and programmatic close races. See [dialog tests](../../docs/testing.md#native-ar
 
 Every conformance run includes `layout-metrics-round-trip`. It scales a mounted label in
 a baseline-aligned row, restores it, then invalidates the layout at the same text size.
-The neighboring labels keep their original height and gap. The full set of frames must
+The neighboring labels keep their original height and gap. A background, horizontal
+padding and a fixed width leave a third label’s vertical spacing unchanged. The frames must
 return to the original measurements.
 
 Scheduled and manual CI runs also compare the [same specimen](src/layout_metrics.rs)
@@ -116,8 +117,10 @@ each nondefault setting from a fresh Day launch. Android also increases display 
 by 20% while keeping the font scale fixed. AppKit uses the Mac's normal text size.
 
 The JSON records body height, default vertical gap, lead label height, the caption's
-vertical offset in a baseline-aligned row, paragraph height at 216 units wide, and available
-width. Apple uses points and Android uses dp. Live and fresh Day measurements must agree
+vertical offset in a baseline-aligned row, paragraph height at 216 units wide, available
+width, the gap above a decorated label and the height of a label capped at the default
+text size. The cap must still allow smaller text. The comparison checks both the cap
+and the gap within each implementation before comparing the platforms. Apple uses points and Android uses dp. Live and fresh Day measurements must agree
 within half a unit. The same limit applies when returning to the initial setting. Native
 differences above two units fail, with up to one unit per line for longer paragraphs to
 allow for accumulated rounding. These tolerances apply only to the fixture.

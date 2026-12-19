@@ -1,0 +1,19 @@
+// Copyright © The Daybrite Project
+// SPDX-License-Identifier: MPL-2.0
+
+// Only installed for the scaffold CI job. Apply to both the app and the included
+// plugin build. Keep Android's Google repository first and the standard Central
+// repository for misses in Google's public cache (https://docs.cloud.google.com/docs/buildpacks/java).
+settingsEvaluated { settings ->
+    def repos = settings.dependencyResolutionManagement.repositories
+    def central = repos.findByName("MavenRepo")
+    if (central != null && central.url.host == "repo.maven.apache.org") {
+        def index = repos.indexOf(central)
+        def mirror = repos.maven {
+            name = "GoogleCentralMirror"
+            url = "https://maven-central.storage-download.googleapis.com/maven2/"
+        }
+        repos.remove(mirror)
+        repos.add(index, mirror)
+    }
+}

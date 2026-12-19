@@ -1542,16 +1542,28 @@ fn xaml_weight(w: day_spec::FontWeight) -> c_int {
     }
 }
 
-/// (point size, `FontWeight` numeric, italic) for the C++/WinRT shim.
+/// (size in DIPs, numeric weight, italic, tabular) for the C++/WinRT shim.
+/// Apply Day's relative scale once. XAML applies the user's text size to `FontSize`.
 fn font_params(spec: day_spec::FontSpec) -> (f64, c_int, c_int, c_int) {
     let (pt, inherent) = xaml_style(spec.style);
     let weight = xaml_weight(spec.weight.unwrap_or(inherent));
     (
-        pt,
+        spec.resolved_points(pt),
         weight,
         c_int::from(spec.italic),
         c_int::from(spec.tabular),
     )
+}
+
+#[test]
+fn label_scale_resolves_from_the_style_on_every_patch() {
+    use day_spec::{Font, FontSpec};
+
+    let body = FontSpec::new(Font::Body);
+    assert_eq!(font_params(body.scaled(1.5)), (21.0, 400, 0, 0));
+    assert_eq!(font_params(body), (14.0, 400, 0, 0));
+    let explicit = FontSpec::new(Font::System(20.0)).scaled(0.75);
+    assert_eq!(font_params(explicit), (15.0, 400, 0, 0));
 }
 
 /// Natural (unconstrained) desired size from the shim's XAML Measure.

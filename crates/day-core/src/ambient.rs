@@ -144,25 +144,62 @@ pub fn window_size_class_untracked(root: RNode) -> Option<SizeClass> {
     ambient_of(root).size_class.get_untracked()
 }
 
-/// Backend-facing: report a window's size class. Call whenever the window's size changes; the
-/// signal only notifies when the bucket changes, so a resize within one class is free.
+/// A native callback can arrive during measurement, placement or a snapshot. Defer
+/// the whole report, including the root lookup and signal write. Bindings can enter the
+/// tree synchronously. A report for a closed window must not recreate its ambient state.
+fn report_window_change(root: Option<RNode>, change: WindowReport) {
+    let Some(live) = crate::tree::with_tree_if_free(|tree| {
+        let root = root.unwrap_or_else(|| tree.root_node());
+        tree.node_exists(root).then_some(root)
+    }) else {
+        if !crate::tree::tree_absent() {
+            crate::tree::run_posted_or_defer(Box::new(move || report_window_change(root, change)));
+        }
+        return;
+    };
+    let Some(root) = live else { return };
+    let window = ambient_of(root);
+    let changed = match change {
+        WindowReport::Class(class) => {
+            if window.reported_class.get_untracked() != Some(class) {
+                window.reported_class.set(Some(class));
+            }
+            !window.overridden.get_untracked() && update(window.size_class, Some(class))
+        }
+        WindowReport::SafeArea(insets) => update(window.safe_area, insets),
+        WindowReport::Fold(fold) => update(window.fold, fold),
+    };
+    if changed {
+        // Geometry-dependent bindings mark their own nodes dirty. A new inset or
+        // hinge can arrive without a subsequent resize to flush that work.
+        with_tree(|tree| tree.layout_if_needed());
+    }
+}
+
+enum WindowReport {
+    Class(SizeClass),
+    SafeArea(day_geometry::Insets),
+    Fold(Option<day_spec::Fold>),
+}
+
+fn update<T: Copy + PartialEq + 'static>(signal: Signal<T>, value: T) -> bool {
+    if signal.get_untracked() == value {
+        return false;
+    }
+    signal.set(value);
+    true
+}
+
+/// Backend-facing: report a window's size class. Only crossing a breakpoint
+/// notifies readers. Reports during a native tree call wait for it to return.
 pub fn set_window_size_class(root: RNode, class: SizeClass) {
-    ambient_of(root).reported_class.set(Some(class));
-    if ambient_of(root).overridden.get_untracked() {
-        return;
-    }
-    let signal = ambient_of(root).size_class;
-    if signal.get_untracked() == Some(class) {
-        return;
-    }
-    signal.set(Some(class));
-    with_tree(|t| t.layout_if_needed());
+    report_window_change(Some(root), WindowReport::Class(class));
 }
 
 /// [`set_window_size_class`] against the primary window, which is what a single-window backend
 /// reports.
 pub fn set_size_class(class: SizeClass) {
-    set_window_size_class(primary_root(), class);
+    report_window_change(None, WindowReport::Class(class));
 }
 
 /// Backend-facing: the soft keyboard covers `overlap` points of `window`'s content, and the
@@ -273,13 +310,13 @@ pub fn window_safe_area(root: RNode) -> day_geometry::Insets {
 /// Backend-facing: report a window's safe-area insets (points). Call from the native inset pass
 /// whenever the value changes; apps observe it through [`safe_area`].
 pub fn set_window_safe_area(root: RNode, insets: day_geometry::Insets) {
-    ambient_of(root).safe_area.set(insets);
+    report_window_change(Some(root), WindowReport::SafeArea(insets));
 }
 
 /// [`set_window_safe_area`] against the primary window, which is what a single-window backend
 /// reports.
 pub fn set_safe_area(insets: day_geometry::Insets) {
-    set_window_safe_area(primary_root(), insets);
+    report_window_change(None, WindowReport::SafeArea(insets));
 }
 
 /// The fold or hinge crossing the current window (docs/size-classes.md "Folds"): where it lies,
@@ -304,23 +341,8 @@ pub fn window_fold(root: RNode) -> Option<day_spec::Fold> {
 /// the backend reports resizes against: `WINDOW_NODE` for the primary window, a secondary
 /// window's root otherwise. Writes only on a change, so a backend may report every layout pass.
 pub fn set_window_fold(window: day_spec::NodeId, fold: Option<day_spec::Fold>) {
-    let root = if window == day_spec::WINDOW_NODE {
-        // UIKit can lay out the holder synchronously inside a window snapshot.
-        // Preserve the fold report without borrowing the same tree recursively.
-        let Some(root) = crate::tree::with_tree_if_free(|t| t.root_node()) else {
-            if !crate::tree::tree_absent() {
-                crate::tree::run_posted_or_defer(Box::new(move || set_window_fold(window, fold)));
-            }
-            return;
-        };
-        root
-    } else {
-        crate::tree::id_to_rnode(window)
-    };
-    let signal = ambient_of(root).fold;
-    if signal.get_untracked() != fold {
-        signal.set(fold);
-    }
+    let root = (window != day_spec::WINDOW_NODE).then(|| crate::tree::id_to_rnode(window));
+    report_window_change(root, WindowReport::Fold(fold));
 }
 
 fn primary_root() -> RNode {

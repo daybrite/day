@@ -1812,6 +1812,9 @@ the recorded shape sugar could take if branching ever becomes common.
 > tracked read of `Toolkit::text_scale`, re-read after `note_text_size_changed`, and
 > `Label::max_text_scale(cap)` holds one label under a cap by scaling its `FontSpec` in
 > day-pieces ([docs/text.md](docs/text.md) "Text scale").
+> Material passes the original sp size and the relative multiplier separately.
+> [Android's nonlinear conversion](https://developer.android.com/about/versions/14/features#non-linear-font-scaling)
+> applies to the style size. The multiplier acts on the resulting pixel size, as on UIKit.
 
 `Font` is **semantic-first**: an enum of the platform text styles — `LargeTitle`, `Title`,
 `Title2`, `Title3`, `Headline`, `Subheadline`, `Body` (default), `Callout`, `Footnote`,
@@ -1908,8 +1911,12 @@ pub trait Layout: 'static {
   remaining space divided among flexibles by priority; `spacer()` is a maximally-flexible child).
 - Stack spacing defaults to the toolkit's preferred gap. UIKit and AppKit use 8 points
   between ordinary views. A flexible spacer supplies its own 8-point minimum in place
-  of both adjacent gaps. A column reads a direct label's current font for the gap
-  above and below it, with tighter leading between labels. These approximate SwiftUI
+  of both adjacent gaps. A column reads the label's current font for the gap
+  above and below it, with tighter leading between labels. The layout protocol's
+  `forwards_label_spacing` defaults to false. A wrapper with a single child can
+  opt in when it preserves both vertical text edges. A background or width
+  constraint passes the request through. Vertical padding or a height constraint
+  ends the search. These approximate SwiftUI
   defaults on either side of the Liquid Glass transition. Other toolkits default to zero.
   Stacks resolve gaps after expanding transparent groups, before distributing space,
   and use the same calculation for measurement, baseline offsets and placement.
@@ -1957,6 +1964,10 @@ measure is an FFI round-trip — so the cache is not an optimization, it is part
 - Each node caches up to four sizes keyed by quantized proposal and one first baseline keyed
   by the allocated size. The baseline slot also records an answer of `None`. Invalidating
   measurements clears both caches together, even when the next measure returns the same size.
+  The label's native spacing, including an absent preference, expires at the same
+  time. It is independent of the width proposal. The cost of reading the native font
+  is shared by measurement and placement. [The cache tests](crates/day-core/src/tree.rs)
+  cover a change in leading without a change in the label's size.
   This applies to individual edits, a recycled row changing width and a system text change.
   Evicting old proposals to make space for the next one leaves the baseline valid.
 - A system text notification received during a toolkit call waits for the tree borrow to end.
@@ -2083,6 +2094,14 @@ hop needed a dedicated protocol — this cannot be retrofitted after the spec fr
   unsupported (`day lint` rule); cross-axis gesture arbitration is documented post-MVP work.
 
 ### §7.7 Safe areas, insets, and the keyboard
+
+Window size class, safe area and fold reports share [one dispatch path](crates/day-core/src/ambient.rs).
+A notification received during a native call waits for the tree borrow to end before
+looking up the window and updating its signal. A report for a closed window or an
+unchanged value has no effect. Bindings mark the affected nodes and Day flushes
+pending layout even if the window does not resize. A forced size class still records
+the last reported class for restoration. [The combined regression](crates/day-pieces/tests/toolkit_metrics.rs)
+changes all three values and the text scale from inside a callback.
 
 > [!IMPORTANT]
 > **Status: partially shipped.** Safe-area insets are applied at the window root by the mobile
@@ -9661,6 +9680,8 @@ when a display preference changes. Outcome (2026-11): every toolkit now enforces
 
 Plain labels expose `.font_scale(factor)` to scale their base `FontSpec` after native semantic
 font resolution, including accessibility sizing. Invalid or nonpositive factors use 1.0.
+On Windows, both label creation and font patches resolve the relative scale from the
+original style before setting `TextBlock.FontSize`. XAML applies the system text size.
 Explicit styled runs retain their own font descriptors. Day-News uses this for its saved
 article-list size, rebuilding the keyed list with matching row geometry while preserving
 article selection. Its reader-style persistence scripts cover reset and cold-launch restore.

@@ -135,6 +135,8 @@ pub struct NodeData<H> {
     /// list: a baseline is asked for at the size the row already settled on, so the query
     /// repeats at one size per pass. Invalidated with `needs_measure`, alongside `cache`.
     pub baseline_cache: Option<((u64, u64), Option<f64>)>,
+    /// A native label's spacing depends on the font, independent of the width proposal.
+    pub(crate) spacing_cache: std::cell::OnceCell<Option<day_spec::LabelSpacing>>,
     pub probe: NodeProbe,
     /// The modifier also owns an explicitly cleared hint, so a native button refresh
     /// cannot restore its implicit icon title after the app has cleared it.
@@ -163,6 +165,7 @@ impl<H> NodeData<H> {
         self.needs_measure = true;
         self.cache.clear();
         self.baseline_cache = None;
+        self.spacing_cache.take();
     }
 
     fn explicit_tooltip(&self) -> Option<&str> {
@@ -340,6 +343,7 @@ impl<B: Toolkit> Tree<B> {
             a11y: A11yProps::default(),
             cache: Vec::new(),
             baseline_cache: None,
+            spacing_cache: std::cell::OnceCell::new(),
             probe: NodeProbe::default(),
             has_explicit_tooltip: false,
             needs_measure: true,
@@ -603,6 +607,7 @@ impl<B: Toolkit> Tree<B> {
             a11y: A11yProps::default(),
             cache: Vec::new(),
             baseline_cache: None,
+            spacing_cache: std::cell::OnceCell::new(),
             probe: NodeProbe::default(),
             has_explicit_tooltip: false,
             needs_measure: true,
@@ -1932,6 +1937,7 @@ impl<B: Toolkit> TreeOps for Tree<B> {
             a11y: A11yProps::default(),
             cache: Vec::new(),
             baseline_cache: None,
+            spacing_cache: std::cell::OnceCell::new(),
             probe,
             has_explicit_tooltip: false,
             needs_measure: true,
@@ -3296,6 +3302,7 @@ impl<B: Toolkit> TreeOps for Tree<B> {
             a11y: A11yProps::default(),
             cache: Vec::new(),
             baseline_cache: None,
+            spacing_cache: std::cell::OnceCell::new(),
             probe: NodeProbe::default(),
             has_explicit_tooltip: false,
             needs_measure: true,
@@ -4936,6 +4943,8 @@ mod tree_tests {
         dropped: Arc<AtomicBool>,
         label_baseline: Option<f64>,
         reads: usize,
+        label_spacing: Option<LabelSpacing>,
+        spacing_reads: Cell<usize>,
     }
 
     impl Drop for Probe {
@@ -4955,6 +4964,16 @@ mod tree_tests {
         fn move_child(&mut self, (): &Self::Handle, (): &Self::Handle, _: usize) {}
         fn measure(&mut self, (): &Self::Handle, _: PieceKind, _: Proposal) -> Size {
             Size::new(96.0, 20.0)
+        }
+        fn metrics(&self) -> &'static ToolkitMetrics {
+            &ToolkitMetrics {
+                stack_spacing: 8.0,
+                ..ToolkitMetrics::DEFAULT
+            }
+        }
+        fn label_spacing(&self, (): &Self::Handle) -> Option<LabelSpacing> {
+            self.spacing_reads.set(self.spacing_reads.get() + 1);
+            self.label_spacing
         }
         fn first_baseline(&mut self, (): &Self::Handle, kind: PieceKind, _: Size) -> Option<f64> {
             self.reads += 1;
@@ -4989,6 +5008,73 @@ mod tree_tests {
             false,
             Scope::detached(),
         )
+    }
+
+    #[test]
+    fn decorated_label_spacing_is_shared_between_passes_and_expires_with_its_font() {
+        use crate::layout::{
+            Axis, FillThrough, FrameLayout, PaddingLayout, StackLayout, measure_node,
+        };
+        let mut tree = Tree::new(Probe::default(), (), Size::ZERO);
+        let root = tree.root();
+        tree.nodes[root].layout = Rc::new(StackLayout {
+            axis: Axis::Vertical,
+            spacing: None,
+            align: CrossAlign::Leading,
+        });
+        let top = leaf(&mut tree, kinds::LABEL);
+        let bottom = leaf(&mut tree, kinds::LABEL);
+        tree.attach(root, top);
+        let padding = Rc::new(PaddingLayout {
+            insets: Cell::new(Insets::symmetric(4., 0.)),
+        });
+        let wrappers: [Rc<dyn Layout>; 3] = [
+            Rc::new(FrameLayout {
+                width: Some(96.),
+                height: None,
+            }),
+            padding.clone(),
+            Rc::new(FillThrough),
+        ];
+        let mut parent = root;
+        for layout in wrappers {
+            let wrapper = tree.create_node(
+                kinds::CONTAINER,
+                &(),
+                layout,
+                Flex::default(),
+                false,
+                false,
+                Scope::detached(),
+            );
+            tree.attach(parent, wrapper);
+            parent = wrapper;
+        }
+        tree.attach(parent, bottom);
+        let check = |tree: &mut Tree<Probe>, height, count| {
+            for w in [130., 150.] {
+                assert_eq!(
+                    measure_node(tree, root, Proposal::new(Some(w), None)).height,
+                    height
+                );
+            }
+            assert_eq!(tree.toolkit.spacing_reads.get(), count);
+        };
+        // No native spacing preference is also a cacheable answer.
+        check(&mut tree, 48., 2);
+        tree.toolkit.label_spacing = Some(LabelSpacing::from_em(16., 2.));
+        tree.invalidate_all_measurements();
+        check(&mut tree, 42., 4);
+        tree.toolkit.label_spacing = Some(LabelSpacing::from_em(16., 3.));
+        tree.mark_needs_measure_impl(bottom);
+        check(&mut tree, 43., 5);
+        // Vertical padding separates the labels. Only the first label's lower edge remains.
+        padding.insets.set(Insets::all(4.));
+        tree.mark_needs_measure_impl(parent);
+        check(&mut tree, 58., 5);
+        padding.insets.set(Insets::ZERO);
+        tree.mark_needs_measure_impl(parent);
+        check(&mut tree, 43., 5);
     }
 
     // A font or content change can move a baseline without resizing the label.
@@ -5076,6 +5162,7 @@ mod tree_tests {
         let tree = Tree::new(
             Probe {
                 dropped: dropped.clone(),
+                spacing_reads: Cell::new(0),
                 ..Probe::default()
             },
             (),
@@ -5125,6 +5212,7 @@ mod tree_tests {
         let mut tree = Tree::new(
             Probe {
                 dropped,
+                spacing_reads: Cell::new(0),
                 ..Probe::default()
             },
             (),

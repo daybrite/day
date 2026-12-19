@@ -180,3 +180,62 @@ fn cards_and_grouped_sections_receive_the_same_toolkit_shape() {
         .count();
     assert_eq!(cards, 3);
 }
+
+#[test]
+fn reports_inside_a_native_callback_reflow_without_remounting_or_resizing() {
+    use day_spec::{Fold, FoldPosture, Size, SizeClass};
+    let compact = SizeClass::from_size(390., 844.);
+    let wide = SizeClass::from_size(1200., 900.);
+    let content = rectangle()
+        .width(move || {
+            if day_core::size_class() == Some(compact) {
+                40.
+            } else {
+                80.
+            }
+        })
+        .height(|| 20. * day_core::text_scale())
+        .padding(day_core::safe_area)
+        .padding(|| if day_core::fold().is_some() { 3. } else { 0. })
+        .wrapper_id(day_core::id!(adaptive));
+    let probe = mount(column((content,)).any());
+    day_core::set_size_class(wide);
+    day_core::set_safe_area(Insets::ZERO);
+    day_reactive::flush_sync();
+    let node = day_core::with_tree(|tree| tree.find_by_id("adaptive").unwrap());
+    let original = frame("adaptive");
+    assert_eq!(original.size, Size::new(80., 20.));
+
+    let fold = Fold {
+        bounds: Rect::new(195., 0., 0., 844.),
+        window: Size::new(390., 844.),
+        vertical: true,
+        posture: FoldPosture::HalfOpened,
+        separating: true,
+    };
+    day_core::with_tree(|tree| {
+        day_core::set_size_class(compact);
+        day_core::set_safe_area(Insets::symmetric(5., 8.));
+        day_core::set_window_fold(day_spec::WINDOW_NODE, Some(fold));
+        probe.set_text_scale(1.5);
+        day_core::note_text_size_changed();
+        assert_eq!(tree.node_frame(node), Some(original));
+    });
+    day_reactive::flush_sync();
+    assert_eq!(frame("adaptive").size, Size::new(56., 52.));
+
+    day_core::with_tree(|tree| {
+        let root = tree.root_node();
+        day_core::set_window_size_class(root, wide);
+        day_core::set_window_safe_area(root, Insets::ZERO);
+        day_core::set_window_fold(day_core::rnode_to_id(root), None);
+        probe.set_text_scale(1.);
+        day_core::note_text_size_changed();
+    });
+    day_reactive::flush_sync();
+    assert_eq!(frame("adaptive"), original);
+    assert_eq!(
+        day_core::with_tree(|tree| tree.find_by_id("adaptive")),
+        Some(node)
+    );
+}

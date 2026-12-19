@@ -2468,14 +2468,16 @@ public final class DayBridge extends DayRuntime {
      * and an optional bundled font family (null for the system font; §18.4).
      */
     public static void setLabelFont(
-            View v, float sp, int weight, boolean italic, String family, boolean tabular) {
+            View v, float sp, float scale, int weight, boolean italic, String family, boolean tabular) {
         TextView t = (TextView) v;
         // Tabular figures via the OpenType feature, so the typeface is untouched and only the
         // digits change metrics. A font without `tnum` ignores the request.
         t.setFontFeatureSettings(tabular ? "tnum" : null);
-        // COMPLEX_UNIT_SP applies the user's font scale (Settings ▸ Display ▸ Font size), the
-        // Android accessibility text scale; COMPLEX_UNIT_DIP does not.
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        // Apply the reader's nonlinear SP curve to the original style, exactly as
+        // textScale() does. Day's multiplier (including any cap) acts on that result.
+        float px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp,
+                t.getResources().getDisplayMetrics());
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, px * scale);
         // The Rust whole-label monospace flag uses Android's system family alias.
         // It is not an app font resource and must never enter the bundled-font cache.
         Typeface base = "monospace".equals(family) ? Typeface.MONOSPACE
