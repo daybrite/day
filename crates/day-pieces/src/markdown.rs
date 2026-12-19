@@ -495,12 +495,20 @@ pub(crate) mod conformance {
 
     use crate::*;
 
-    /// A marker box, so a case can compare heights by where two markers sit.
-    fn foot(id: day_core::ElementId) -> impl Piece {
-        rectangle()
-            .fill(day_spec::Color::hex(0x0033_6699))
-            .frame(10.0, 4.0)
-            .id(id)
+    // Both subjects get half the row so the same text wraps at the same width.
+    // Put the marker directly below each subject to measure its height without
+    // including the different automatic gaps below a document and a label.
+    fn measured(subject: impl Piece, marker: day_core::ElementId) -> impl Piece {
+        column((
+            subject,
+            rectangle()
+                .fill(day_spec::Color::hex(0x0033_6699))
+                .frame(10.0, 4.0)
+                .id(marker),
+        ))
+        .spacing(0.0)
+        .align(HAlign::Leading)
+        .grow(Dimension::Width)
     }
 
     const DOCUMENT: &str = "# Release notes\n\nThis build is **faster** and has `fewer` \
@@ -547,18 +555,11 @@ pub(crate) mod conformance {
             .page(move || {
                 column((
                     row((
-                        column((
-                            markdown(reply)
-                                .block_ids(|i| day_core::id!(mds_block, i))
-                                .width(200.0),
-                            foot(day_core::id!(mds_after)),
-                        ))
-                        .align(HAlign::Leading),
-                        column((
-                            label("Short").width(100.0),
-                            foot(day_core::id!(mds_reference)),
-                        ))
-                        .align(HAlign::Leading),
+                        measured(
+                            markdown(reply).block_ids(|i| day_core::id!(mds_block, i)),
+                            day_core::id!(mds_after),
+                        ),
+                        measured(label("Short"), day_core::id!(mds_reference)),
                     ))
                     .align(VAlign::Top),
                     button("More")

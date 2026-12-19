@@ -1921,6 +1921,10 @@ pub trait Layout: 'static {
   Stacks resolve gaps after expanding transparent groups, before distributing space,
   and use the same calculation for measurement, baseline offsets and placement.
   Explicit spacing (including zero) fixes every gap and removes the spacer minimum.
+  The [streaming Markdown case](crates/day-pieces/src/markdown.rs) uses equal-width
+  columns with zero spacing above its markers to compare the height of a document
+  reduced to one paragraph with a plain label at the same text size. The separate
+  [layout fixture](apps/conformance/src/layout_metrics.rs) tests automatic gaps.
   Wrapped rows use the ordinary gap between cells and keep their explicit run spacing.
 - **Child layout facts:** a parent cannot see into a child's wrappers, so `ChildRef` exposes a
   read-only facts surface — `priority()`, `is_spacer()`, `flexibility(axis)` — populated by
