@@ -136,6 +136,26 @@ impl TextPreset {
             max_text_scale: None,
         }
     }
+    /// A full Material 3 line box on every toolkit. Supply a bundled face or
+    /// `None` for the system face. For platform defaults use [`Self::new`]
+    /// with a semantic font instead.
+    pub const fn material(
+        role: day_spec::MaterialType,
+        family: Option<day_spec::FontFamily>,
+    ) -> Self {
+        let font = match family {
+            Some(family) => Font::custom(family, role.size),
+            None => Font::System(role.size),
+        };
+        Self::new(font)
+            .weight(role.weight)
+            .line_height(role.line_height / role.size)
+            .letter_spacing(role.tracking_em())
+    }
+    /// The font for inline runs in a label using this preset (see [`crate::TextBuilder::base`]).
+    pub const fn base_font(self) -> Font {
+        self.font
+    }
     /// Scale the resolved font, as [`LabelBuilder::font_scale`](crate::LabelBuilder::font_scale).
     pub const fn font_scale(mut self, scale: f64) -> TextPreset {
         self.font_scale = scale;

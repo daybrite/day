@@ -990,6 +990,7 @@ label(text)                        // text: impl IntoText — value, Signal<Stri
     .markdown().on_link(f)         //   inline markdown parsed at RUN TIME — the case a macro
                                    //   cannot serve, since the string is a translation or typed
                                    //   (docs/text-runs.md); a link run reports through on_link
+    .balanced()                                  // prefer even heading lines on Material
     .max_lines(n).truncation(Truncation::Middle)   // reactive; a duty on all eight (docs/text.md)
     .letter_spacing(0.05).line_height(1.4)         // multiples of the font size, reactive
     .underline(Decoration::wavy().color(c))        // whole-label decoration; .strikethrough(d)
@@ -1090,6 +1091,7 @@ x.padding(Space::L).spacing(Space::S)  // tokens: Space::{XS,S,M,L,XL} beside ra
 x.corner_radius(Radius::M)         //   Radius::{XS,S,M,L,XL}, Corner::CAPSULE beside raw points;
 x.background(SystemColor::Surface) //   any Ink: Color, Ink::adaptive(light, dark), a role (docs/color.md)
 cover(open_bool, |_| editor())     // a cover bound to a Signal<bool> (docs/cover.md)
+label(t).preset(&TextPreset::material(MaterialType::TITLE_MEDIUM, Some(res::fonts::heading)))
 label(t).preset(&CAPTION)          //   const CAPTION: TextPreset = TextPreset::new(Font::Caption).secondary()
 
 // structure
@@ -1829,6 +1831,23 @@ the resolved font size, so they follow Dynamic Type with the font. `FontSpec` ca
 font features (`tabular`, `small_caps`, `oldstyle_figures`), and a run's underline and
 strikethrough are each an `Option<Decoration { style, color }>`. `TextAlign` (with
 `Justified`) is the one alignment enum for labels, canvas anchors and styled documents.
+
+Android maps semantic fonts to the shared `MaterialType` scale. A label keeps the
+font's natural ascent above the first baseline and descent below the last. Between
+baselines it distributes the role's extra leading proportionally and makes room
+for taller fallback glyphs. `DayLabel` computes this at line breaking time, so width
+and text changes need no second measurement pass. An explicit positive line height
+keeps centered, full boxes even for one line. Clearing it restores the role.
+`TextPreset::material` uses those explicit boxes and the role's weight and tracking
+with a system or bundled face on any toolkit. `base_font()` supplies the matching
+font to inline text builders. `LabelProps::balanced` requests Android's balanced
+break strategy for a wrapping heading. Other toolkits retain native wrapping.
+See [typography](docs/text.md) and [native measurements](crates/day-toolkit-material/tests/android/TypographyInstrumentation.java).
+
+A plain Material editor without a floating label leaves the insets to its parent,
+with a 48 dp minimum. Adding a form label restores the native padding and minimum
+without replacing the editor. The docked search bar reserves the same 48 dp for
+its magnifier and back button so a focus change keeps the query in place.
 
 Android whole-label `.monospace()` resolves to `Typeface.MONOSPACE` before bundled-font
 lookup, preserving the system fixed-pitch face for selectable protocol text as well as ordinary

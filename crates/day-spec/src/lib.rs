@@ -7041,6 +7041,60 @@ impl Font {
     }
 }
 
+/// Material 3 type scale in unscaled sp. Android resolves semantic fonts from this
+/// table. Apps that supply their own faces can reuse it in a text preset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialType {
+    /// Font size in sp.
+    pub size: f64,
+    /// Default face weight.
+    pub weight: FontWeight,
+    /// Distance between baselines in sp at the design size.
+    pub line_height: f64,
+    /// Extra space between characters in sp at the design size.
+    pub tracking: f64,
+}
+
+impl MaterialType {
+    pub const DISPLAY_LARGE: Self = Self::regular(57., 64., -0.25);
+    pub const DISPLAY_MEDIUM: Self = Self::regular(45., 52., 0.);
+    pub const DISPLAY_SMALL: Self = Self::regular(36., 44., 0.);
+    pub const HEADLINE_LARGE: Self = Self::regular(32., 40., 0.);
+    pub const HEADLINE_MEDIUM: Self = Self::regular(28., 36., 0.);
+    pub const HEADLINE_SMALL: Self = Self::regular(24., 32., 0.);
+    pub const TITLE_LARGE: Self = Self::regular(22., 28., 0.);
+    pub const TITLE_MEDIUM: Self = Self::medium(16., 24., 0.15);
+    pub const TITLE_SMALL: Self = Self::medium(14., 20., 0.1);
+    pub const BODY_LARGE: Self = Self::regular(16., 24., 0.5);
+    pub const BODY_MEDIUM: Self = Self::regular(14., 20., 0.25);
+    pub const BODY_SMALL: Self = Self::regular(12., 16., 0.4);
+    pub const LABEL_LARGE: Self = Self::medium(14., 20., 0.1);
+    pub const LABEL_MEDIUM: Self = Self::medium(12., 16., 0.5);
+    pub const LABEL_SMALL: Self = Self::medium(11., 16., 0.5);
+
+    /// Tracking as a fraction of the font size, for label letter spacing.
+    #[must_use]
+    pub const fn tracking_em(self) -> f64 {
+        self.tracking / self.size
+    }
+
+    const fn regular(size: f64, line_height: f64, tracking: f64) -> Self {
+        Self {
+            size,
+            weight: FontWeight::Regular,
+            line_height,
+            tracking,
+        }
+    }
+
+    const fn medium(size: f64, line_height: f64, tracking: f64) -> Self {
+        Self {
+            weight: FontWeight::Medium,
+            ..Self::regular(size, line_height, tracking)
+        }
+    }
+}
+
 /// Font weight, matching `UIFont.Weight` / SwiftUI `Font.Weight` (lightest → heaviest).
 /// Ordered by heaviness, so backends can e.g. map `>= Semibold` to a synthesized bold face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -8316,6 +8370,8 @@ pub mod props {
         /// color renders primary, which is legible and correct, just not dimmed.
         pub role: TextRole,
         pub wraps: bool,
+        /// Prefer balanced line lengths in short headings where supported.
+        pub balanced: bool,
         /// Maximum rendered lines; zero is unlimited. A duty on every toolkit: the label
         /// draws at most this many lines, ends the last one as [`Self::truncation`] says when
         /// text is left over, and measures no taller than that many lines. Changes arrive as
@@ -8330,9 +8386,9 @@ pub mod props {
         /// by the resolved size and repeats that when the font changes.
         pub letter_spacing: f64,
         /// The distance between baselines as a multiple of the label's resolved font size.
-        /// `0.0` (and anything nonpositive or nonfinite) is the font's natural line height,
-        /// about 1.2. The extra space is split above and below each line, so a one-line
-        /// label grows too and its text stays centered in the line box.
+        /// `0.0` (and anything nonpositive or nonfinite) restores the platform default,
+        /// including the Material role. An explicit multiple splits extra space above and
+        /// below each line, so even a one-line label gets a full, centered line box.
         pub line_height: f64,
         /// Emit [`Event::TextSelected`] when the reader's
         /// selection in this label changes ([`Cap::LabelSelection`]).

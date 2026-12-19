@@ -2567,6 +2567,7 @@ mod imp {
         static fn setLabelRuns(v: android.view.View, node: jlong, text: JString, starts: jint[], ends: jint[], flags: jint[], colors: jint[], backgrounds: jint[], scales: jint[], links_joined: JString, decorations: jint[]),
         static fn setLabelSecondary(v: android.view.View, on: jboolean),
         static fn setLabelSingleLine(view: android.view.View),
+        static fn setLabelBalanced(view: android.view.View),
         static fn setLabelParagraph(view: android.view.View, max_lines: jint, truncation: jint, letter_spacing: jfloat, line_height: jfloat),
         static fn setLabelRole(view: android.view.View, line_height: jfloat, letter_spacing: jfloat),
         static fn setLabelReportsSelection(view: android.view.View, node: jlong),
@@ -4349,7 +4350,7 @@ mod imp {
         }
     }
 
-    /// A semantic [`Font`]'s role in Material's type scale (docs/fonts.md "Android"): the
+    /// A semantic [`Font`]'s role in Material's type scale (docs/text.md): the
     /// size in **sp**, the role's weight, its line height in sp and its tracking in sp.
     /// `None` for a font with a size of its own.
     ///
@@ -4368,18 +4369,24 @@ mod imp {
     /// role: the two that differ by a point on Apple's scale land on the same step here.
     #[must_use]
     pub fn font_role(f: Font) -> Option<(f32, day_spec::FontWeight, f32, f32)> {
-        use day_spec::FontWeight::{Medium, Regular};
-        Some(match f {
-            Font::LargeTitle => (32.0, Regular, 40.0, 0.0),
-            Font::Title => (28.0, Regular, 36.0, 0.0),
-            Font::Title2 | Font::Title3 => (22.0, Regular, 28.0, 0.0),
-            Font::Headline => (16.0, Medium, 24.0, 0.15),
-            Font::Body | Font::Callout => (16.0, Regular, 24.0, 0.5),
-            Font::Subheadline | Font::Footnote => (14.0, Regular, 20.0, 0.25),
-            Font::Caption => (12.0, Regular, 16.0, 0.4),
-            Font::Caption2 => (11.0, Medium, 16.0, 0.5),
+        use day_spec::MaterialType as M;
+        let role = match f {
+            Font::LargeTitle => M::HEADLINE_LARGE,
+            Font::Title => M::HEADLINE_MEDIUM,
+            Font::Title2 | Font::Title3 => M::TITLE_LARGE,
+            Font::Headline => M::TITLE_MEDIUM,
+            Font::Body | Font::Callout => M::BODY_LARGE,
+            Font::Subheadline | Font::Footnote => M::BODY_MEDIUM,
+            Font::Caption => M::BODY_SMALL,
+            Font::Caption2 => M::LABEL_SMALL,
             Font::System(_) | Font::Custom(..) => return None,
-        })
+        };
+        Some((
+            role.size as f32,
+            role.weight,
+            role.line_height as f32,
+            role.tracking as f32,
+        ))
     }
 
     /// Size (in **sp**, which scales with Settings ▸ Display ▸ Font size, the Android
@@ -5539,6 +5546,10 @@ mod imp {
                             let _ = java_in(env, |env| {
                                 DayBridge::setLabelSingleLine(env, view.as_obj())
                             });
+                        }
+                        if p.balanced && p.wraps {
+                            let _ =
+                                java_in(env, |env| DayBridge::setLabelBalanced(env, view.as_obj()));
                         }
                         let paragraph = p.paragraph();
                         if paragraph != day_spec::props::LabelParagraph::default() {

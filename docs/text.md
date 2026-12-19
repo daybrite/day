@@ -53,7 +53,7 @@ Each maps to the platform's native text style where one exists, so sizes and wei
 | **[UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")** ([iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")) | [`UIFont.preferredFont(forTextStyle:)`](https://developer.apple.com/documentation/uikit/uifont) (Dynamic Type) | Yes, live, via `adjustsFontForContentSizeCategory` (Settings ▸ Accessibility ▸ Larger Text) |
 | **[AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")** ([macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")) | [`NSFont.preferredFont(forTextStyle:)`](https://developer.apple.com/documentation/appkit/nsfont) | Follows the system font settings |
 | **[WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui")** | point sizes (aligned to the desktop scale) | Yes, `FontSize` tracks the OS text-scale-factor |
-| **[Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")** | `sp` sizes (mobile scale, aligned to [iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")) | Yes, `sp` tracks Settings ▸ Display ▸ Font size |
+| **[Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")** | Material 3 roles in `sp` | Yes, `sp` tracks Settings ▸ Display ▸ Font size |
 | **[GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk")** | Pango point sizes | Yes, Pango sizes track GNOME's text-scaling-factor |
 | **[Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt")** | QFont point sizes | Honors the system DPI/font (no separate large-text toggle) |
 | **[Web](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom")** | rem-based ramp: the Apple text-style ratios with `Body` = 1, scaled by day.css's `--day-text-scale`: 0.8125 on a desktop pointer, so one Apple point is one CSS pixel and `Body` is 13px like [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit"); 1 on a touch pointer, where `html` is anchored to `-apple-system-body` and every step lands on the [iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") ramp | Yes; 1rem is the browser's default-font-size preference (day.css pins `html` at `font-size: 100%`), so every style tracks it, and on [iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") the anchor makes it track Dynamic Type; page zoom applies on top |
@@ -155,6 +155,43 @@ Every `TextPreset` builder is `const` ([`small_caps`](https://docs.rs/day-pieces
 runtime value, and [`.preset`](https://docs.rs/day-pieces/latest/day_pieces/trait.LabelBuilder.html#tymethod.preset) applies the same steps the equivalent chain would. It replaces a
 repeated [`label`](https://docs.rs/day-pieces/latest/day_pieces/fn.label.html)`(t)`[`.font`](https://docs.rs/day-pieces/latest/day_pieces/trait.LabelBuilder.html#tymethod.font)`(Font::Caption)`[`.secondary`](https://docs.rs/day-pieces/latest/day_pieces/trait.LabelBuilder.html#tymethod.secondary)`()` without adding a style system: the preset
 is still semantic fonts and the platform's colors.
+
+### Material typography
+
+On [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material"), semantic labels use the Material 3 type scale.
+A single line occupies the font’s ascent and descent. When a label wraps, the
+extra space goes between lines. This keeps a short subject and a two-line
+preview close together as the reader changes the text size. The line spacing
+can grow for a taller fallback font.
+
+| Day font | Material role | Size / baseline distance in sp |
+| --- | --- | --- |
+| LargeTitle | headlineLarge | 32 / 40 |
+| Title | headlineMedium | 28 / 36 |
+| Title2, Title3 | titleLarge | 22 / 28 |
+| Headline | titleMedium | 16 / 24 |
+| Body, Callout | bodyLarge | 16 / 24 |
+| Subheadline, Footnote | bodyMedium | 14 / 20 |
+| Caption | bodySmall | 12 / 16 |
+| Caption2 | labelSmall | 11 / 16 |
+
+For a design that keeps the full line height above and below the text, use
+[`TextPreset::material`](https://docs.rs/day-pieces/latest/day_pieces/struct.TextPreset.html#method.material).
+It applies the size, weight, tracking and full line height on every toolkit.
+Pass a bundled family or `None` for the system font.
+
+```rust
+const TITLE: TextPreset =
+    TextPreset::material(MaterialType::TITLE_MEDIUM, Some(res::fonts::heading));
+label(res::str::headline()).preset(&TITLE).balanced().max_lines(3)
+```
+
+For short headings, [`.balanced()`](https://docs.rs/day-pieces/latest/day_pieces/trait.LabelBuilder.html#tymethod.balanced)
+asks Android to balance the lengths of wrapped lines. Other toolkits keep their
+usual line breaks. Use [`base_font()`](https://docs.rs/day-pieces/latest/day_pieces/struct.TextPreset.html#method.base_font)
+to match the font in [inline runs](text-runs.md). To borrow only a role’s
+letter spacing, [`tracking_em()`](https://docs.rs/day-spec/latest/day_spec/struct.MaterialType.html#method.tracking_em)
+returns it as a fraction of the font size.
 
 ## Custom sizes and accessibility
 
@@ -379,9 +416,9 @@ font:
 - [`.letter_spacing(ems)`](https://docs.rs/day-pieces/latest/day_pieces/trait.LabelBuilder.html#tymethod.letter_spacing) adds space after each character: `0.05` is 5% of the font
   size, and a negative value tightens. Zero is the font's own spacing.
 - [`.line_height(multiple)`](https://docs.rs/day-pieces/latest/day_pieces/trait.LabelBuilder.html#tymethod.line_height) sets the distance between baselines: `1.5` on a 16-point
-  font is 24 points. The font's natural line height (about `1.2`) applies until this is set
-  and again for zero. The extra space is split above and below each line, so a one-line label
-  grows too and its text stays centered in the line box.
+  font is 24 points. Zero restores the default for the font, including the Material
+  role on Android. A positive multiple splits the extra space above and below
+  each line, so a one-line label grows too and stays centered in the line box.
 
 Each takes a constant, a signal or a closure, and a change re-measures the label. Line height
 has one form, the multiple, because an absolute height in points would stop following the

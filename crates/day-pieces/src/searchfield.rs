@@ -121,6 +121,12 @@ impl<S: Binding<String>> Piece for SearchBar<S> {
         if let Some(on_submit) = submit {
             field = field.on_submit(move || on_submit(&query.peek()));
         }
+        // Reserve the Material back button's 48 dp slot before focus changes.
+        let icon_padding = if day_core::toolkit_key() == Some("material") {
+            12.
+        } else {
+            8.
+        };
         let leading = switch(
             move || active.get(),
             move |open| {
@@ -139,7 +145,7 @@ impl<S: Binding<String>> Piece for SearchBar<S> {
                         .tint(day_spec::SystemColor::SecondaryText)
                         .decorative()
                         .frame(24., 24.)
-                        .padding(8.),
+                        .padding(icon_padding),
                 )
             },
         );

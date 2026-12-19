@@ -236,6 +236,7 @@ pub struct Label {
     pub(crate) small_caps: bool,
     pub(crate) oldstyle_figures: bool,
     pub(crate) wraps: bool,
+    pub(crate) balanced: bool,
     pub(crate) max_lines: Reactive<u32>,
     pub(crate) truncation: Reactive<Truncation>,
     pub(crate) letter_spacing: Reactive<f64>,
@@ -304,6 +305,7 @@ impl Label {
             small_caps: false,
             oldstyle_figures: false,
             wraps: true,
+            balanced: false,
             max_lines: Reactive::Const(0),
             truncation: Reactive::Const(Truncation::Tail),
             letter_spacing: Reactive::Const(0.0),
@@ -330,6 +332,12 @@ impl Label {
         self.wraps = false;
         self
     }
+    /// Balance wrapped lines in a short heading. Android uses its balanced
+    /// break strategy. Other toolkits keep their native wrapping.
+    pub fn balanced(mut self) -> Self {
+        self.balanced = true;
+        self
+    }
     /// Show at most this many lines, ending the last one with an ellipsis when text is left
     /// over. Zero means unlimited. The label measures no taller than the limit, on every
     /// toolkit. A constant, a `Signal<u32>` or a closure: a "Show more" toggle is
@@ -353,8 +361,9 @@ impl Label {
         self
     }
     /// The distance between baselines as a multiple of the font size: `1.5` for airy body
-    /// text, `1.0` for tightly set display type. The font's own line height (about `1.2`)
-    /// applies until this is set, and again for a value of zero.
+    /// text, `1.0` for tightly set display type. Zero restores the platform default.
+    /// On Android a semantic font adds leading only between lines by default.
+    /// A positive multiple keeps full, centered line boxes even for one line.
     pub fn line_height<M>(mut self, multiple: impl IntoReactive<f64, M>) -> Self {
         self.line_height = multiple.into_reactive();
         self
@@ -736,6 +745,7 @@ impl Piece for Label {
                 color,
                 role: self.role,
                 wraps: self.wraps,
+                balanced: self.balanced,
                 max_lines: seed.max_lines,
                 truncation: seed.truncation,
                 letter_spacing: seed.letter_spacing,

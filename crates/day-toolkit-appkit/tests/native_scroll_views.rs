@@ -231,16 +231,20 @@ mod native {
                     std::process::exit(0);
                 });
                 column((
-                    scroll(column(
-                        (0..30)
-                            .map(|_| {
-                                rectangle()
-                                    .fill(Color::rgb(0.5, 0.5, 0.5))
-                                    .frame(120.0, 40.0)
-                                    .any()
-                            })
-                            .collect::<Vec<_>>(),
-                    ))
+                    scroll(
+                        column(
+                            (0..30)
+                                .map(|_| {
+                                    rectangle()
+                                        .fill(Color::rgb(0.5, 0.5, 0.5))
+                                        .frame(120.0, 40.0)
+                                        .any()
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                        // No gaps, so the content is exactly 30 × 40pt and its bottom 1080pt down.
+                        .spacing(0.0),
+                    )
                     .scroll_target(jump)
                     .scroll_offset(offset)
                     .zoom(1.0..=4.0)

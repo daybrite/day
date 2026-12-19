@@ -28,9 +28,8 @@ import android.widget.TextView;
  * head or middle ellipsis on a single line only, so a one-line label with those modes runs in
  * single-line mode; several lines end with a tail ellipsis.</li>
  * <li>Letter spacing: `setLetterSpacing`, which already takes ems.</li>
- * <li>Line height: a {@link LineHeightSpan} over the whole text that gives every line exactly
- * `multiple * textSize` pixels, the extra split above and below (the CSS model). `setLineHeight`
- * is API 28 and puts the extra under the line only.</li>
+ * <li>Line height: a {@link LineHeightSpan} maintains the baseline rhythm inside a paragraph.
+ * Material roles trim the outer leading. An explicit multiple keeps full, centered boxes.</li>
  * <li>Decorations Android has no span for (a double, dotted or wavy line, or a line in its own
  * color) are stroked in {@link #onDraw} over the laid-out text; a plain single line stays the
  * native `UnderlineSpan`/`StrikethroughSpan`.</li>
@@ -181,7 +180,10 @@ public final class DayLabel extends TextView {
         float lineHeight = effectiveLineHeight();
         if (lineHeight > 0f && source.length() > 0) {
             SpannableString s = new SpannableString(source);
-            s.setSpan(new LineBox(Math.round(lineHeight * getTextSize())), 0, s.length(),
+            boolean trim = this.lineHeight <= 0f;
+            float px = lineHeight * getTextSize();
+            int height = trim ? (int) Math.ceil(px) : Math.round(px);
+            s.setSpan(new LineBox(height, trim), 0, s.length(),
                     Spanned.SPAN_INCLUSIVE_INCLUSIVE);
             shown = s;
         }
@@ -189,23 +191,52 @@ public final class DayLabel extends TextView {
         scheduleSelectionReport();
     }
 
-    /** Every line exactly `height` px tall, the difference from the font's own line split
-     *  evenly above and below, so the glyphs stay centered in the line box. */
+    /** Compute the edges from the actual broken lines, including on a width change.
+     *  A role adds leading only between baselines, in proportion to ascent and descent.
+     *  Keep taller fallback fonts intact. Explicit heights retain Day's centered boxes. */
     private static final class LineBox implements LineHeightSpan {
         private final int height;
+        private final boolean trim;
+        // StaticLayout can pass one line's edited metrics to the next line of
+        // the same run. Remember the input as well as the last output.
+        private int naturalAscent, naturalDescent, lastAscent, lastDescent, lastEnd;
 
-        LineBox(int height) {
+        LineBox(int height, boolean trim) {
             this.height = height;
+            this.trim = trim;
         }
 
         @Override
         public void chooseHeight(CharSequence text, int start, int end, int spanstartv, int lineHeight,
                 Paint.FontMetricsInt fm) {
-            int extra = height - (fm.descent - fm.ascent);
-            int above = Math.floorDiv(extra, 2);
-            fm.ascent -= above;
-            fm.descent += extra - above;
-            // Top and bottom follow, so the font padding of the first and last line adds nothing.
+            if (trim) {
+                if (start > 0 && start == lastEnd && fm.ascent == lastAscent
+                        && fm.descent == lastDescent && fm.top == lastAscent
+                        && fm.bottom == lastDescent) {
+                    fm.ascent = naturalAscent;
+                    fm.descent = naturalDescent;
+                } else {
+                    naturalAscent = fm.ascent;
+                    naturalDescent = fm.descent;
+                }
+            }
+            int natural = fm.descent - fm.ascent;
+            int extra = height - natural;
+            if (trim) {
+                if (extra > 0 && natural > 0) {
+                    int below = (int) Math.ceil((double) extra * fm.descent / natural);
+                    if (start > 0) fm.ascent -= extra - below;
+                    if (end < text.length()) fm.descent += below;
+                }
+                lastEnd = end;
+                lastAscent = fm.ascent;
+                lastDescent = fm.descent;
+            } else {
+                int above = Math.floorDiv(extra, 2);
+                fm.ascent -= above;
+                fm.descent += extra - above;
+            }
+            // Suppress TextView's additional first/last font padding in either mode.
             fm.top = fm.ascent;
             fm.bottom = fm.descent;
         }

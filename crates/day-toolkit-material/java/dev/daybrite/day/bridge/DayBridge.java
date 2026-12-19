@@ -2291,6 +2291,11 @@ public final class DayBridge extends DayRuntime {
         t.setTextAlignment(align == 1 ? View.TEXT_ALIGNMENT_CENTER : View.TEXT_ALIGNMENT_VIEW_END);
     }
 
+    /** Prefer similar line lengths for a wrapped heading. */
+    public static void setLabelBalanced(View view) {
+        ((TextView) view).setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED);
+    }
+
     /** `.single_line()`: one line whatever the limit, ended as the label's truncation says. */
     public static void setLabelSingleLine(View view) {
         if (view instanceof DayLabel) {
@@ -3796,6 +3801,9 @@ public final class DayBridge extends DayRuntime {
      *  entry and takes no traits. */
     private static final class InputState {
         int baseType;
+        // Only plain fields need to switch between a bare editor and a floating label.
+        android.graphics.Rect formPadding;
+        int formMinHeight;
         boolean applied, secure, readOnly, quiet;
         int purpose, submitLabel;
     }
@@ -3874,6 +3882,17 @@ public final class DayBridge extends DayRuntime {
         String[] texts = fieldTexts.get(box);
         if (texts == null) return;
         EditText e = box.getEditText();
+        InputState state = inputStates.get(box);
+        if (state != null && state.formPadding != null && e != null) {
+            // In a custom bar the parent owns the insets. Keep the touch target and
+            // let large text grow it. A live form label needs the original space back.
+            boolean bare = texts[0].isEmpty();
+            android.graphics.Rect p = state.formPadding;
+            e.setPaddingRelative(bare ? 0 : p.left, bare ? 0 : p.top,
+                    bare ? 0 : p.right, bare ? 0 : p.bottom);
+            e.setMinHeight(bare ? Math.round(48 * e.getResources().getDisplayMetrics().density)
+                    : state.formMinHeight);
+        }
         if (texts[0].isEmpty()) {
             box.setHintEnabled(false);
             box.setPlaceholderText(null);
@@ -3950,11 +3969,16 @@ public final class DayBridge extends DayRuntime {
         });
         box.addView(e, new TextInputLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        applyFieldTexts(box);
         if (plain) {
             box.setBoxStrokeWidth(0);
             box.setBoxStrokeWidthFocused(0);
+            st.formPadding = new android.graphics.Rect(e.getPaddingStart(), e.getPaddingTop(),
+                    e.getPaddingEnd(), e.getPaddingBottom());
+            st.formMinHeight = e.getMinHeight();
+            e.setHintTextColor(MaterialColors.getColor(e,
+                    com.google.android.material.R.attr.colorOnSurfaceVariant));
         }
+        applyFieldTexts(box);
         return box;
     }
     // Bundled vectors may use a large authoring canvas. TextInputLayout measures

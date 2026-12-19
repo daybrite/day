@@ -88,7 +88,9 @@ It removes the field’s own border. Choose it when building a regular or secure
 Omitting it keeps the platform style.
 
 The field still handles editing, selection, focus and submission. Native padding and background
-can vary by toolkit. Android removes the focused and unfocused strokes and keeps the form
+can vary by toolkit. Android removes the focused and unfocused strokes. A plain
+field without a form label leaves padding to its container and keeps a 48 dp
+minimum height. Adding a form label restores the native insets for the floating
 label. If the border normally indicates focus, use the field’s
 [`.focused(…)`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.focused)
 binding to highlight the surrounding surface.

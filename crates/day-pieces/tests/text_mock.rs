@@ -53,6 +53,36 @@ fn realized(probe: &MockProbe) -> usize {
 }
 
 #[test]
+fn material_preset_keeps_its_family_and_allows_a_live_line_height_override() {
+    const FAMILY: FontFamily = FontFamily::from_static("Fixture");
+    const TITLE: TextPreset = TextPreset::material(MaterialType::TITLE_MEDIUM, Some(FAMILY));
+    assert_eq!(TITLE.base_font(), Font::custom(FAMILY, 16.0));
+    let height = Signal::new(2.0);
+    let probe = boot(move || {
+        column((
+            label("Fixture title").preset(&TITLE).balanced(),
+            label("Fixture body")
+                .preset(&TextPreset::material(MaterialType::BODY_MEDIUM, None))
+                .line_height(height),
+        ))
+        .any()
+    });
+    let rows = labels(&probe);
+    let font = rows[0].font.unwrap();
+    assert_eq!(font.style, TITLE.base_font());
+    assert_eq!(font.weight, Some(FontWeight::Medium));
+    assert!((rows[0].paragraph.line_height - 1.5).abs() < 1e-9);
+    assert!((rows[0].paragraph.letter_spacing - 0.15 / 16.).abs() < 1e-9);
+    assert_eq!(rows[1].font.unwrap().style, Font::System(14.0));
+    assert!((rows[1].paragraph.line_height - 2.0).abs() < 1e-9);
+    let count = realized(&probe);
+    height.set(0.0);
+    flush_sync();
+    assert!(labels(&probe)[1].paragraph.line_height.abs() < 1e-9);
+    assert_eq!(realized(&probe), count);
+}
+
+#[test]
 fn paragraph_attributes_reach_the_toolkit_and_follow_their_signals() {
     let lines = Signal::new(3u32);
     let spacing = Signal::new(0.0);

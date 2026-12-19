@@ -229,7 +229,7 @@ pub mod prelude {
     pub use day_spec::{InputPurpose, SubmitLabel};
     // Canvas fonts and the platform font list (docs/fonts.md).
     pub use day_spec::{CanvasFont, FontFace, FontFamilyInfo, TextMetrics};
-    pub use day_spec::{Font, FontSpec, FontWeight, Role};
+    pub use day_spec::{Font, FontSpec, FontWeight, MaterialType, Role};
     // The styled-text document (docs/texteditor.md): what `.markdown()` parses into, what a
     // label's runs are, and what `day-piece-text-editor` edits, plus the Markdown / HTML / RTF
     // codecs over it.

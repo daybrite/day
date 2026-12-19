@@ -13269,10 +13269,16 @@ impl Toolkit for AppKit {
 
     fn label_spacing(&self, h: &Handle) -> Option<day_spec::LabelSpacing> {
         let font = h.downcast_ref::<NSTextField>()?.font()?;
-        Some(day_spec::LabelSpacing::from_em(
-            font.pointSize(),
-            font.leading(),
-        ))
+        let s = day_spec::LabelSpacing::from_em(font.pointSize(), font.leading());
+        // Whole points, as every measured size here is: a Mac can drive a 1x display, where a
+        // fractional gap (13pt text gives 4.875 above and 8.125 below) puts every view after it
+        // between pixels, and a list there scrolls to a row with a sliver of the one before it
+        // still in view.
+        Some(day_spec::LabelSpacing {
+            above: s.above.round(),
+            below: s.below.round(),
+            after_text: s.after_text.round(),
+        })
     }
 
     fn measure(&mut self, h: &Handle, kind: PieceKind, p: Proposal) -> Size {

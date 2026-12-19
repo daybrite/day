@@ -32,6 +32,14 @@ The instrumentation invokes native `View.performLongClick` and checks the result
 long press and scroll in the app: the fixture cannot verify an app’s own row bindings,
 menu actions, or touch interception by its complete view hierarchy.
 
+## Label and field measurements
+
+Use `--test Typography` with the command above. It measures a real label at
+different widths and font sizes, checks the outer edges and baseline distance
+before and after an explicit line height, and exercises balanced wrapping.
+It also checks the editor inside a plain field when a form label comes and goes.
+The strings in the test are synthetic fixtures.
+
 ## Drag handlers keep their touch stream
 
 `--test DragHold` runs `DragHoldInstrumentation.java`: a piece with a drag handler inside
