@@ -44,6 +44,11 @@ pub(crate) const GLIDE_US: f64 = 250_000.0;
 /// never get laid out (a list that is not shown).
 const GLIDE_FRAMES: u32 = 240;
 
+/// How many frames a glide runs before it says, once, where it is stuck: a normal one rests in
+/// about twenty. A CI log then tells rows that never get laid out from a target GTK will not
+/// hold, where the driver only sees `ui_idle` stay false.
+const LATE_FRAMES: u32 = 60;
+
 /// How long a wheel must rest before a burst of wheel steps counts as one finished drag.
 pub(crate) const WHEEL_QUIET_MS: u64 = 150;
 
@@ -306,7 +311,12 @@ pub(crate) fn glide(
             return finish();
         }
         let (v, h, exact) = match aim(sw) {
-            Aim::Wait => return glib::ControlFlow::Continue,
+            Aim::Wait => {
+                if frames.get() == LATE_FRAMES {
+                    log::warn!("scroll glide still waiting for its rows' layout after {LATE_FRAMES} frames");
+                }
+                return glib::ControlFlow::Continue;
+            }
             Aim::Stop => return finish(),
             Aim::At { v, h, exact } => (v, h, exact),
         };
@@ -322,6 +332,16 @@ pub(crate) fn glide(
         } else {
             1.0
         };
+        if frames.get() == LATE_FRAMES {
+            log::warn!(
+                "scroll glide not at rest after {LATE_FRAMES} frames: t {t:.2}, aiming at v {v:?} h {h:?} ({}), v at {} in {}..{} with page {}",
+                if exact { "exact" } else { "estimated" },
+                vadj.value(),
+                vadj.lower(),
+                vadj.upper(),
+                vadj.page_size(),
+            );
+        }
         // Done once the eased run is over and the value set on an earlier frame held through
         // the layout since: an instant glide sets on its first frame and checks on its second.
         if t >= 1.0 && exact && arrived(&vadj, v) && arrived(&hadj, h) {
