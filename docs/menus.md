@@ -722,6 +722,11 @@ titles and [`day::tr`](https://docs.rs/day-app/latest/day/fn.tr.html) all read t
 previous install's action closures; context menus share the dispatch map and are untouched,
 and the durable Preferences/New Window dispatch ids always survive.
 
+On AppKit a menu validates its items each time it opens or checks a key equivalent, and that
+answer replaces what `setEnabled` set. Day's menu target answers `validateMenuItem:` from the
+items it last built disabled, so a disabled item stays grey in the menu bar, the Dock menu
+and a context menu (`tests/native_main_menu.rs`).
+
 ## The auto Preferences item + the Window menu
 
 `day::register_preferences*` gives every platform its standard Settings…/Preferences item

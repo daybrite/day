@@ -1495,9 +1495,13 @@ pub fn note_appearance_changed() {
 /// scaling): every text measurement Day holds is stale. Backends call this from the platform's
 /// notification, once the native text has taken the new size. Day re-measures every node and
 /// re-lays every bound list row, so a content-sized row (docs/list.md "Row heights") takes its
-/// new height through `ListPatch::RowSizeInvalidated`. Skipped when the tree is busy or not
-/// installed yet: a tree built after the change measures at the new size anyway.
+/// new height through `ListPatch::RowSizeInvalidated`. A notification inside a toolkit call
+/// waits until that call releases the tree. A new tree measures at the current size.
 pub fn note_text_size_changed() {
+    tree::run_posted_or_defer(Box::new(refresh_text_measurements));
+}
+
+fn refresh_text_measurements() {
     // Readers of `text_scale` first: a label under a `max_text_scale` cap patches its font
     // here, and the measurements forgotten below are then taken at the capped size.
     TEXT_SCALE_EPOCH.with(|c| {

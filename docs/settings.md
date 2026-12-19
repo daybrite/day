@@ -216,14 +216,13 @@ changes; the group calls it, and an app using the rows alone ([`appearance_row()
 
 ### Appearance on [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")
 
-On [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") a theme pick, and a language pick, **recreates the activity**. A Material DayNight
-theme resolves its light or dark variant when the activity's theme is resolved, at creation,
-and a live view never re-resolves the colors it was inflated with; so once
-`UiModeManager.setApplicationNightMode` has changed the app's `uiMode`, `DayActivity` recreates
-itself from `onConfigurationChanged`, which is also what the platform does for any app that
-leaves a system theme switch to it. The manifest keeps `uiMode` and `locale` in
-`configChanges` so that the recreation is Day's, taken once the new configuration is in hand.
-Two things make the recreation read as a theme change rather than a relaunch:
+On [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") changing the theme, language,
+font size or display size **recreates the activity**. The new activity resolves its
+Material colors and text sizes and converts layout units at the current display density.
+A display size change can leave the screen's pixel count unchanged while reducing the
+space available for text. Day handles these
+[configuration changes](https://developer.android.com/guide/topics/resources/runtime-changes)
+together, including changes made in system settings.
 
 - **A crossfade, not a flash.** The outgoing activity captures its window ([`PixelCopy`](https://developer.android.com/reference/android/view/PixelCopy), the
   composited frame) before `recreate()`, the next activity lays the capture over its window

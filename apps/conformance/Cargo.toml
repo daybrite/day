@@ -28,6 +28,8 @@ name = "dayapp"
 crate-type = ["rlib"]
 
 [dependencies]
+# Read the placed frames in the layout comparison fixture.
+day-core = { version = "0.*", path = "../../crates/day-core" }
 # The checkout this app lives in, by path: the conformance app is built against the commit it
 # sits in, never against a published Day (docs/testing.md).
 day = { version = "0.*", package = "day-app", path = "../../crates/day", features = ["conformance"] }
@@ -39,14 +41,10 @@ day-piece-text-editor = { version = "0.*", path = "../../crates/day-piece-text-e
 [target.'cfg(target_env = "ohos")'.dependencies]
 # The opt-in native-input fixture exercises an existing toolkit hook without adding a
 # public piece modifier just for the test.
-day-core = { version = "0.*", path = "../../crates/day-core" }
 day-spec = { version = "0.*", path = "../../crates/day-spec" }
 
 [build-dependencies]
 day-build = { version = "0.*", path = "../../crates/day-build" }
-
-[dev-dependencies]
-day-core = { path = "../../crates/day-core" }
 
 # Its own workspace: a package nested inside the framework's workspace without being a member
 # fails every cargo command, and the root excludes `apps/*` for the same reason.

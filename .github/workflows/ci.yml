@@ -873,6 +873,33 @@ jobs:
       artifact-prefix: conformance-
       app-id: dev.daybrite.conformance
       scripts: dayscript/conformance.yaml
+      # Every run includes layout-metrics-round-trip. Once a day, also build the
+      # native reference in the same job and change the running phone's settings.
+      script-setup: |
+        if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          probe=scripts/layout/compare.py
+          output="$RUNNER_TEMP/layout-$DAY_SCRIPT_TARGET.json"
+          case "$DAY_SCRIPT_TARGET" in
+            macos-appkit)
+              python3 "$probe" macos --output "$output"
+              ;;
+            ios-uikit)
+              device=$(xcrun simctl list devices booted -j | jq -er '
+                [.devices[][] | select(.state == "Booted")] |
+                if length == 1 then .[0] else error("expected one booted simulator") end |
+                if .name | startswith("iPad") then "tablet" else .udid end')
+              if [[ "$device" != tablet ]]; then
+                python3 "$probe" ios --device "$device" --output "$output"
+              fi
+              ;;
+            android-material)
+              avd=$(adb -s "$ANDROID_SERIAL" shell getprop ro.boot.qemu.avd_name | tr -d '\r')
+              if [[ "$avd" != *tablet* ]]; then
+                python3 "$probe" android --device "$ANDROID_SERIAL" --output "$output"
+              fi
+              ;;
+          esac
+        fi
       # The app is a workspace of its own inside this checkout, built by path: nothing to lint
       # beyond what the framework's own legs lint.
       lint: false

@@ -266,6 +266,11 @@ day_core::tls_group! {
     // lifetime.
     static MENU_TARGET: std::cell::RefCell<Option<Retained<DayMenuTarget>>> =
         const { std::cell::RefCell::new(None) };
+    /// The action ids of the custom menu items last built disabled. A menu validates its items
+    /// whenever it opens or checks a key equivalent, which overrides `setEnabled`, so
+    /// `DayMenuTarget`'s `validateMenuItem:` answers from this set.
+    static DISABLED_MENU_ACTIONS: std::cell::RefCell<std::collections::HashSet<u64>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
     /// The primary window's content view, for call sites without backend access that must
     /// address the main window specifically (cover re-homing, DAY_DUMP). With secondary
     /// windows open, `app.windows().firstObject()` is arbitrary (docs/windows.md).
@@ -16332,6 +16337,16 @@ define_class!(
                 }
             });
         }
+
+        /// AppKit asks before it shows or fires an item, and its answer replaces the item's
+        /// `isEnabled`: an app's `MenuEntry::enabled(false)` holds only through this answer.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            ffi_guard::contain(true, || {
+                let id = item.tag() as u64;
+                !DISABLED_MENU_ACTIONS.with(|disabled| disabled.borrow().contains(&id))
+            })
+        }
     }
 );
 
@@ -16590,6 +16605,14 @@ pub(crate) fn build_ns_menu(
                     // for the thread's life. It implements `fire:`; main thread.
                     unsafe { it.setTarget(Some(tobj)) };
                     it.setTag(*action as isize);
+                    DISABLED_MENU_ACTIONS.with(|disabled| {
+                        let mut disabled = disabled.borrow_mut();
+                        if *enabled {
+                            disabled.remove(action);
+                        } else {
+                            disabled.insert(*action);
+                        }
+                    });
                 }
                 it.setEnabled(*enabled);
                 // A checkable item takes NSMenuItem's own state, so macOS draws the ✓ it draws

@@ -55,6 +55,7 @@ public class DayActivity extends androidx.fragment.app.FragmentActivity {
         lastNightMode = DayBridge.isDarkMode();
         lastLocales = getResources().getConfiguration().getLocales().toLanguageTags();
         lastFontScale = getResources().getConfiguration().fontScale;
+        lastDensityDpi = getResources().getConfiguration().densityDpi;
         // The user's "Remove animations" switch has no configuration change to ride, so it is
         // watched directly (docs/accessibility.md); onDestroy takes the observer down.
         reduceMotionObserver = DayBridge.watchReduceMotion(this);
@@ -447,10 +448,14 @@ public class DayActivity extends androidx.fragment.app.FragmentActivity {
         // Day's measurements of them. The re-mount rebuilds both at the new scale, and a list's
         // content-sized rows with them (docs/list.md "Row heights").
         boolean fontScaleChanged = newConfig.fontScale != lastFontScale;
-        if (!nightChanged && !localesChanged && !fontScaleChanged) return;
+        // Display size can change with identical window pixels and fontScale. Both the
+        // native controls and Day's dp conversion (nativeStart) need the new density.
+        boolean densityChanged = newConfig.densityDpi != lastDensityDpi;
+        if (!nightChanged && !localesChanged && !fontScaleChanged && !densityChanged) return;
         lastNightMode = night;
         lastLocales = locales;
         lastFontScale = newConfig.fontScale;
+        lastDensityDpi = newConfig.densityDpi;
         // The change an app-level pick asked for has arrived; the recreation takes over the
         // idle gate from here (recreating()).
         recreateArmed = false;
@@ -466,6 +471,7 @@ public class DayActivity extends androidx.fragment.app.FragmentActivity {
     private String lastLocales = "";
     /** The system text scale the app was built at; seeded in onCreate. */
     private float lastFontScale = 1f;
+    private int lastDensityDpi;
 
     // --- Recreation through a crossfade (docs/settings.md "Appearance on Android") ---------
     //

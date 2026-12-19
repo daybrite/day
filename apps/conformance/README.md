@@ -79,6 +79,49 @@ It checks native choices/text editing, Back/outside dismissal, sheet placement, 
 and programmatic close races. See [dialog tests](../../docs/testing.md#native-arkui-dialog-tests).
 
 
+## Layout comparisons
+
+Every conformance run includes `layout-metrics-round-trip`. It scales a mounted label in
+a baseline-aligned row, restores it, then invalidates the layout at the same text size.
+The neighboring labels keep their original height and gap. The full set of frames must
+return to the original measurements.
+
+Scheduled and manual CI runs also compare the [same specimen](src/layout_metrics.rs)
+with [SwiftUI](scripts/layout/Reference.swift) on Mac and iPhone and
+[Jetpack Compose](scripts/layout/compose/src/main/java/Reference.kt) on an Android phone.
+The runner prints the dimensions and differences in the job log. It reads Day's placed
+frames and the native sample's geometry. It cannot detect paint or clipping errors inside
+those frames.
+
+After generating the scaffold, build the target and run the corresponding pair of
+commands from the Day checkout. The Apple tests use Xcode. The Android test also needs
+Gradle and the Android SDK used by the sample in `scripts/layout/compose`. Use a disposable
+booted simulator or emulator in portrait. The driver installs both test apps, changes
+system settings and restores those settings on exit. It leaves the apps installed.
+
+```sh
+cd apps/conformance
+day build -t macos-appkit
+python3 scripts/layout/compare.py macos --output build/layout-mac.json
+
+day build -t ios-uikit
+python3 scripts/layout/compare.py ios --device "$SIMULATOR_UDID" --output build/layout-ios.json
+
+day build -t android-material
+python3 scripts/layout/compare.py android --device "$ANDROID_SERIAL" --output build/layout-android.json
+```
+
+The phone tests change text size in the foreground, return to the default, then repeat
+each nondefault setting from a fresh Day launch. Android also increases display density
+by 20% while keeping the font scale fixed. AppKit uses the Mac's normal text size.
+
+The JSON records body height, default vertical gap, lead label height, the caption's
+vertical offset in a baseline-aligned row, paragraph height at 216 units wide, and available
+width. Apple uses points and Android uses dp. Live and fresh Day measurements must agree
+within half a unit. The same limit applies when returning to the initial setting. Native
+differences above two units fail, with up to one unit per line for longer paragraphs to
+allow for accumulated rounding. These tolerances apply only to the fixture.
+
 ## Generated native projects
 
 Use a Day CLI with automatic native project generation; Apple builds require **Xcode 27

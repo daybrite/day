@@ -167,6 +167,19 @@ fn main() {
                         Flags::Command | Flags::Shift
                     );
                     assert!(!quit.isEnabled());
+                    // A menu validates its items before it opens, and the answer replaces
+                    // `isEnabled`: the disabled item stays disabled, the others enabled.
+                    application.update();
+                    assert!(
+                        !quit.isEnabled(),
+                        "validation keeps a disabled item disabled"
+                    );
+                    let about = application
+                        .itemArray()
+                        .into_iter()
+                        .find(|item| item.tag() == 41)
+                        .unwrap();
+                    assert!(about.isEnabled());
                     let hide = application
                         .itemArray()
                         .into_iter()

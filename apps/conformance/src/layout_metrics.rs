@@ -1,0 +1,112 @@
+// Copyright © The Daybrite Project
+// SPDX-License-Identifier: MPL-2.0
+
+//! Synthetic text fixture shared by the conformance suite and scripts/layout.
+//! The native references use the same strings, styles and wrapping width.
+
+use day::prelude::*;
+use day::{Case, Drive};
+
+fn specimen(scale: Signal<f64>) -> impl Piece {
+    let (body, caption) = if cfg!(target_os = "android") {
+        (
+            TextPreset::material(MaterialType::BODY_LARGE, None),
+            TextPreset::material(MaterialType::BODY_SMALL, None),
+        )
+    } else {
+        (TextPreset::new(Font::Body), TextPreset::new(Font::Caption))
+    };
+    column((
+        label("Ag").preset(&body).id(day::id!(metric_first)),
+        label("Ag").preset(&body).id(day::id!(metric_second)),
+        row((
+            label("Ag")
+                .preset(&body)
+                .font_scale(scale)
+                .id(day::id!(metric_lead)),
+            label("Ag").preset(&caption).id(day::id!(metric_caption)),
+        ))
+        .align(VAlign::FirstBaseline),
+        label("Open the next message in the inbox")
+            .preset(&body)
+            .id(day::id!(metric_wrap))
+            .width(216.0),
+        label("Ag")
+            .preset(&body)
+            .id(day::id!(metric_span))
+            .grow(Dimension::Width),
+    ))
+    .align(HAlign::Leading)
+}
+
+// Distances are in logical units relative to siblings, independent of the window origin.
+fn metrics() -> Option<[f64; 6]> {
+    day_core::try_with_tree(|tree| {
+        let frame = |id| tree.node_frame(tree.find_by_id(id)?);
+        let first = frame("metric_first")?;
+        let second = frame("metric_second")?;
+        let lead = frame("metric_lead")?;
+        let caption = frame("metric_caption")?;
+        Some([
+            first.size.height,
+            second.origin.y - first.origin.y - first.size.height,
+            lead.size.height,
+            caption.origin.y - lead.origin.y,
+            frame("metric_wrap")?.size.height,
+            frame("metric_span")?.size.width,
+        ])
+    })?
+}
+
+#[day::test]
+fn layout_metrics_round_trip() -> Case {
+    let scale = Signal::new(1.0);
+    Case::new()
+        .page(move || specimen(scale))
+        .drive(move |d: Drive| async move {
+            d.wait_idle().await?;
+            let original = metrics();
+            d.check(
+                original.is_some_and(|m| m[0] > 0.0 && m[1] >= -0.5 && m[4] >= m[0] && m[5] > 0.0),
+                "body labels have positive height and do not overlap",
+            )?;
+            scale.set(1.5);
+            d.wait_idle().await?;
+            d.assert_visible("metric_caption").await?;
+            d.check(
+                metrics().zip(original).is_some_and(|(large, normal)| {
+                    large[2] > normal[2] && large[0] == normal[0] && large[1] == normal[1]
+                }),
+                "only the scaled lead grows",
+            )?;
+            scale.set(1.0);
+            d.wait_idle().await?;
+            d.check_eq(metrics(), original)?;
+            day_core::note_text_size_changed();
+            d.wait_idle().await?;
+            d.check_eq(metrics(), original)
+        })
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", target_os = "macos"))]
+pub fn record() -> impl Piece {
+    let task = day::task(async {
+        // A running simulator can deliver several layout passes per settings change.
+        // Publish each distinct result atomically so the driver can wait for it to settle.
+        let dir = day::app_temp_dir();
+        let mut last = None;
+        loop {
+            day::sleep(200).await;
+            if let Some(values) = metrics()
+                && last != Some(values)
+            {
+                let path = dir.join("day-layout.tmp");
+                std::fs::write(&path, format!("{values:?}")).expect("write metrics");
+                std::fs::rename(path, dir.join("day-layout.json")).expect("publish metrics");
+                last = Some(values);
+            }
+        }
+    });
+    Scope::current().on_cleanup(move || task.abort());
+    specimen(Signal::new(1.0))
+}

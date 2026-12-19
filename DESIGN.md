@@ -1948,11 +1948,17 @@ Proposal negotiation multiplies measure probes down the tree, and on Android/UIK
 measure is an FFI round-trip — so the cache is not an optimization, it is part of the design
 (floem gets this from taffy; neither hop nor pane solved it, and both simply re-ran full layout):
 
-- **Per-node measure cache** keyed by quantized `Proposal` (+ layout direction + density epoch),
-  invalidated by the node's `needs_measure` generation. `MeasureCx` answers child measures from
-  cache before delegating. Probes are bounded (≤3 distinct proposals per child per pass —
-  SwiftUI's own ceiling). Leaf text measurement additionally caches on
-  (text, font, resolved width) for android/uikit.
+- Each node caches up to four sizes keyed by quantized proposal and one first baseline keyed
+  by the allocated size. The baseline slot also records an answer of `None`. Invalidating
+  measurements clears both caches together, even when the next measure returns the same size.
+  This applies to individual edits, a recycled row changing width and a system text change.
+  Evicting old proposals to make space for the next one leaves the baseline valid.
+- A system text notification received during a toolkit call waits for the tree borrow to end.
+  Day then updates text-scale readers, refreshes list metrics and lays out the affected windows
+  and bound rows. The shared [layout fixture](apps/conformance/src/layout_metrics.rs) checks
+  that growing and restoring one font leaves neighboring metrics intact. The
+  [reference tests](apps/conformance/README.md#layout-comparisons) compare the same views
+  against SwiftUI and Jetpack Compose.
 - **Measure-call counts are part of the M1 day-mock golden tests** — the fine-grained claim is a
   regression test for layout too.
 
@@ -1965,8 +1971,10 @@ When a binding changes a size-affecting attribute:
    ([§10.2](#102-realization-the-rowhost-protocol)).
 2. Placement dirt (`needs_layout`) continues through measure boundaries to the subtree root.
    At the turn boundary, window roots and dirty detached list/tree cell roots run placement;
-   clean measurements answer from the proposal-keyed cache. A fixed frame stops remeasurement
-   above itself, but cannot suppress placement of newly inserted descendants. This matters for
+   clean measurements answer from the proposal-keyed cache. If a parent queried a fixed
+   frame's baseline, measurement also continues past that frame. A changed ascent can change
+   the height of the enclosing row. Otherwise, a fixed frame stops measurement while still
+   allowing placement of newly inserted descendants. This matters for
    an asynchronously loaded image inside a framed recycled row: otherwise it keeps its initial
    zero frame until the next native bind. The `list_async_content_inside_fixed_frame` and
    `tree_async_content_inside_fixed_frame` regressions in `day-pieces/tests/mock_e2e.rs` cover
@@ -2188,9 +2196,10 @@ engine's job:
   so adjacent frames tile without hairline gaps on fractional densities (2.625, 1.25, …).
 - Measure results are ceiled to the device grid, then converted back to points.
 - The `set_frame` diff uses a half-device-pixel epsilon.
-- Density is part of the measure-cache epoch: a monitor change / density configuration change
-  bumps the epoch and marks the tree `needs_measure` (Android delivery via [§9](#9-the-eight-toolkits-and-the-extra-combinations)'s configuration
-  plumbing; frames are re-multiplied on the new scale).
+- A toolkit that converts frames to pixels must refresh the conversion when the display
+  density changes. Android rebuilds the view hierarchy and tree with the new density
+  ([§9](#9-the-eight-toolkits-and-the-extra-combinations)). A density-only change can
+  leave the window's pixel dimensions unchanged.
 
 ### §7.10 Baseline alignment
 
@@ -2210,6 +2219,9 @@ Title-size number has a taller ascent than the Caption beside it.
   row to a native baseline-aligning container, so what it needs is where the text sits inside the
   box. That is also why nearly every toolkit can answer: AppKit, GTK and Android publish a
   baseline directly; UIKit, Qt, WinUI, ArkUI and the DOM derive one from the widget's font.
+- GTK temporarily clears the size request left by the last placement while reading the
+  widget's natural baseline. Otherwise shrinking text can leave the old minimum height
+  in force and make GTK report no baseline. The `layout-metrics-round-trip` case covers it.
 - `Layout::baseline` lets a container answer for its content, and every single-child wrapper
   forwards its child's. Without that, `.width(90)` on a label would silently remove it from the
   alignment — decorators are invisible at the call site.
@@ -3291,18 +3303,13 @@ Per-toolkit notes beyond pane's baseline (the day-new duties):
 
 Two lifecycle realities that shape backends beyond pane's baseline:
 
-- **Android configuration changes.** By default, rotation / dark mode / locale / density changes
-  **recreate the Activity** — fatal to a build-once tree holding `jobject` handles. Day takes
-  Flutter's stance: the scaffold manifest declares
-  `android:configChanges="orientation|screenSize|uiMode|locale|density|fontScale"`, and the
-  backend routes `onConfigurationChanged` into Day's signals and re-applies — locale → the
-  locale signal ([§12](#12-localization-fluent)), density → measure-cache epoch bump + frame
-  re-multiplication ([§7.9](#79-pixel-snapping-and-density)). Dark mode and language are the
-  exception: a Material DayNight theme cannot re-resolve live views, so for those two the
-  backend recreates the activity itself, as a re-mount of the tree behind a crossfade of the
-  previous frame, with the full route saved into the instance state and restored after the
-  rebuild ([docs/settings.md](docs/settings.md), "Appearance on Android"). The
-  suspend/resume/memory hooks ([§8.1](#81-the-toolkit-trait)) map to the Activity callbacks. Process-death state
+- **Android configuration changes.** The scaffold registers for configuration changes.
+  A resize alone runs layout at the new root size. When night mode, locale, font scale or
+  density changes, `DayActivity` recreates itself once for that configuration. This refreshes
+  the Material theme, text sizes, native controls and the conversion between dp and pixels.
+  The process and app scope survive. The new activity mounts a fresh tree and restores the
+  route behind a crossfade ([docs/settings.md](docs/settings.md), “Appearance on Android”).
+  The suspend/resume/memory hooks ([§8.1](#81-the-toolkit-trait)) map to the Activity callbacks. Process-death state
   restoration (`onSaveInstanceState`) is **DP-25** — v1 documents cold restart.
 - **Windows runtime choice.** The backend is WinUI 3 on the Windows App SDK (release 2.5.1),
   as designed. It first shipped against system XAML Islands instead (`Windows.UI.Xaml` ships in

@@ -10801,7 +10801,12 @@ impl Toolkit for Gtk {
         } else {
             -1
         };
+        // A GtkFixed child's last placement sets its minimum size. After a font shrinks,
+        // measuring with that minimum can suppress the natural baseline altogether.
+        let (width, height) = h.size_request();
+        h.set_size_request(-1, -1);
         let (_, _, _, nat_baseline) = h.measure(gtk4::Orientation::Vertical, for_width);
+        h.set_size_request(width, height);
         (nat_baseline >= 0).then_some(f64::from(nat_baseline))
     }
 

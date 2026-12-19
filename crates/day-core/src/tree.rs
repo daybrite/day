@@ -159,6 +159,12 @@ pub struct NodeData<H> {
 }
 
 impl<H> NodeData<H> {
+    fn invalidate_measurement(&mut self) {
+        self.needs_measure = true;
+        self.cache.clear();
+        self.baseline_cache = None;
+    }
+
     fn explicit_tooltip(&self) -> Option<&str> {
         self.has_explicit_tooltip
             .then(|| self.probe.tooltip.as_deref().unwrap_or_default())
@@ -886,11 +892,10 @@ impl<B: Toolkit> Tree<B> {
         while let Some(n) = self.nodes.get_mut(cur) {
             n.needs_layout = true;
             if measure {
-                n.needs_measure = true;
-                n.cache.clear();
-            }
-            if n.is_boundary {
-                measure = false;
+                // A fixed box can still move a baseline its parent used to size a row.
+                // Even a cached absence matters if the new content gains a baseline.
+                measure = !n.is_boundary || n.baseline_cache.is_some();
+                n.invalidate_measurement();
             }
             if n.parent.is_null() {
                 break;
@@ -909,8 +914,7 @@ impl<B: Toolkit> Tree<B> {
         let mut stack = vec![node];
         while let Some(cur) = stack.pop() {
             if let Some(n) = self.nodes.get_mut(cur) {
-                n.needs_measure = true;
-                n.cache.clear();
+                n.invalidate_measurement();
                 stack.extend(n.children.iter().copied());
             }
         }
@@ -2959,9 +2963,8 @@ impl<B: Toolkit> TreeOps for Tree<B> {
 
     fn invalidate_all_measurements(&mut self) {
         for (_, n) in &mut self.nodes {
-            n.needs_measure = true;
+            n.invalidate_measurement();
             n.needs_layout = true;
-            n.cache.clear();
         }
         // Cells keep a row's measurements while its width holds; forgetting the width makes the
         // dirty-cell sweep measure each bound row afresh, and a self-sizing row whose height
@@ -3322,7 +3325,7 @@ impl<B: Toolkit> TreeOps for Tree<B> {
         };
         let handle = self.toolkit.adopt(raw);
         node.handle = Some(handle);
-        node.needs_measure = true;
+        node.invalidate_measurement();
         self.windows.push(WindowEntry {
             root,
             size,
@@ -4916,17 +4919,22 @@ fn collect_menu_families(
 }
 
 #[cfg(test)]
-mod thread_exit_tests {
+mod tree_tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// A toolkit that records being dropped: the tree owns it, so it goes when the tree does.
-    struct Probe(Arc<AtomicBool>);
+    #[derive(Default)]
+    struct Probe {
+        dropped: Arc<AtomicBool>,
+        label_baseline: Option<f64>,
+        reads: usize,
+    }
 
     impl Drop for Probe {
         fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
+            self.dropped.store(true, Ordering::SeqCst);
         }
     }
 
@@ -4940,7 +4948,15 @@ mod thread_exit_tests {
         }
         fn move_child(&mut self, (): &Self::Handle, (): &Self::Handle, _: usize) {}
         fn measure(&mut self, (): &Self::Handle, _: PieceKind, _: Proposal) -> Size {
-            Size::new(0.0, 0.0)
+            Size::new(96.0, 20.0)
+        }
+        fn first_baseline(&mut self, (): &Self::Handle, kind: PieceKind, _: Size) -> Option<f64> {
+            self.reads += 1;
+            if kind == kinds::LABEL {
+                self.label_baseline
+            } else {
+                Some(12.0)
+            }
         }
         fn set_frame(&mut self, (): &Self::Handle, _: Rect, _: Option<&AnimSpec>) {}
         fn set_input_traits(&mut self, (): &Self::Handle, _: &InputTraits) -> Option<Self::Handle> {
@@ -4957,8 +4973,108 @@ mod thread_exit_tests {
         }
     }
 
+    fn leaf(tree: &mut Tree<Probe>, kind: PieceKind) -> RNode {
+        tree.create_node(
+            kind,
+            &(),
+            Rc::new(crate::LeafLayout),
+            Flex::default(),
+            true,
+            false,
+            Scope::detached(),
+        )
+    }
+
+    // A font or content change can move a baseline without resizing the label.
+    #[test]
+    fn same_size_baseline_expires_with_measurements() {
+        use crate::layout::{baseline_node, measure_node};
+        let mut tree = Tree::new(Probe::default(), (), Size::ZERO);
+        let label = leaf(&mut tree, kinds::LABEL);
+        let check = |tree: &mut Tree<Probe>, baseline, reads| {
+            tree.toolkit.label_baseline = baseline;
+            for _ in 0..2 {
+                let size = measure_node(tree, label, Proposal::UNCONSTRAINED);
+                assert_eq!(baseline_node(tree, label, size), baseline);
+            }
+            assert_eq!(tree.toolkit.reads, reads);
+        };
+        check(&mut tree, None, 1);
+        tree.mark_needs_measure_impl(label);
+        check(&mut tree, Some(12.0), 2);
+        tree.invalidate_subtree(label);
+        check(&mut tree, Some(15.0), 3);
+        tree.invalidate_all_measurements();
+        check(&mut tree, None, 4);
+    }
+
+    #[test]
+    fn baseline_changes_inside_a_fixed_frame_can_resize_the_row() {
+        use crate::layout::{Axis, FrameLayout, StackLayout, measure_node};
+        let mut tree = Tree::new(Probe::default(), (), Size::ZERO);
+        let row = tree.root();
+        tree.nodes[row].layout = Rc::new(StackLayout {
+            axis: Axis::Horizontal,
+            spacing: Some(0.0),
+            align: CrossAlign::FirstBaseline,
+        });
+        let frame = tree.create_node(
+            kinds::CONTAINER,
+            &(),
+            Rc::new(FrameLayout {
+                width: Some(96.0),
+                height: Some(20.0),
+            }),
+            Flex::default(),
+            false,
+            true,
+            Scope::detached(),
+        );
+        let label = leaf(&mut tree, kinds::LABEL);
+        let field = leaf(&mut tree, kinds::TEXT_FIELD);
+        tree.attach(row, frame);
+        tree.attach(frame, label);
+        tree.attach(row, field);
+        tree.toolkit.label_baseline = Some(12.0);
+        assert_eq!(
+            measure_node(&mut tree, row, Proposal::UNCONSTRAINED),
+            Size::new(192.0, 20.0)
+        );
+        tree.toolkit.label_baseline = Some(15.0);
+        tree.mark_needs_measure_impl(label);
+        assert_eq!(
+            measure_node(&mut tree, row, Proposal::UNCONSTRAINED),
+            Size::new(192.0, 23.0)
+        );
+        assert_eq!(tree.toolkit.reads, 3, "the unchanged field stays cached");
+    }
+
+    #[test]
+    fn text_size_change_during_a_native_callback_remeasures_after_the_borrow() {
+        use crate::layout::measure_node;
+        let mut tree = Tree::new(Probe::default(), (), Size::ZERO);
+        let label = leaf(&mut tree, kinds::LABEL);
+        tree.attach(tree.root(), label);
+        measure_node(&mut tree, label, Proposal::UNCONSTRAINED);
+        install_tree(Box::new(tree));
+        with_tree(|t| {
+            crate::note_text_size_changed();
+            assert_eq!(t.node_frame(label), None);
+        });
+        let placed = with_tree(|t| t.node_frame(label));
+        uninstall_tree();
+        assert_eq!(placed.map(|rect| rect.size), Some(Size::new(96.0, 20.0)));
+    }
+
     fn install_probe(dropped: &Arc<AtomicBool>) {
-        let tree = Tree::new(Probe(dropped.clone()), (), Size::new(0.0, 0.0));
+        let tree = Tree::new(
+            Probe {
+                dropped: dropped.clone(),
+                ..Probe::default()
+            },
+            (),
+            Size::new(0.0, 0.0),
+        );
         install_tree(Box::new(tree));
     }
 
@@ -5000,7 +5116,14 @@ mod thread_exit_tests {
     #[test]
     fn removing_an_unattached_node_releases_without_native_detach() {
         let dropped = Arc::new(AtomicBool::new(false));
-        let mut tree = Tree::new(Probe(dropped), (), Size::new(0.0, 0.0));
+        let mut tree = Tree::new(
+            Probe {
+                dropped,
+                ..Probe::default()
+            },
+            (),
+            Size::new(0.0, 0.0),
+        );
         let scope = Scope::detached();
         let node = tree.create_node(
             "fixture.detached",

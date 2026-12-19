@@ -33,12 +33,16 @@ Day uses each child's first text baseline. A child without a text baseline, such
 or slider, is centered vertically instead. The measurement accounts for the child's allocated
 height, including controls that center their text within a larger frame.
 
+Changing a font can move the baseline even when a label keeps its width and height.
+Day measures the baseline again and adjusts the row to fit. A fixed frame around the
+label still passes its new baseline to the row.
+
 ## Toolkit implementations
 
 | toolkit | source | `Cap::BaselineAlignment` |
 |---|---|---|
 | [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | the control's font, centered in its `alignmentRectInsets` box  | Native |
-| [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") | `gtk_widget_measure`'s natural-baseline out-param | Native |
+| [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") | the natural baseline from [`gtk_widget_measure`](https://docs.gtk.org/gtk4/method.Widget.measure.html), with the previous [size request](https://docs.gtk.org/gtk4/method.Widget.set_size_request.html) cleared during measurement | Native |
 | [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | `View.getBaseline()` | Native |
 | [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | derived: the view's font ascent, centered in its height | Emulated |
 | [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | derived: `QFontMetricsF::ascent()`, centered in its height | Emulated |
