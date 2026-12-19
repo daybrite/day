@@ -4886,12 +4886,13 @@ impl ListEntry {
     fn scroll_rows(self: &Rc<Self>, row: Option<usize>, align: day_spec::RowAlign, animated: bool) {
         let weak = Rc::downgrade(self);
         let asked = std::cell::Cell::new(false);
+        let bottom_reveal_sent = std::cell::Cell::new(false);
         // The model generation the glide aims in, and its last target.
         let aimed: std::cell::Cell<Option<(u64, f64)>> = std::cell::Cell::new(None);
         scroll::glide(
             &self.sw,
             animated,
-            move |sw| {
+            move |sw, final_v| {
                 let Some(entry) = weak.upgrade() else {
                     return scroll::Aim::Stop;
                 };
@@ -4918,6 +4919,22 @@ impl ListEntry {
                 let adj = sw.vadjustment();
                 let (value, page, upper) = (adj.value(), adj.page_size(), adj.upper());
                 let end = (upper - page).max(0.0);
+                // GtkListView converts the adjustment to a fractional row anchor
+                // and back to an integer during allocation. At the bottom it can
+                // repeatedly return 7 for an exact 8. Let GTK anchor the last
+                // row's trailing edge directly, then wait for that allocation.
+                if !bottom_reveal_sent.get()
+                    && final_v == Some(end)
+                    && (0.5..=1.0).contains(&(end - value))
+                    && entry
+                        .laid_rows()
+                        .iter()
+                        .any(|&(r, _, height)| r == n - 1 && height <= page)
+                    && list_view_scroll_to(&entry.listview, n - 1)
+                {
+                    bottom_reveal_sent.set(true);
+                    return scroll::Aim::Wait;
+                }
                 let Some(row) = row.map(|r| r.min(n - 1)) else {
                     aimed.set(Some((generation, end)));
                     return scroll::Aim::At {
@@ -4977,6 +4994,12 @@ impl ListEntry {
     /// anchor there with alignment 0 (`GtkListBase`'s `compute_scroll_align`), so the window
     /// is the view and the rows below it, as after a plain jump. GTK before 4.12: nothing to do.
     fn anchor_top(&self) {
+        // At the bottom, switching to the first fully visible row can round
+        // the offset down again and clip the last row by one logical unit.
+        let adj = self.sw.vadjustment();
+        if adj.upper() - adj.page_size() - adj.value() < 0.5 {
+            return;
+        }
         let top = self
             .laid_rows()
             .into_iter()
@@ -10848,7 +10871,7 @@ impl Toolkit for Gtk {
         scroll::glide(
             sw,
             animated,
-            move |sw| {
+            move |sw, _| {
                 let covers = |adj: &gtk4::Adjustment, want: i32| {
                     want <= 0 || adj.upper() + 0.5 >= f64::from(want)
                 };

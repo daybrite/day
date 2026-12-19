@@ -275,11 +275,13 @@ thread_local! {
 
 /// Scroll `sw` to where `aim` says, animated or on the next frame (see the module doc), then
 /// run `rested` once the view rests there (not when the glide was superseded, cancelled or
-/// gave up). Any glide already running on `sw` stops.
+/// gave up). Any glide already running on `sw` stops. The second argument to `aim`
+/// is the exact vertical target written on the previous frame after easing ended.
+/// A list can then tell a rounding error during allocation from a move in progress.
 pub(crate) fn glide(
     sw: &gtk4::ScrolledWindow,
     animated: bool,
-    aim: impl Fn(&gtk4::ScrolledWindow) -> Aim + 'static,
+    aim: impl Fn(&gtk4::ScrolledWindow, Option<f64>) -> Aim + 'static,
     rested: impl Fn(&gtk4::ScrolledWindow) + 'static,
 ) {
     let key = sw.as_ptr() as usize;
@@ -292,6 +294,7 @@ pub(crate) fn glide(
     watch_user_input(sw, key);
     // `(frame time, v, h)` at the first frame with a target: where the ease starts.
     let start: Cell<Option<(i64, f64, f64)>> = Cell::new(None);
+    let final_v = Cell::new(None);
     let frames = Cell::new(0_u32);
     sw.add_tick_callback(move |w, clock| {
         let Some(sw) = w.downcast_ref::<gtk4::ScrolledWindow>() else {
@@ -310,7 +313,7 @@ pub(crate) fn glide(
         if frames.get() > GLIDE_FRAMES {
             return finish();
         }
-        let (v, h, exact) = match aim(sw) {
+        let (v, h, exact) = match aim(sw, final_v.take()) {
             Aim::Wait => {
                 if frames.get() == LATE_FRAMES {
                     log::warn!("scroll glide still waiting for its rows' layout after {LATE_FRAMES} frames");
@@ -344,9 +347,12 @@ pub(crate) fn glide(
         }
         // Done once the eased run is over and the value set on an earlier frame held through
         // the layout since: an instant glide sets on its first frame and checks on its second.
-        if t >= 1.0 && exact && arrived(&vadj, v) && arrived(&hadj, h) {
-            rested(sw);
-            return finish();
+        if t >= 1.0 && exact {
+            if arrived(&vadj, v) && arrived(&hadj, h) {
+                rested(sw);
+                return finish();
+            }
+            final_v.set(v);
         }
         let k = eased(t);
         if let Some(v) = v {

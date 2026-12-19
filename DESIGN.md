@@ -3561,6 +3561,12 @@ process is not supported.
 > duty `Toolkit::list_scroll(ListScroll { row, align, animated })`, and `.scroll_to_row` is a
 > consumed command like `scroll_target`. The `first_visible` report and the plain scroll
 > patches remain in day-spec until every toolkit answers the new report and duty.
+> On GTK a glide checks the final offset after native layout. A `GtkListView` can
+> round its row anchor one logical unit short of the bottom. If the last row fits
+> and the exact bottom request came back short, GTK 4.12 and later get one
+> `gtk_list_view_scroll_to` request for that row. Day waits for the new allocation
+> and keeps the bottom anchor when it holds. The [native list test](crates/day-toolkit-gtk/tests/native_list_selection.rs)
+> checks both instant and animated scrolling.
 > Native AppKit drops also schedule a table reload and retile after the drop callback,
 > because the matching app-data echo deliberately skips Reload. This reconciles the document
 > scroll extent while retaining the viewport and selection; cell realization runs outside the

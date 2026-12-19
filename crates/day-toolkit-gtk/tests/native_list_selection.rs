@@ -1,9 +1,9 @@
 // Copyright © The Daybrite Project
 // SPDX-License-Identifier: MPL-2.0
-//! Native GTK selection, including sync before attachment and after a model reload.
+//! Native GTK list selection, model changes and scrolling.
 use day_spec::{
-    Event, ListSource, NodeId, Toolkit, kinds,
-    props::{ListPatch, ListProps},
+    Event, ListScroll, ListSource, NodeId, RowAlign, Toolkit, kinds,
+    props::{ListPatch, ListProps, RowHeight},
 };
 use day_toolkit_gtk::Gtk;
 use gtk4::prelude::*;
@@ -59,33 +59,31 @@ fn main() {
     // Every bind, as (row, physical cell).
     let binds = Rc::new(RefCell::new(Vec::<(usize, usize)>::new()));
     toolkit.update(&host, kinds::LIST, &ListPatch::Selected(vec![3]), None);
-    toolkit.attach_list(
-        &host,
-        ListSource {
-            first_visible: None,
-            viewport: None,
-            reader_scroll: None,
-            is_supplement: None,
-            is_header: None,
-            len: Rc::new({
-                let count = count.clone();
-                move || count.get()
-            }),
-            token_at: Rc::new(|row| row as u64),
-            bind_row: Rc::new({
-                let binds = binds.clone();
-                move |row, cell| binds.borrow_mut().push((row, cell as usize))
-            }),
-            bind_pinned: Rc::new(|_, _| {}),
-            recycle: Rc::new(|_| {}),
-            release: Rc::new(|_| {}),
-            layout_cell: Rc::new(|_, _| {}),
-            cell_height: Rc::new(|_| 0.0),
-            reorder: None,
-            delete: None,
-            swipe: None,
-        },
-    );
+    let source = ListSource {
+        first_visible: None,
+        viewport: None,
+        reader_scroll: None,
+        is_supplement: None,
+        is_header: None,
+        len: Rc::new({
+            let count = count.clone();
+            move || count.get()
+        }),
+        token_at: Rc::new(|row| row as u64),
+        bind_row: Rc::new({
+            let binds = binds.clone();
+            move |row, cell| binds.borrow_mut().push((row, cell as usize))
+        }),
+        bind_pinned: Rc::new(|_, _| {}),
+        recycle: Rc::new(|_| {}),
+        release: Rc::new(|_| {}),
+        layout_cell: Rc::new(|_, _| {}),
+        cell_height: Rc::new(|_| 0.0),
+        reorder: None,
+        delete: None,
+        swipe: None,
+    };
+    toolkit.attach_list(&host, source.clone());
     drain();
     assert_eq!(
         selection.selected(),
@@ -171,5 +169,71 @@ fn main() {
     window.set_child(None::<&gtk4::Widget>);
     window.destroy();
     toolkit.release(host);
-    println!("native list selection: sync, in-place reload, clear, and echo suppression passed");
+
+    count.set(4);
+    scroll_to_last_row(&mut toolkit, source);
+    println!("native list selection, reload, echo suppression and scrolling passed");
+}
+
+// Four 32-unit rows in a 120-unit viewport reproduce a GtkListView anchor
+// that can repeatedly land at 7 when asked for 8 on Apple silicon.
+fn scroll_to_last_row(toolkit: &mut Gtk, mut source: ListSource) {
+    let host = toolkit.realize(
+        kinds::LIST,
+        &ListProps {
+            row_height: RowHeight::Uniform(32.0),
+            ..Default::default()
+        },
+        NodeId(42),
+    );
+    let window = gtk4::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(320, 120);
+    window.set_child(Some(&host));
+    source.cell_height = Rc::new(|_| 32.0);
+    toolkit.attach_list(&host, source);
+    window.present();
+    let adj = host
+        .downcast_ref::<gtk4::ScrolledWindow>()
+        .unwrap()
+        .vadjustment();
+    let wait = |ready: &mut dyn FnMut() -> bool| {
+        let clock = std::time::Instant::now();
+        while !ready() {
+            assert!(
+                clock.elapsed().as_secs() < 3,
+                "list still moving at {} of {} minus {}",
+                adj.value(),
+                adj.upper(),
+                adj.page_size()
+            );
+            drain();
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+    };
+    wait(&mut || adj.page_size() > 0.0 && adj.upper() > adj.page_size());
+    for (row, animated) in [(3, false), (0, false), (3, true)] {
+        assert!(toolkit.list_scroll(
+            &host,
+            ListScroll {
+                row: Some(row),
+                align: RowAlign::Nearest,
+                animated,
+            }
+        ));
+        wait(&mut || toolkit.ui_idle());
+        let target = if row == 0 {
+            0.0
+        } else {
+            adj.upper() - adj.page_size()
+        };
+        assert!(
+            (adj.value() - target).abs() < 0.5,
+            "row {row}, animated {animated}, expected {target}, got {}",
+            adj.value()
+        );
+    }
+    window.set_child(None::<&gtk4::Widget>);
+    window.destroy();
+    toolkit.release(host);
 }

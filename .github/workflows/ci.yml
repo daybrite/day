@@ -996,6 +996,9 @@ jobs:
             qt) brew install qt pkg-config ;;
             gtk) brew install gtk4 libadwaita librsvg pkg-config ;;
           esac
+      - name: Native GTK list selection and scroll anchoring
+        if: matrix.toolkit == 'gtk'
+        run: cargo test --locked -p day-toolkit-gtk --test native_list_selection
       - name: Download the day CLI (release, matching this runner's os+arch)
         uses: actions/download-artifact@v8
         with:
