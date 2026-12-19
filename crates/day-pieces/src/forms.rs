@@ -26,15 +26,6 @@ use day_geometry::Proposal;
 #[derive(Clone)]
 struct FormLabelColumn(Rc<Cell<f64>>);
 
-const SECTION_RADIUS: f64 = 10.0;
-const LABELED_GAP: f64 = 12.0;
-/// The gap between a label and the control under it, once a row has stacked.
-const STACKED_GAP: f64 = 6.0;
-/// The least height of a row whose control ends it (`Cap::FormTrailing`): the touch target
-/// each platform asks of a settings row, 44 pt on iOS and 48 dp under Material.
-const TRAILING_ROW_MIN: f64 = 44.0;
-const TRAILING_ROW_MIN_MATERIAL: f64 = 48.0;
-
 /// A [`labeled`] row's label, offered to the control built in it on a toolkit whose fields
 /// draw their own label (`Cap::FieldLabel`, docs/forms.md "Rows by platform"). A control
 /// that shows the label as part of itself calls [`RowLabel::claim`], and the row then draws
@@ -101,8 +92,9 @@ impl<C: PieceSeq + 'static> Piece for Form<C> {
     fn build(self, cx: &mut BuildCx) -> RNode {
         // The shared column is created here, per form, so two forms on one page align
         // independently and a form rebuilt by a `when` arm starts from a fresh column.
+        let gap = cx.metrics().form.section_gap;
         with_environment(FormLabelColumn(Rc::new(Cell::new(0.0))), move || {
-            column(self.sections).spacing(16.0).align(HAlign::Leading)
+            column(self.sections).spacing(gap).align(HAlign::Leading)
         })
         .build(cx)
     }
@@ -110,8 +102,8 @@ impl<C: PieceSeq + 'static> Piece for Form<C> {
 
 /// One grouped form section (created by [`section`]): an optional header above a rounded card
 /// whose background is the platform's theme-adaptive grouped-content material
-/// (`SurfaceRole::SectionCard`: quaternary fill on AppKit, libadwaita `.card`, Qt
-/// `palette(alternate-base)`, tertiary system fill on iOS, Material surface-container, the
+/// (`SurfaceRole::SectionCard`: quaternary fill on AppKit, libadwaita `.card`, Qt's
+/// translucent fill, secondary grouped background on iOS, Material surface-container, the
 /// XAML card brush), so it follows light/dark mode with no app code.
 #[must_use]
 pub struct FormSection<C: PieceSeq> {
@@ -148,9 +140,10 @@ impl<C: PieceSeq + 'static> FormSection<C> {
 
 impl<C: PieceSeq + 'static> Piece for FormSection<C> {
     fn build(self, cx: &mut BuildCx) -> RNode {
+        let metrics = &cx.metrics().form;
+        let grouped = list_rows();
         let children = self.children;
         let card = piece_fn(move |cx: &mut BuildCx| {
-            let grouped = list_rows();
             let layout: Rc<dyn Layout> = if grouped {
                 Rc::new(SectionRowsLayout)
             } else {
@@ -159,7 +152,7 @@ impl<C: PieceSeq + 'static> Piece for FormSection<C> {
             let node = cx.native(
                 kinds::CONTAINER,
                 &ContainerProps {
-                    corner_radius: SECTION_RADIUS,
+                    corner_radius: metrics.card_radius,
                     clips: true,
                     role: Some(day_spec::SurfaceRole::SectionCard),
                     ..Default::default()
@@ -184,9 +177,9 @@ impl<C: PieceSeq + 'static> Piece for FormSection<C> {
                 return node;
             }
             let inner = column(children)
-                .spacing(10.0)
+                .spacing(metrics.panel_gap)
                 .align(HAlign::Leading)
-                .padding(14.0);
+                .padding(metrics.panel_insets);
             cx.under(node, |cx| {
                 let _ = inner.build(cx);
             });
@@ -195,33 +188,37 @@ impl<C: PieceSeq + 'static> Piece for FormSection<C> {
         let note = |t: TextSource| Label::from_source(t).font(Font::Footnote);
         // A grouped card's heading and footnote follow the content edge,
         // including under right-to-left layout. Plain panels keep flush titles.
-        let grouped = list_rows();
-        let side = if grouped { Space::L } else { Space::M };
+        let note_insets = if grouped {
+            let row = metrics.grouped_row.insets;
+            day_spec::Insets {
+                leading: row.leading,
+                trailing: row.trailing,
+                ..day_spec::Insets::ZERO
+            }
+        } else {
+            day_spec::Insets::horizontal(metrics.footer_inset)
+        };
         let header = |t| {
             let title = note(t);
             if grouped {
-                title
-                    .secondary()
-                    .padding(day_spec::Insets::horizontal(side.points()))
-                    .any()
+                title.secondary().padding(note_insets).any()
             } else {
                 title.any()
             }
         };
-        let footer_insets = day_spec::Insets::horizontal(side.points());
         match (self.title, self.footer) {
             (None, None) => card.build(cx),
             (Some(t), None) => column((header(t), card))
-                .spacing(6.0)
+                .spacing(metrics.note_gap)
                 .align(HAlign::Leading)
                 .build(cx),
-            (None, Some(f)) => column((card, note(f).secondary().padding(footer_insets)))
-                .spacing(6.0)
+            (None, Some(f)) => column((card, note(f).secondary().padding(note_insets)))
+                .spacing(metrics.note_gap)
                 .align(HAlign::Leading)
                 .build(cx),
             (Some(t), Some(f)) => {
-                column((header(t), card, note(f).secondary().padding(footer_insets)))
-                    .spacing(6.0)
+                column((header(t), card, note(f).secondary().padding(note_insets)))
+                    .spacing(metrics.note_gap)
                     .align(HAlign::Leading)
                     .build(cx)
             }
@@ -351,25 +348,24 @@ impl<P: Piece> Piece for Labeled<P> {
         let col = environment::<FormLabelColumn>();
         let native = |cap| day_core::capability(cap) == day_spec::Support::Native;
         let field_label = native(day_spec::Cap::FieldLabel);
-        let arrangement = match (native(day_spec::Cap::FormTrailing), field_label) {
-            (false, _) => RowArrangement::Aligned,
-            (true, false) => RowArrangement::Trailing {
-                stack_growing: false,
-                // A grouped list sets its rows' height itself.
+        let metrics = &cx.metrics().form;
+        let arrangement = if native(day_spec::Cap::FormTrailing) {
+            RowArrangement::Trailing {
+                stack_growing: field_label,
+                // Only the enclosing grouped section applies a native row minimum.
                 min_height: if environment::<InListRows>().is_some() {
                     0.0
                 } else {
-                    TRAILING_ROW_MIN
+                    metrics.trailing_min_height
                 },
-            },
-            (true, true) => RowArrangement::Trailing {
-                stack_growing: true,
-                min_height: TRAILING_ROW_MIN_MATERIAL,
-            },
+            }
+        } else {
+            RowArrangement::Aligned
         };
         let shape = Rc::new(Cell::new(RowShape::LabelThenControl));
         let node = cx.layout_only(
             Rc::new(LabeledLayout {
+                metrics,
                 col,
                 arrangement,
                 shape: shape.clone(),
@@ -460,6 +456,7 @@ enum RowShape {
 }
 
 struct LabeledLayout {
+    metrics: &'static day_spec::FormMetrics,
     col: Option<FormLabelColumn>,
     arrangement: RowArrangement,
     shape: Rc<Cell<RowShape>>,
@@ -492,7 +489,7 @@ impl LabeledLayout {
             return None;
         }
         let cs = cx.measure_child(ctl, Proposal::new(Some(width), None));
-        let room = width - cs.width - LABELED_GAP;
+        let room = width - cs.width - self.metrics.label_gap;
         let natural = cx.measure_child(lbl, Proposal::UNCONSTRAINED);
         // A label gives way by wrapping, down to two fifths of the row; past that the pair
         // stacks, as a long label and a wide control do in any settings list.
@@ -570,8 +567,14 @@ impl LabeledLayout {
     /// measured, so a decision taken against it would flip between measure and place and
     /// the rows would overlap. A `.grow(Dimension::Both)` control measures to what it is offered, so it
     /// stacks only when its content cannot fit that width.
-    fn stacks(cx: &mut dyn day_core::LayoutOps, ctl: RNode, label_w: f64, width: f64) -> bool {
-        let avail = (width - label_w - LABELED_GAP).max(0.0);
+    fn stacks(
+        &self,
+        cx: &mut dyn day_core::LayoutOps,
+        ctl: RNode,
+        label_w: f64,
+        width: f64,
+    ) -> bool {
+        let avail = (width - label_w - self.metrics.label_gap).max(0.0);
         let measured = cx
             .measure_child(ctl, Proposal::new(Some(avail), None))
             .width;
@@ -596,15 +599,17 @@ impl day_core::Layout for LabeledLayout {
         }
         let ls = cx.measure_child(lbl, Proposal::UNCONSTRAINED);
         if let Some(w) = p.width
-            && (self.stacks_growing(cx, ctl) || Self::stacks(cx, ctl, ls.width, w))
+            && (self.stacks_growing(cx, ctl) || self.stacks(cx, ctl, ls.width, w))
         {
             let cs = cx.measure_child(ctl, Proposal::new(Some(w), None));
-            return Size::new(w, ls.height + STACKED_GAP + cs.height);
+            return Size::new(w, ls.height + self.metrics.stacked_gap + cs.height);
         }
         let colw = self.column_width(ls.width);
-        let avail = p.width.map(|w| (w - colw - LABELED_GAP).max(0.0));
+        let avail = p
+            .width
+            .map(|w| (w - colw - self.metrics.label_gap).max(0.0));
         let cs = cx.measure_child(ctl, Proposal::new(avail, None));
-        let natural = colw + LABELED_GAP + cs.width;
+        let natural = colw + self.metrics.label_gap + cs.width;
         // The row spans the proposed width (labels align form-wide; controls may stretch), and
         // hugs its content vertically: the taller child, or, once the two are sitting on one
         // baseline, whatever the shifted pair needs.
@@ -635,12 +640,12 @@ impl day_core::Layout for LabeledLayout {
             return Some(((height - ls.height) / 2.0).max(0.0) + lb);
         }
         let ls = cx.measure_child(lbl, Proposal::UNCONSTRAINED);
-        if self.stacks_growing(cx, ctl) || Self::stacks(cx, ctl, ls.width, size.width) {
+        if self.stacks_growing(cx, ctl) || self.stacks(cx, ctl, ls.width, size.width) {
             // Stacked: the label's own line is the row's.
             return cx.baseline_of(lbl, ls);
         }
         let colw = self.column_width(ls.width);
-        let avail = (size.width - colw - LABELED_GAP).max(0.0);
+        let avail = (size.width - colw - self.metrics.label_gap).max(0.0);
         let cs = cx.measure_child(ctl, Proposal::new(Some(avail), None));
         let lb = cx.baseline_of(lbl, ls)?;
         let (shift, _, _) = Self::baseline_shift(cx, lbl, ls, ctl, cs)?;
@@ -678,7 +683,7 @@ impl day_core::Layout for LabeledLayout {
             return;
         }
         let ls = cx.measure_child(lbl, Proposal::UNCONSTRAINED);
-        if self.stacks_growing(cx, ctl) || Self::stacks(cx, ctl, ls.width, bounds.size.width) {
+        if self.stacks_growing(cx, ctl) || self.stacks(cx, ctl, ls.width, bounds.size.width) {
             // Label at the leading edge, control under it across the whole row (a hugging
             // control keeps its own width; a `.grow(Dimension::Both)` one takes the row).
             let w = bounds.size.width;
@@ -689,11 +694,14 @@ impl day_core::Layout for LabeledLayout {
             } else {
                 cs.width.min(w)
             };
-            cx.place_child(ctl, Rect::new(0.0, ls.height + STACKED_GAP, cw, cs.height));
+            cx.place_child(
+                ctl,
+                Rect::new(0.0, ls.height + self.metrics.stacked_gap, cw, cs.height),
+            );
             return;
         }
         let colw = self.column_width(ls.width);
-        let avail = (bounds.size.width - colw - LABELED_GAP).max(0.0);
+        let avail = (bounds.size.width - colw - self.metrics.label_gap).max(0.0);
         let cs = cx.measure_child(ctl, Proposal::new(Some(avail), None));
         let h = bounds.size.height;
         // Baseline first, centering as the fallback (docs/baseline.md): a label beside a
@@ -726,7 +734,10 @@ impl day_core::Layout for LabeledLayout {
         } else {
             cs.width.min(avail)
         };
-        cx.place_child(ctl, Rect::new(colw + LABELED_GAP, ctl_y, cw, cs.height));
+        cx.place_child(
+            ctl,
+            Rect::new(colw + self.metrics.label_gap, ctl_y, cw, cs.height),
+        );
     }
 }
 

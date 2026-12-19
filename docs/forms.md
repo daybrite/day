@@ -162,7 +162,11 @@ again.
 
 ## The section-card surface
 
-The card's background is **not** a hard-coded color: the container is realized with
+On iOS the section follows the shape of an inset-grouped list. Its corner radius is
+10 pt through iOS 18 and 26 pt on iOS 26 and later. The running system chooses the
+shape. Changing the text size remeasures the rows inside the card.
+
+Day creates the container with
 `SurfaceRole::SectionCard` (`day-spec` `ContainerProps.role`), and each toolkit maps it to its
 own theme-adaptive grouped-content material, so cards follow light/dark mode and platform
 theming with no app code:
@@ -170,7 +174,7 @@ theming with no app code:
 | Toolkit | [Material](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") |
 |---|---|
 | [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | [`NSColor.quaternarySystemFillColor`](https://developer.apple.com/documentation/appkit/nscolor), resolved per-draw in `drawRect:` (stays live across appearance changes) |
-| [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | `tertiarySystemFillColor` + layer corner radius |
+| [UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | `secondarySystemGroupedBackgroundColor` and continuous corners |
 | [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") | libadwaita's [`.card`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.card) style class |
 | [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | translucent neutral fill via a scoped stylesheet + `WA_StyledBackground` (no grouped-card palette role exists; a 12% gray adapts to any palette) |
 | [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") | `?attr/colorSurfaceContainer` (Material 3; falls back to `colorSurfaceVariant`) in a rounded `GradientDrawable` |

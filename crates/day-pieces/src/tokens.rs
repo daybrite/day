@@ -20,7 +20,7 @@ use day_spec::{Font, FontWeight, Insets};
 pub enum Space {
     /// The tightest gap: between an icon and its label, between a caption and its value.
     XS,
-    /// The default gap between siblings in a row or a short column.
+    /// A small explicit gap between siblings. Automatic spacing comes from the toolkit.
     S,
     /// The gap between groups within a page section.
     M,
@@ -67,7 +67,7 @@ pub enum Radius {
     XS,
     /// A field's or a button's corner.
     S,
-    /// A card's corner, what `.card()` draws.
+    /// A medium corner. The toolkit supplies the actual shape of `.card()`.
     M,
     /// A sheet's or a large panel's corner.
     L,

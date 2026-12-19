@@ -40,7 +40,7 @@ pub trait Layout: 'static {
 pub trait LayoutOps {
     /// Preferred distance between ordinary stack children.
     fn stack_spacing(&self) -> f64 {
-        0.0
+        ToolkitMetrics::DEFAULT.stack_spacing
     }
     /// Vertical spacing for a bare text child, using its current font.
     fn label_spacing(&self, _child: RNode) -> Option<LabelSpacing> {
@@ -101,7 +101,7 @@ pub struct EngineCx<'a, B: Toolkit> {
 
 impl<B: Toolkit> LayoutOps for EngineCx<'_, B> {
     fn stack_spacing(&self) -> f64 {
-        self.tree.toolkit.stack_spacing()
+        self.tree.toolkit.metrics().stack_spacing
     }
     fn label_spacing(&self, child: RNode) -> Option<LabelSpacing> {
         let node = self.tree.node(child)?;

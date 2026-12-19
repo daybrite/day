@@ -605,8 +605,7 @@ public final class DayBridge extends DayRuntime {
     /** SurfaceRole::SectionCard: a grouped section's surface, colorSurfaceContainer from the
      *  active theme (so it follows light, dark and dynamic color; Compose's filled card takes
      *  the stronger surfaceContainerHighest, which on a page made of sections reads as a grey
-     *  page) and the medium shape's 12dp corner, whatever radius the piece named for the other
-     *  toolkits. */
+     *  page) and the medium shape supplied by the toolkit in display pixels. */
     public static void setSectionCard(View v, float radiusPx) {
         android.util.TypedValue tv = new android.util.TypedValue();
         boolean ok = ctx.getTheme().resolveAttribute(
@@ -617,7 +616,7 @@ public final class DayBridge extends DayRuntime {
         }
         GradientDrawable d = new GradientDrawable();
         if (ok) d.setColor(tv.data);
-        d.setCornerRadius(12f * ctx.getResources().getDisplayMetrics().density);
+        d.setCornerRadius(radiusPx);
         v.setBackground(d);
         v.setClipToOutline(true);
     }
@@ -2763,6 +2762,16 @@ public final class DayBridge extends DayRuntime {
                 expanded ? "day_disclosure_less" : "day_disclosure_more"));
     }
 
+    // Supplied by the toolkit at mount. Convert with the view's current display density.
+    private static int touchTargetDp;
+    public static void setTouchTargetDp(int size) {
+        touchTargetDp = size;
+    }
+
+    private static int touchTargetPx(View view) {
+        return Math.round(touchTargetDp * view.getResources().getDisplayMetrics().density);
+    }
+
     public static void setButtonContent(View view, String title, String iconName, boolean iconOnly) {
         if (!(view instanceof MaterialButton)) return;
         MaterialButton button = (MaterialButton) view;
@@ -2780,7 +2789,7 @@ public final class DayBridge extends DayRuntime {
         if (glyphOnly) {
             // Keep the 24dp glyph inside its own touch target. A parent frame
             // can still explicitly give the control a smaller size.
-            int hit = Math.round(48 * button.getResources().getDisplayMetrics().density);
+            int hit = touchTargetPx(button);
             button.setMinimumWidth(Math.max(hit, button.getMinimumWidth()));
             button.setMinimumHeight(Math.max(hit, button.getMinimumHeight()));
         }
@@ -3890,7 +3899,7 @@ public final class DayBridge extends DayRuntime {
             android.graphics.Rect p = state.formPadding;
             e.setPaddingRelative(bare ? 0 : p.left, bare ? 0 : p.top,
                     bare ? 0 : p.right, bare ? 0 : p.bottom);
-            e.setMinHeight(bare ? Math.round(48 * e.getResources().getDisplayMetrics().density)
+            e.setMinHeight(bare ? touchTargetPx(e)
                     : state.formMinHeight);
         }
         if (texts[0].isEmpty()) {

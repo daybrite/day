@@ -13,6 +13,7 @@
 //! Native signals connect once at realize, capturing the `NodeId` and emitting into the Day sink.
 
 mod controls;
+mod metrics;
 
 #[cfg(target_os = "macos")]
 mod snapshot_macos;
@@ -2211,19 +2212,10 @@ fn register_app_prefs_action(app: &gtk4::Application, items: &[day_spec::MenuIte
 // widths via FrameChanged (nav_report).
 // ---------------------------------------------------------------------------
 
-/// The sidebar's opening width; the divider moves it between `NAV_SIDEBAR_MIN_W` and
-/// `NAV_SIDEBAR_MAX_W`.
-const NAV_SIDEBAR_W: f64 = day_spec::NAV_SIDEBAR_WIDTH;
-
 /// The detail pane's minimum: the room a window must keep for the destination beside its
 /// panes. Below it the panes' honest minimums no longer fit, and the sidebar collapses to make
 /// room (`NavSplit::fit`).
 use day_spec::NAV_DETAIL_MIN_W;
-
-/// The room a collapsed sidebar waits for before coming back, past its own width: a resize
-/// that stops exactly at the threshold flips neither way, and one that crosses it does not
-/// oscillate.
-const NAV_REVEAL_SLACK: i32 = 24;
 
 /// A sidebar host's three panes — sidebar | list | detail — as two nested `GtkPaned`s, each
 /// with a user-draggable divider: the AppKit `NSSplitView` shape (docs/navigation.md).
@@ -2317,7 +2309,7 @@ impl NavSplit {
         }
         let rest = self.rest_min() + Self::HANDLE;
         let flip = if self.sidebar_fitted.get() {
-            width >= rest + self.sidebar_w.get() + NAV_REVEAL_SLACK
+            width >= rest + self.sidebar_w.get() + metrics::NAV_REVEAL_SLACK
         } else {
             width < rest + self.sidebar.measure(gtk4::Orientation::Horizontal, -1).0
         };
@@ -3434,9 +3426,6 @@ fn recolor_pixbuf(pixbuf: &gtk4::gdk_pixbuf::Pixbuf, fr: u8, fg: u8, fb: u8) {
 /// is kept as the mask, so the glyph's shape and antialiasing survive. Returns a ~20px `GtkImage`
 /// or `None` if the name doesn't resolve / the file can't be decoded. Used by the sidebar rows and
 /// by a toolbar button whose icon is a bundled `Icon::Image` (docs/toolbars.md).
-/// Display size of a sidebar / toolbar template glyph, in points.
-const ICON_PX: i32 = 20;
-
 /// Day's own drawing of a [`Symbol`], tinted to the theme foreground.
 ///
 /// The fallback for a symbol the ICON THEME does not have. `view-filter-symbolic` and friends
@@ -3448,8 +3437,8 @@ pub(crate) fn symbol_outline_icon(sym: day_spec::Symbol) -> Option<gtk4::Image> 
     let stream = gtk4::gio::MemoryInputStream::from_bytes(&gtk4::glib::Bytes::from(svg.as_bytes()));
     let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_stream_at_scale(
         &stream,
-        ICON_PX * 2,
-        ICON_PX * 2,
+        metrics::ICON_PX * 2,
+        metrics::ICON_PX * 2,
         true,
         gtk4::gio::Cancellable::NONE,
     )
@@ -3467,7 +3456,7 @@ pub(crate) fn symbol_outline_icon(sym: day_spec::Symbol) -> Option<gtk4::Image> 
     recolor_pixbuf(&pixbuf, r, g, b);
     let texture = gtk4::gdk::Texture::for_pixbuf(&pixbuf);
     let image = gtk4::Image::from_paintable(Some(&texture));
-    image.set_pixel_size(ICON_PX);
+    image.set_pixel_size(metrics::ICON_PX);
     Some(image)
 }
 
@@ -3602,7 +3591,7 @@ fn tinted_template_icon(name: &str, tint: Option<day_spec::Color>) -> Option<gtk
         let svg = vector::SvgPaintable::load(
             &path,
             Some(tint.unwrap_or_else(template_foreground)),
-            Some(f64::from(ICON_PX)),
+            Some(f64::from(metrics::ICON_PX)),
         )?;
         let image = gtk4::Image::from_paintable(Some(&svg));
         image.set_halign(gtk4::Align::Center);
@@ -3641,7 +3630,7 @@ fn tinted_template_icon(name: &str, tint: Option<day_spec::Color>) -> Option<gtk
 
     let texture = gtk4::gdk::Texture::for_pixbuf(&pixbuf);
     let image = gtk4::Image::from_paintable(Some(&texture));
-    image.set_pixel_size(ICON_PX);
+    image.set_pixel_size(metrics::ICON_PX);
     Some(image)
 }
 
@@ -4455,9 +4444,6 @@ fn nav_pane_report(host_key: usize, pane: day_spec::props::Pane, width: i32, hei
 // — the nav split's device, mirrored. The divider is draggable, as Qt's is; the panel keeps
 // the width it was dragged to across a hide and a reveal.
 // ---------------------------------------------------------------------------
-
-/// The narrowest an inspector panel can be dragged.
-const INSPECTOR_MIN_W: f64 = 160.0;
 
 struct InspectorState {
     paned: gtk4::Paned,
@@ -6069,7 +6055,7 @@ pub fn vector_icon_name(name: &str) -> Option<String> {
         _ => true,
     };
     if stale {
-        let px = ICON_PX * 4;
+        let px = metrics::ICON_PX * 4;
         let pixbuf = vector::symbolic_pixbuf(&std::fs::read(&svg).ok()?, px)?;
         let pixbuf = if pixbuf.has_alpha() {
             pixbuf
@@ -6118,7 +6104,7 @@ pub fn symbol_icon_name(sym: day_spec::Symbol) -> Option<String> {
     let name = format!("day-{}-symbolic", format!("{sym:?}").to_lowercase());
     let png = dir.join(format!("{name}.symbolic.png"));
     if !png.exists() {
-        let px = ICON_PX * 4;
+        let px = metrics::ICON_PX * 4;
         let stream =
             gtk4::gio::MemoryInputStream::from_bytes(&gtk4::glib::Bytes::from(svg.as_bytes()));
         let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_stream_at_scale(
@@ -6156,8 +6142,8 @@ fn blank_icon_name() -> Option<String> {
             gtk4::gdk_pixbuf::Colorspace::Rgb,
             true,
             8,
-            ICON_PX,
-            ICON_PX,
+            metrics::ICON_PX,
+            metrics::ICON_PX,
         )?;
         pixbuf.fill(0);
         pixbuf.savev(&png, "png", &[]).ok()?;
@@ -6365,9 +6351,6 @@ fn find_header_bar(w: &gtk4::Widget) -> Option<adw::HeaderBar> {
     None
 }
 
-/// The height libadwaita's header bar takes when it cannot be measured yet.
-const HEADER_BAR_FALLBACK_H: f64 = 47.0;
-
 impl DialogHost {
     /// A plain `AdwDialog`: a header bar with the title over Day's content, which fills the
     /// dialog and reports its allocation as the window size. No-op once a dialog exists.
@@ -6504,14 +6487,14 @@ impl DialogHost {
             if h > 0 {
                 f64::from(h)
             } else {
-                HEADER_BAR_FALLBACK_H
+                metrics::HEADER_BAR_FALLBACK_H
             }
         });
         let size = self.size.get();
         // Never narrower than libadwaita's own preferences dialog (640px): the header's view
         // switcher is laid out for that width, and narrower it truncates every page title
         // ("Gen…") before its breakpoint moves the switcher to a bottom bar.
-        dialog.set_content_width(size.width.max(ADW_PREFERENCES_WIDTH).round() as i32);
+        dialog.set_content_width(size.width.max(metrics::ADW_PREFERENCES_WIDTH).round() as i32);
         dialog.set_content_height((size.height + bar).round() as i32);
     }
 
@@ -6537,9 +6520,6 @@ impl DialogHost {
         }
     }
 }
-
-/// The width libadwaita gives an `AdwPreferencesDialog` (its `content-width` default).
-const ADW_PREFERENCES_WIDTH: f64 = 640.0;
 
 /// The `AdwPreferencesDialog` hosting the panel whose window root is `root`, for the settings
 /// shell to fill with its `AdwPreferencesPage`s (docs/settings.md). Made on the first call,
@@ -6775,33 +6755,7 @@ impl Default for Gtk {
     }
 }
 
-/// Point size + the style's inherent weight for a logical [`Font`]. Public for standalone pieces
-/// (docs/extending.md), which have to resolve the same scale their labels do. GTK has no semantic text styles,
-/// so we approximate the platform typographic scale (matching the Apple text-style sizes for cross-
-/// platform consistency). Pango point sizes are rendered through the Xft DPI, which GNOME's
-/// text-scaling-factor (Settings ▸ Accessibility ▸ Large Text) feeds — so these scale for accessibility.
-#[must_use]
-#[expect(
-    clippy::match_same_arms,
-    reason = "one row per text style, in the order of the type scale it approximates"
-)]
-pub fn gtk_style(f: Font) -> (f64, day_spec::FontWeight) {
-    use day_spec::FontWeight::{Regular, Semibold};
-    match f {
-        Font::LargeTitle => (26.0, Regular),
-        Font::Title => (22.0, Regular),
-        Font::Title2 => (17.0, Regular),
-        Font::Title3 => (15.0, Regular),
-        Font::Headline => (13.0, Semibold),
-        Font::Subheadline => (11.0, Regular),
-        Font::Body => (13.0, Regular),
-        Font::Callout => (12.0, Regular),
-        Font::Footnote => (10.0, Regular),
-        Font::Caption => (10.0, Regular),
-        Font::Caption2 => (10.0, Regular),
-        Font::System(pt) | Font::Custom(_, pt) => (pt, Regular),
-    }
-}
+pub use crate::metrics::gtk_style;
 
 /// A Day weight as a Pango one. Public for standalone pieces that build their own Pango
 /// attributes or text tags (docs/extending.md).
@@ -6851,15 +6805,6 @@ fn font_dpi() -> f64 {
         96.0
     }
 }
-
-/// The `gtk-xft-dpi` a desktop sets at its default text size: GDK's macOS backend reports 72
-/// (one point is one pixel there); X11 and Wayland desktops start at 96 and grow it with the
-/// text-scaling factor.
-const DEFAULT_FONT_DPI: f64 = if cfg!(target_os = "macos") {
-    72.0
-} else {
-    96.0
-};
 
 /// The size a label's font is drawn at, in pixels (Day's units): the style's points with
 /// `FontSpec::scale` applied, through the font resolution.
@@ -7456,6 +7401,10 @@ pub(crate) fn placeholder_label(kind: PieceKind) -> Handle {
 }
 
 impl Toolkit for Gtk {
+    fn metrics(&self) -> &'static day_spec::ToolkitMetrics {
+        &crate::metrics::METRICS
+    }
+
     type Handle = Handle;
 
     fn dark_mode(&mut self) -> bool {
@@ -7495,7 +7444,7 @@ impl Toolkit for Gtk {
     fn text_scale(&mut self, _style: Font) -> f64 {
         // One factor for every style: Pango draws every point size through `gtk-xft-dpi`,
         // which GNOME's text-scaling-factor sets (docs/text.md "Text scale").
-        font_dpi() / DEFAULT_FONT_DPI
+        font_dpi() / metrics::DEFAULT_FONT_DPI
     }
 
     fn set_layout_direction(
@@ -7783,7 +7732,7 @@ impl Toolkit for Gtk {
                 // inspector, Leading a utility pane like a layer panel (docs/tree.md).
                 let trailing = matches!(edge, PaneEdge::Trailing);
                 let panel = DayCell::filling();
-                panel.set_size_request(INSPECTOR_MIN_W.min(width) as i32, -1);
+                panel.set_size_request(metrics::INSPECTOR_MIN_W.min(width) as i32, -1);
                 // Hidden before it joins the paned (the nav list pane's rule).
                 panel.set_visible(visible);
                 let content = DayCell::filling();
@@ -8144,14 +8093,14 @@ impl Toolkit for Gtk {
                     outer.set_resize_end_child(true);
                     outer.set_shrink_start_child(false);
                     outer.set_shrink_end_child(false);
-                    outer.set_position(NAV_SIDEBAR_W as i32);
+                    outer.set_position(metrics::NAV_SIDEBAR_W as i32);
                     let split = Rc::new(NavSplit {
                         outer: outer.clone(),
                         inner: inner.clone(),
                         sidebar,
                         list,
                         detail,
-                        sidebar_w: std::cell::Cell::new(NAV_SIDEBAR_W as i32),
+                        sidebar_w: std::cell::Cell::new(metrics::NAV_SIDEBAR_W as i32),
                         list_w: std::cell::Cell::new(list_w),
                         sidebar_hidden: std::cell::Cell::new(false),
                         sidebar_fitted: std::cell::Cell::new(false),
@@ -9198,7 +9147,7 @@ impl Toolkit for Gtk {
                     let source = source.clone();
                     let pitch = match p.row_height {
                         RowHeight::Uniform(height) => height,
-                        RowHeight::Automatic => 44.0,
+                        RowHeight::Automatic => self.metrics().list_row.min_height,
                     }
                     .max(1.0);
                     // A sectioned list's headers are not one pitch tall: its `PinnedHeader`
@@ -9239,7 +9188,7 @@ impl Toolkit for Gtk {
                     // cursor live; the drop commits through the sync seam and re-binds.
                     let (row_h, automatic) = match p.row_height {
                         RowHeight::Uniform(h) => (h, false),
-                        RowHeight::Automatic => (44.0, true),
+                        RowHeight::Automatic => (self.metrics().list_row.min_height, true),
                     };
                     let slot_at = {
                         let source = source.clone();
@@ -10671,7 +10620,7 @@ impl Toolkit for Gtk {
                 h.set_size_request(rw, rh);
                 Size::new(
                     p.width.unwrap_or(f64::from(nat_w)),
-                    f64::from(nat_h).max(44.0),
+                    f64::from(nat_h).max(self.metrics().list_row.min_height),
                 )
             }
             // A canvas has no intrinsic size: accept the offered axes, just as the other
@@ -10864,19 +10813,6 @@ impl Toolkit for Gtk {
         let inner = content_of(h);
         if inner.as_ptr() != h.as_ptr() {
             inner.set_size_request(content.width.round() as i32, content.height.round() as i32);
-        }
-    }
-
-    /// A GNOME list row: 12px sides, as Adwaita pads its rich lists, and 44px tall.
-    fn list_row_metrics(&mut self, _h: &Handle) -> day_spec::RowMetrics {
-        day_spec::RowMetrics {
-            insets: day_spec::Insets {
-                top: 8.0,
-                leading: 12.0,
-                bottom: 8.0,
-                trailing: 12.0,
-            },
-            min_height: 44.0,
         }
     }
 
@@ -12546,10 +12482,6 @@ fn dialog_finisher(
     })
 }
 
-/// Adwaita's default header-bar height, used to size Day's content area before the header is
-/// first allocated (`report_content_size` reads the real height thereafter).
-const HEADER_H: f64 = 47.0;
-
 /// Report the content wrapper's actual allocation on every resize. Window default sizes
 /// include client-side decoration on some GTK/X11 configurations.
 /// `target`: `None` = the primary window (`WINDOW_NODE` + the cover follow-along);
@@ -13106,7 +13038,7 @@ impl Platform for Gtk {
                     let planned = if measured > 0 {
                         measured
                     } else {
-                        HEADER_H as i32
+                        metrics::HEADER_BAR_FALLBACK_H as i32
                     };
                     window.set_default_size(
                         options.size.width as i32,
@@ -13154,7 +13086,7 @@ impl Platform for Gtk {
                         if capture_run || bar == 0.0 {
                             options.size.height
                         } else {
-                            (options.size.height - HEADER_H).max(0.0)
+                            (options.size.height - metrics::HEADER_BAR_FALLBACK_H).max(0.0)
                         },
                     ),
                 );

@@ -1084,9 +1084,9 @@ form((section((…)).title(t), …))   // grouped platform forms (docs/forms.md)
 labeled(caption, control)          //   a settings row per platform (Cap::FormTrailing /
                                    //   Cap::FieldLabel); a field claims the label through
                                    //   RowLabel::offered().claim() (docs/forms.md "Rows by platform")
-x.card()                           // the platform's grouped surface: its card corner, Space::L inset
+x.card()                           // the platform's grouped surface: its card corner and content inset
 x.card_flush()                     //   the same surface with no inset, for full-width rows
-x.padded()                             // standard content inset, equivalent to .padding(Space::L)
+x.padded()                             // toolkit content inset, resolved when the piece mounts
 x.padding(Space::L).spacing(Space::S)  // tokens: Space::{XS,S,M,L,XL} beside raw points,
 x.corner_radius(Radius::M)         //   Radius::{XS,S,M,L,XL}, Corner::CAPSULE beside raw points;
 x.background(SystemColor::Surface) //   any Ink: Color, Ink::adaptive(light, dark), a role (docs/color.md)
@@ -1878,6 +1878,12 @@ the viewport) and `list` ([§10](#10-native-list-integration) — native recycli
 
 ### §7.2 The protocol: parent proposes, child chooses
 
+A default belongs to the toolkit. An explicit value belongs to the app. A piece can
+be constructed before Day installs a tree, so `.padded()` resolves through
+`BuildCx::metrics()` when it mounts. `.padding(Space::L)` and `.padding(16.)` keep
+the requested value. The same rule covers a stack's optional gap. Measurement and
+placement read the same toolkit defaults. See [the synthetic toolkit tests](crates/day-pieces/tests/toolkit_metrics.rs).
+
 SwiftUI's model, as implemented twice in this lineage (hop's engine for the four desktop toolkits;
 pane's re-implementation):
 
@@ -2240,6 +2246,48 @@ Title-size number has a taller ascent than the Caption beside it.
 
 ### §8.1 The `Toolkit` trait
 
+**Layout and appearance defaults.** [ToolkitMetrics](crates/day-spec/src/metrics.rs)
+groups dimensions that the engine or composed pieces consume. Each toolkit defines
+its own overrides in `src/metrics.rs` alongside its semantic font mapping and
+toolkit-specific dimensions. A change to one platform belongs there. The shared
+defaults cover ordinary spacing, content insets, list rows, form sections, search,
+steppers and expanders. A native height estimate serves only until measurement.
+List and form row heights are separate minima.
+
+`Toolkit::metrics()` selects an immutable profile for a mount. The tree forwards
+the reference to piece builders. No global mutable theme, string lookup or
+per-node copy of the table is needed. Keep dynamic quantities out of this profile.
+`label_spacing` reads the current font. `grouped_row_metrics` and `list_row_metrics`
+start with the profile and can read native controls. UIKit measures a real cell,
+refreshes its measurements on Dynamic Type changes, and reads table margins at the
+available width. Desktop scrollbars and safe areas also remain live queries.
+
+- [UIKit](crates/day-toolkit-uikit/src/metrics.rs) selects the grouped section shape
+  at runtime, with a 10 pt radius before iOS 26 and 26 pt from iOS 26. Weighted
+  semantic fonts and the scale calculation share UIKit's preferred point size at
+  the Large category. [AppKit](crates/day-toolkit-appkit/src/metrics.rs) uses the
+  Mac's semantic styles and rounds optical gaps to whole points for 1× displays.
+- [Material](crates/day-toolkit-material/src/metrics.rs) maps Day fonts to Material
+  type roles. Its [48 dp target](https://developer.android.com/develop/ui/compose/accessibility/api-defaults)
+  applies to the search action, trailing controls and tree items. The JNI bridge
+  supplies it at mount. Java converts dp to pixels using the control's display
+  density. A one-line list item has a separate 56 dp minimum.
+- [GTK](crates/day-toolkit-gtk/src/metrics.rs) and [Qt](crates/day-toolkit-qt/src/metrics.rs)
+  keep their existing Day type scales and native font scaling. Check changes against
+  [GNOME's scaling guidance](https://developer.gnome.org/hig/guidelines/adaptive.html)
+  and [Qt style metrics](https://doc.qt.io/qt-6/qstyle.html). The Day estimates
+  apply to composed pieces. Native controls still measure themselves.
+- [WinUI](crates/day-toolkit-winui/src/metrics.rs) follows the
+  [Windows type ramp](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/typography).
+  [ArkUI](crates/day-toolkit-arkui/src/metrics.rs) uses vp for layout and fp for text.
+  [Web](crates/day-toolkit-dom/src/metrics.rs) uses rem for fonts and a 44 CSS pixel
+  minimum for touch-oriented list items, following the
+  [W3C enhanced target size](https://www.w3.org/WAI/WCAG22/Understanding/target-size-enhanced.html).
+
+When changing defaults, run [the layout comparisons](apps/conformance/README.md#layout-comparisons)
+at multiple sizes. Record intentional changes separately from rounding and confirm that
+returning to the original settings restores the original layout.
+
 The [duty matrix](docs/duty-matrix.md) is generated from the trait and backend implementations.
 Before reporting changes ready, `scripts/ci/check-ready.sh` checks this table and the coverage
 and recorder matrices against working-tree source, then verifies Rust formatting and host
@@ -2397,15 +2445,17 @@ pub trait Toolkit: Sized + 'static {
     fn set_focusable(&mut self, h, node: NodeId, focusable: bool) {}  // Decorate::focusable —
                                    // the canvas contract for composed containers (2026-08)
 
-    // native recycling lists (§10, docs/list.md)
-    fn attach_list(&mut self, host, source: ListSource) {}
-    fn stack_spacing(&self) -> f64        // ordinary stack gap and flexible spacer minimum
+    // layout defaults and live measurements (§7.2)
+    fn metrics(&self) -> &'static ToolkitMetrics // defaults for this toolkit and OS generation
     fn label_spacing(&self, label: &Handle) -> Option<LabelSpacing> // text edges in a column
     fn grouped_row_metrics(&mut self) -> RowMetrics // eager grouped sections, no table required
     fn set_section_separators(&mut self, card, left, width, ys) // current row boundaries, empty clears
+
+    // native recycling lists (§10, docs/list.md)
+    fn attach_list(&mut self, host, source: ListSource) {}
     fn style_list_cell(&mut self, cell, navigate, background) // item cells only
     fn align_list_separator(&mut self, cell, target) // after placement, reset on target removal
-    fn list_row_metrics(&mut self, list) -> RowMetrics { zero } // the platform's row margins
+    fn list_row_metrics(&mut self, list) -> RowMetrics { self.metrics().list_row } // the platform's row margins
                                    // and minimum height; day-core lays each row inside them
                                    // (docs/list.md "Row metrics", 2026-10)
 

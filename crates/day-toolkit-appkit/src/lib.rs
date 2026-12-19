@@ -21,6 +21,7 @@
 #![cfg(target_os = "macos")]
 
 mod controls;
+mod metrics;
 
 mod applications;
 mod color;
@@ -3978,9 +3979,6 @@ struct NavHeader {
     _target: Retained<DayTarget>,
 }
 
-/// Height of the stack-nav back header while a pushed page is showing.
-const NAV_HEADER_H: f64 = 34.0;
-
 // Drag limits for both draggable panes come from day-spec (`NAV_SIDEBAR_MIN_W` and friends): a
 // sidebar NSSplitViewItem enforces them itself, which is why the divider no longer needs
 // restoring by hand after every window resize.
@@ -3996,11 +3994,6 @@ fn take_list_placement(state: &mut NavState) -> Option<f64> {
     state.list_positioned = true;
     state.list_width
 }
-
-/// A tabs host's `NSTabView` margins inside its pane: the sides and the foot, and the top —
-/// deeper, since the tabs themselves stand about a segment's height above the bezel.
-const NAV_TABVIEW_INSET: f64 = 12.0;
-const NAV_TABVIEW_INSET_TOP: f64 = 8.0;
 
 /// The `NavPresentation::Tabs` container: a real `NSTabView` — the Mac's own tab control, top
 /// tabs on a bezel — whose items own the detail pages. The page frames stay native-owned
@@ -4259,7 +4252,7 @@ fn build_nav_header(
     let title = NSTextField::labelWithString(&NSString::from_str(root_title), mtm);
     back.setFrame(NSRect::new(
         NSPoint::new(6.0, 4.0),
-        NSSize::new(30.0, NAV_HEADER_H - 8.0),
+        NSSize::new(30.0, metrics::NAV_HEADER_H - 8.0),
     ));
     title.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
     title.setAlignment(objc2_app_kit::NSTextAlignment::Center);
@@ -4271,7 +4264,7 @@ fn build_nav_header(
     title.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable);
     bar.setFrame(NSRect::new(
         NSPoint::new(0.0, 0.0),
-        NSSize::new(detail_wrap.bounds().size.width, NAV_HEADER_H),
+        NSSize::new(detail_wrap.bounds().size.width, metrics::NAV_HEADER_H),
     ));
     bar.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable);
     bar.addSubview(&back);
@@ -4291,7 +4284,11 @@ fn build_nav_header(
 /// `NSTabView`, never through here.)
 fn nav_page_frame(wrap: &NSView, header_visible: bool) -> NSRect {
     let b = wrap.bounds();
-    let top = if header_visible { NAV_HEADER_H } else { 0.0 };
+    let top = if header_visible {
+        metrics::NAV_HEADER_H
+    } else {
+        0.0
+    };
     NSRect::new(
         NSPoint::new(0.0, top),
         NSSize::new(b.size.width, (b.size.height - top).max(0.0)),
@@ -6615,7 +6612,7 @@ define_class!(
         /// table's own record and the source's token snapshot.
         #[unsafe(method(tableView:heightOfRow:))]
         fn height_of_row(&self, tv: &NSTableView, row: isize) -> f64 {
-            ffi_guard::contain(44.0, || {
+            ffi_guard::contain(metrics::ROW_ESTIMATE, || {
                 let ivars = self.ivars();
                 let header = self.is_header(row);
                 let supplement = self.is_supplement(row);
@@ -6948,7 +6945,7 @@ impl DayListData {
             header_estimate: std::cell::Cell::new(28.0),
             heights: RefCell::new(std::collections::HashMap::new()),
             cell_tokens: RefCell::new(std::collections::HashMap::new()),
-            estimate: std::cell::Cell::new(44.0),
+            estimate: std::cell::Cell::new(metrics::ROW_ESTIMATE),
             heights_pending: std::cell::Cell::new(false),
             settling: std::cell::Cell::new(None),
             supplements: std::cell::Cell::new(false),
@@ -8919,10 +8916,6 @@ fn set_button_selected(btn: &objc2_app_kit::NSButton, on: bool) {
     });
 }
 
-/// The corner radius of the tint painted behind a tinted button's bezel: the rounded push
-/// bezel's own, so the fill reads as the bezel rather than as a box around it.
-const TINT_CORNER_RADIUS: f64 = 6.0;
-
 /// Put a [`day_spec::props::ButtonStyleSpec`] on an `NSButton`, keeping it an `NSButton`.
 ///
 /// Prominent = the return-key default button. Tinted = `bezelColor`, which AppKit composites
@@ -8953,7 +8946,7 @@ fn apply_button_style(btn: &objc2_app_kit::NSButton, style: day_spec::props::But
                 // A layer color holds one appearance: `color::refresh_layers` sets a
                 // pair or a role again when the appearance changes.
                 layer.setBackgroundColor(Some(&color::cg_for(btn, c)));
-                layer.setCornerRadius(TINT_CORNER_RADIUS);
+                layer.setCornerRadius(metrics::TINT_CORNER_RADIUS);
                 if c.is_dynamic() {
                     color::track_tinted(btn);
                 }
@@ -10131,29 +10124,6 @@ fn nscolor(c: day_spec::Color) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(c.r, c.g, c.b, c.a)
 }
 
-/// The macOS native semantic text style for a logical [`Font`] (`None` for a custom size).
-/// `NSFont.preferredFont(forTextStyle:)` gives the OS's own typography, tracking the system settings.
-fn ns_text_style(f: Font) -> Option<&'static objc2_app_kit::NSFontTextStyle> {
-    use objc2_app_kit::*;
-    // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
-    unsafe {
-        Some(match f {
-            Font::LargeTitle => NSFontTextStyleLargeTitle,
-            Font::Title => NSFontTextStyleTitle1,
-            Font::Title2 => NSFontTextStyleTitle2,
-            Font::Title3 => NSFontTextStyleTitle3,
-            Font::Headline => NSFontTextStyleHeadline,
-            Font::Subheadline => NSFontTextStyleSubheadline,
-            Font::Body => NSFontTextStyleBody,
-            Font::Callout => NSFontTextStyleCallout,
-            Font::Footnote => NSFontTextStyleFootnote,
-            Font::Caption => NSFontTextStyleCaption1,
-            Font::Caption2 => NSFontTextStyleCaption2,
-            Font::System(_) | Font::Custom(..) => return None,
-        })
-    }
-}
-
 fn ns_weight(w: day_spec::FontWeight) -> objc2_app_kit::NSFontWeight {
     use day_spec::FontWeight as W;
     use objc2_app_kit::*;
@@ -10311,7 +10281,7 @@ fn nsfont(spec: day_spec::FontSpec) -> Retained<NSFont> {
         style => {
             // Invariant: System/Custom matched above, so only the semantic styles — which
             // `ns_text_style` maps exhaustively — can reach this arm.
-            let ts = ns_text_style(style).expect("semantic style");
+            let ts = metrics::text_style(style).expect("semantic style");
             let opts = objc2_foundation::NSDictionary::new();
             // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
             let f = unsafe { NSFont::preferredFontForTextStyle_options(ts, &opts) };
@@ -10765,6 +10735,10 @@ pub(crate) fn placeholder_view(mtm: MainThreadMarker, kind: PieceKind) -> Handle
 }
 
 impl Toolkit for AppKit {
+    fn metrics(&self) -> &'static day_spec::ToolkitMetrics {
+        &crate::metrics::METRICS
+    }
+
     /// Settled unless a toolbar edit is still painting (toolbar.rs `CHROME_SETTLE`); AppKit's
     /// own transitions (sheets, nav pushes) complete within the turn that starts them.
     fn ui_idle(&mut self) -> bool {
@@ -11541,7 +11515,7 @@ impl Toolkit for AppKit {
                     let (inset, inset_top) = if documents {
                         (0.0, 0.0)
                     } else {
-                        (NAV_TABVIEW_INSET, NAV_TABVIEW_INSET_TOP)
+                        (metrics::NAV_TABVIEW_INSET, metrics::NAV_TABVIEW_INSET_TOP)
                     };
                     let b = detail_wrap.bounds();
                     let frame = NSRect::new(
@@ -11809,7 +11783,7 @@ impl Toolkit for AppKit {
                     table.setFloatsGroupRows(p.sections);
                     match p.row_height {
                         RowHeight::Uniform(h) => table.setRowHeight(h),
-                        RowHeight::Automatic => table.setRowHeight(44.0),
+                        RowHeight::Automatic => table.setRowHeight(metrics::ROW_ESTIMATE),
                     }
                     if !p.selectable {
                         table.setSelectionHighlightStyle(
@@ -13268,22 +13242,9 @@ impl Toolkit for AppKit {
         content_of(parent).addSubview(child);
     }
 
-    fn stack_spacing(&self) -> f64 {
-        8.0
-    }
-
     fn label_spacing(&self, h: &Handle) -> Option<day_spec::LabelSpacing> {
         let font = h.downcast_ref::<NSTextField>()?.font()?;
-        let s = day_spec::LabelSpacing::from_em(font.pointSize(), font.leading());
-        // Whole points, as every measured size here is: a Mac can drive a 1x display, where a
-        // fractional gap (13pt text gives 4.875 above and 8.125 below) puts every view after it
-        // between pixels, and a list there scrolls to a row with a sliver of the one before it
-        // still in view.
-        Some(day_spec::LabelSpacing {
-            above: s.above.round(),
-            below: s.below.round(),
-            after_text: s.after_text.round(),
-        })
+        Some(metrics::label_spacing(font.pointSize(), font.leading()))
     }
 
     fn measure(&mut self, h: &Handle, kind: PieceKind, p: Proposal) -> Size {
@@ -13730,19 +13691,6 @@ impl Toolkit for AppKit {
             && let Some(doc) = sv.documentView()
         {
             doc.setFrameSize(NSSize::new(content.width, content.height));
-        }
-    }
-
-    /// A macOS table row: the dense rows of a Finder or Mail list, 28pt for an icon and a line of body text.
-    fn list_row_metrics(&mut self, _h: &Handle) -> day_spec::RowMetrics {
-        day_spec::RowMetrics {
-            insets: day_spec::Insets {
-                top: 4.0,
-                leading: 8.0,
-                bottom: 4.0,
-                trailing: 8.0,
-            },
-            min_height: 28.0,
         }
     }
 

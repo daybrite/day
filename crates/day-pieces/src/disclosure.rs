@@ -52,8 +52,9 @@ impl<P: Piece, F: Fn() -> P + 'static> Piece for DisclosureGroup<F> {
             .expanded
             .unwrap_or_else(|| AnyBinding::new(Signal::new(false)));
         let presentation = match day_core::toolkit_key() {
-            Some("gtk") => Presentation::Expander(ExpanderLayout::Gtk),
-            Some("winui") => Presentation::Expander(ExpanderLayout::WinUi),
+            Some("gtk" | "winui") => Presentation::Expander(ExpanderLayout {
+                metrics: cx.metrics().expander,
+            }),
             Some("dom") => Presentation::Details,
             Some("material" | "uikit") => Presentation::Row,
             _ if day_core::capability(Cap::DisclosureGroup) == Support::Native => {
@@ -79,7 +80,7 @@ impl<P: Piece, F: Fn() -> P + 'static> Piece for DisclosureGroup<F> {
                     move || expanded.get(),
                     move || {
                         // A single native content host also supports layout-only and multi-piece bodies.
-                        column(((self.content)().padding(layout.content_padding()),))
+                        column(((self.content)().padding(layout.metrics.insets),))
                             .align(HAlign::Leading)
                     },
                 )
@@ -168,25 +169,8 @@ fn native_header(
 /// Both expanders physically host the body's single Day container. Measure the native
 /// header separately so a previously arranged body never counts twice.
 #[derive(Clone, Copy)]
-enum ExpanderLayout {
-    Gtk,
-    WinUi,
-}
-
-impl ExpanderLayout {
-    fn border(self) -> f64 {
-        match self {
-            Self::Gtk => 0.0,
-            Self::WinUi => 1.0,
-        }
-    }
-
-    fn content_padding(self) -> Insets {
-        match self {
-            Self::Gtk => Insets::ZERO,
-            Self::WinUi => Insets::symmetric(12.0, 8.0),
-        }
-    }
+struct ExpanderLayout {
+    metrics: day_spec::ExpanderMetrics,
 }
 
 impl day_core::Layout for ExpanderLayout {
@@ -196,7 +180,7 @@ impl day_core::Layout for ExpanderLayout {
         children: &[RNode],
         p: day_spec::Proposal,
     ) -> day_spec::Size {
-        let border = self.border();
+        let border = self.metrics.border;
         let header = cx.measure_leaf(p);
         let body = children.first().map_or(day_spec::Size::ZERO, |&child| {
             cx.measure_child(
@@ -204,9 +188,15 @@ impl day_core::Layout for ExpanderLayout {
                 day_spec::Proposal::new(p.width.map(|w| (w - 2.0 * border).max(0.0)), None),
             )
         });
-        let panel = match self {
-            Self::WinUi if body.height > 0.0 => (body.height + border).max(header.height),
-            _ => body.height,
+        let panel = if body.height > 0.0 {
+            let minimum = if self.metrics.match_header_height {
+                header.height
+            } else {
+                0.0
+            };
+            (body.height + border).max(minimum)
+        } else {
+            0.0
         };
         day_spec::Size::new(
             header.width.max(body.width + 2.0 * border),
@@ -218,7 +208,7 @@ impl day_core::Layout for ExpanderLayout {
         if let Some(&child) = children.first() {
             let width = bounds.size.width;
             let header = cx.measure_leaf(day_spec::Proposal::new(Some(width), None));
-            let border = self.border();
+            let border = self.metrics.border;
             let rect = day_spec::Rect::new(
                 border,
                 header.height,

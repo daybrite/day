@@ -33,6 +33,7 @@
 //!   value), never a pointer the shim dereferences.
 
 mod controls;
+mod metrics;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1900,31 +1901,7 @@ fn content_of(parent: &QtHandle) -> *mut c_void {
     if inner.is_null() { parent.0 } else { inner }
 }
 
-/// Point size + the style's inherent weight for a logical [`Font`] (Qt has no semantic text styles;
-/// we approximate the platform typographic scale, matching Apple's text-style sizes for consistency).
-/// Public for standalone pieces (docs/extending.md), which have to resolve the same scale.
-#[must_use]
-#[expect(
-    clippy::match_same_arms,
-    reason = "one row per text style, in the order of the type scale it approximates"
-)]
-pub fn qt_style(f: Font) -> (f64, day_spec::FontWeight) {
-    use day_spec::FontWeight::{Regular, Semibold};
-    match f {
-        Font::LargeTitle => (26.0, Regular),
-        Font::Title => (22.0, Regular),
-        Font::Title2 => (17.0, Regular),
-        Font::Title3 => (15.0, Regular),
-        Font::Headline => (13.0, Semibold),
-        Font::Subheadline => (11.0, Regular),
-        Font::Body => (13.0, Regular),
-        Font::Callout => (12.0, Regular),
-        Font::Footnote => (10.0, Regular),
-        Font::Caption => (10.0, Regular),
-        Font::Caption2 => (10.0, Regular),
-        Font::System(pt) | Font::Custom(_, pt) => (pt, Regular),
-    }
-}
+pub use crate::metrics::qt_style;
 
 /// Render a label's runs as Qt rich text (docs/text-runs.md).
 ///
@@ -3463,6 +3440,10 @@ fn qt_cursor_shape(c: &Cursor) -> c_int {
 }
 
 impl Toolkit for Qt {
+    fn metrics(&self) -> &'static day_spec::ToolkitMetrics {
+        &crate::metrics::METRICS
+    }
+
     type Handle = QtHandle;
 
     fn set_presented(&mut self, handle: &Self::Handle, visible: bool) {
@@ -4153,7 +4134,7 @@ impl Toolkit for Qt {
                     };
                     let (row_height, automatic) = match p.row_height {
                         RowHeight::Uniform(h) => (h, false),
-                        RowHeight::Automatic => (44.0, true),
+                        RowHeight::Automatic => (metrics::ROW_ESTIMATE, true),
                     };
                     // A QListView over a count-only model (docs/list.md): selection, the
                     // keyboard walker and the drag-and-drop machinery are the view's; the
@@ -5355,19 +5336,6 @@ impl Toolkit for Qt {
                 content.height.round() as c_int,
             );
         };
-    }
-
-    /// A Qt item view row: compact, 8px sides and 28px tall.
-    fn list_row_metrics(&mut self, _h: &QtHandle) -> day_spec::RowMetrics {
-        day_spec::RowMetrics {
-            insets: day_spec::Insets {
-                top: 4.0,
-                leading: 8.0,
-                bottom: 4.0,
-                trailing: 8.0,
-            },
-            min_height: 28.0,
-        }
     }
 
     fn scroll_to(&mut self, h: &QtHandle, target: Rect, animated: bool) {

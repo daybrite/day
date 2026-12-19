@@ -38,6 +38,12 @@ impl BuildCx {
         self.parent
     }
 
+    /// The active toolkit's default dimensions for composing pieces on this mount.
+    #[must_use]
+    pub fn metrics(&self) -> &'static day_spec::ToolkitMetrics {
+        with_tree(|tree| tree.metrics())
+    }
+
     /// Create + attach a native leaf.
     pub fn leaf(&mut self, kind: PieceKind, props: &dyn Any, flex: Flex) -> RNode {
         let n = with_tree(|t| {

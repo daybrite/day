@@ -22,6 +22,8 @@ pub use imp::*;
 
 #[cfg(target_env = "ohos")]
 mod controls;
+#[cfg(target_env = "ohos")]
+mod metrics;
 
 #[cfg(target_env = "ohos")]
 mod anim;
@@ -337,13 +339,6 @@ mod imp {
         static CANVAS_FONTS_REGISTERED: Cell<bool> = const { Cell::new(false) };
     }
 
-    /// Height of the composed bottom bar, in vp (HarmonyOS's tab-bar metric).
-    const NAV_BAR_H: f64 = 56.0;
-    /// The rail's width (Medium): an icon over a short label per destination.
-    const NAV_RAIL_W: f64 = 80.0;
-    /// The sidebar's width (Expanded): an icon beside a label per destination.
-    const NAV_SIDEBAR_W: f64 = 240.0;
-
     /// Where a suite draws its rows, by the host's width (docs/size-classes.md): the bottom bar
     /// of a phone, a rail on a portrait tablet, a sidebar on a landscape one. The same
     /// resident-page model at every width (the pieces layer lowers `Tabs` and the chrome is
@@ -518,8 +513,20 @@ mod imp {
                 match placement {
                     // The bar's cells share its width.
                     SuitePlacement::Bottom => node::set_flex_grow(cell.0, 1.0),
-                    SuitePlacement::Rail => node::set_size(cell.0, NAV_RAIL_W, 64.0),
-                    SuitePlacement::Sidebar => node::set_size(cell.0, NAV_SIDEBAR_W, 48.0),
+                    SuitePlacement::Rail => {
+                        node::set_size(
+                            cell.0,
+                            crate::metrics::NAV_RAIL_W,
+                            crate::metrics::NAV_RAIL_ITEM_H,
+                        );
+                    }
+                    SuitePlacement::Sidebar => {
+                        node::set_size(
+                            cell.0,
+                            crate::metrics::NAV_SIDEBAR_W,
+                            crate::metrics::NAV_SIDEBAR_ITEM_H,
+                        );
+                    }
                 }
                 node::register_event(cell.0, node::EV_CLICK, synth);
                 node::insert_child(suite.bar.0, cell.0, i as i32);
@@ -585,18 +592,31 @@ mod imp {
             } else {
                 match placement {
                     SuitePlacement::Bottom => {
-                        let page = Size::new(size.width, (size.height - NAV_BAR_H).max(0.0));
-                        (0.0, page, (0.0, page.height, size.width, NAV_BAR_H))
+                        let page = Size::new(
+                            size.width,
+                            (size.height - crate::metrics::NAV_BAR_H).max(0.0),
+                        );
+                        (
+                            0.0,
+                            page,
+                            (0.0, page.height, size.width, crate::metrics::NAV_BAR_H),
+                        )
                     }
                     SuitePlacement::Rail => (
-                        NAV_RAIL_W,
-                        Size::new((size.width - NAV_RAIL_W).max(0.0), size.height),
-                        (0.0, 0.0, NAV_RAIL_W, size.height),
+                        crate::metrics::NAV_RAIL_W,
+                        Size::new(
+                            (size.width - crate::metrics::NAV_RAIL_W).max(0.0),
+                            size.height,
+                        ),
+                        (0.0, 0.0, crate::metrics::NAV_RAIL_W, size.height),
                     ),
                     SuitePlacement::Sidebar => (
-                        NAV_SIDEBAR_W,
-                        Size::new((size.width - NAV_SIDEBAR_W).max(0.0), size.height),
-                        (0.0, 0.0, NAV_SIDEBAR_W, size.height),
+                        crate::metrics::NAV_SIDEBAR_W,
+                        Size::new(
+                            (size.width - crate::metrics::NAV_SIDEBAR_W).max(0.0),
+                            size.height,
+                        ),
+                        (0.0, 0.0, crate::metrics::NAV_SIDEBAR_W, size.height),
                     ),
                 }
             };
@@ -1117,29 +1137,7 @@ mod imp {
         (f(c.a) << 24) | (f(c.r) << 16) | (f(c.g) << 8) | f(c.b)
     }
 
-    /// Semantic [`Font`] → a vp point size (ArkUI's default length unit is vp ≈ day points).
-    /// Public for standalone pieces (docs/extending.md), which resolve the same scale.
-    #[must_use]
-    pub fn font_vp(f: FontSpec) -> f64 {
-        match f.style {
-            Font::LargeTitle => 34.0,
-            Font::Title => 28.0,
-            Font::Title2 => 22.0,
-            Font::Title3 => 20.0,
-            #[expect(
-                clippy::match_same_arms,
-                reason = "one row per text style, in the order of the type scale it mirrors"
-            )]
-            Font::Headline => 17.0,
-            Font::Body => 17.0,
-            Font::Callout => 16.0,
-            Font::Subheadline => 15.0,
-            Font::Footnote => 13.0,
-            Font::Caption => 12.0,
-            Font::Caption2 => 11.0,
-            Font::System(pt) | Font::Custom(_, pt) => pt,
-        }
-    }
+    pub use crate::metrics::font_vp;
 
     /// A label's font size in fp: its style's size times its own scale
     /// ([`FontSpec::resolved_points`]). ArkUI's fp follows the system text size itself.
@@ -3242,6 +3240,10 @@ mod imp {
     }
 
     impl Toolkit for ArkUi {
+        fn metrics(&self) -> &'static day_spec::ToolkitMetrics {
+            &crate::metrics::METRICS
+        }
+
         type Handle = AHandle;
 
         fn realize(&mut self, kind: PieceKind, props: &dyn Any, id: NodeId) -> AHandle {
@@ -4631,7 +4633,10 @@ mod imp {
                     None => Size::new(p.width.unwrap_or(40.0), p.height.unwrap_or(20.0)),
                 },
                 // These fill their container (host owns scroll/paging; content is laid out inside).
-                kinds::NAV_MENU => Size::new(p.width.unwrap_or(240.0), p.height.unwrap_or(400.0)),
+                kinds::NAV_MENU => Size::new(
+                    p.width.unwrap_or(crate::metrics::NAV_SIDEBAR_W),
+                    p.height.unwrap_or(400.0),
+                ),
                 kinds::LIST => Size::new(p.width.unwrap_or(0.0), p.height.unwrap_or(0.0)),
                 _ => {
                     if let Some(measure) = self.registry.get(kind).and_then(|r| r.measure) {
@@ -4776,19 +4781,6 @@ mod imp {
             // from layout flow, and the Scroll's measure ignores positioned children.
             if let Some(stack) = SCROLL_CONTENT.with(|m| m.borrow().get(&(h.0 as usize)).copied()) {
                 node::set_size(stack as Handle, content.width, content.height);
-            }
-        }
-
-        /// A HarmonyOS list item: 12vp sides, 48vp tall for a single line.
-        fn list_row_metrics(&mut self, _h: &AHandle) -> day_spec::RowMetrics {
-            day_spec::RowMetrics {
-                insets: day_spec::Insets {
-                    top: 8.0,
-                    leading: 12.0,
-                    bottom: 8.0,
-                    trailing: 12.0,
-                },
-                min_height: 48.0,
             }
         }
 

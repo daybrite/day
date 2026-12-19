@@ -44,6 +44,7 @@
 #![cfg(target_arch = "wasm32")]
 
 mod controls;
+mod metrics;
 
 mod transfer;
 
@@ -1153,10 +1154,6 @@ impl ListEntry {
     }
 }
 
-/// The grabber strip above a half sheet's content, in CSS px (`.day-cover.day-half`'s
-/// `padding-top` in day.css).
-const HALF_SHEET_GRABBER: f64 = 20.0;
-
 thread_local! {
     static SINK: RefCell<Option<EventSink>> = const { RefCell::new(None) };
     /// The page's display state as last reported (`report_window_state`): Normal or Fullscreen.
@@ -1550,25 +1547,7 @@ fn scaled_rem(step: f64) -> String {
     format!("calc({step}rem * var(--day-text-scale))")
 }
 
-fn font_rem(style: Font) -> (f64, u32) {
-    match style {
-        Font::LargeTitle => (2.0, 700),
-        Font::Title => (1.625, 700),
-        Font::Title2 => (1.25, 600),
-        Font::Title3 => (1.125, 600),
-        Font::Headline => (1.0, 600),
-        Font::Subheadline => (0.875, 400),
-        Font::Body => (1.0, 400),
-        Font::Callout => (0.9375, 400),
-        Font::Footnote => (0.8125, 400),
-        Font::Caption => (0.75, 400),
-        Font::Caption2 => (0.6875, 400),
-        // An explicit point size means that many px at the default preference (matching the
-        // Apple pt == logical-px convention) — expressed in rem so it still scales with the
-        // browser preference, per docs/text.md's rule that custom sizes never opt out.
-        Font::System(pt) | Font::Custom(_, pt) => (pt / 16.0, 400),
-    }
-}
+use crate::metrics::font_rem;
 
 fn weight_css(w: FontWeight) -> u32 {
     match w {
@@ -2371,6 +2350,10 @@ pub mod listen {
 }
 
 impl Toolkit for Dom {
+    fn metrics(&self) -> &'static day_spec::ToolkitMetrics {
+        &crate::metrics::METRICS
+    }
+
     type Handle = DomHandle;
 
     /// `navigator.setAppBadge(n)` / `clearAppBadge()`. A dot is the no-argument form, which is why
@@ -3129,7 +3112,7 @@ impl Toolkit for Dom {
                 unsafe { day_dom_insert(host, content, 0) };
                 let (row_height, automatic) = match p.row_height {
                     RowHeight::Uniform(h) => (h, false),
-                    RowHeight::Automatic => (44.0, true),
+                    RowHeight::Automatic => (self.metrics().list_row.min_height, true),
                 };
                 LISTS.with(|m| {
                     m.borrow_mut().insert(
@@ -3501,7 +3484,10 @@ impl Toolkit for Dom {
                                 // reports the content box too.
                                 let half = COVER_HALF.with(|s| s.borrow().contains(&el));
                                 let size = if half {
-                                    Size::new(vp.width, vp.height * 0.5 - HALF_SHEET_GRABBER)
+                                    Size::new(
+                                        vp.width,
+                                        vp.height * 0.5 - metrics::HALF_SHEET_GRABBER,
+                                    )
                                 } else {
                                     Size::new(vp.width, vp.height - strip)
                                 };
@@ -3955,19 +3941,6 @@ impl Toolkit for Dom {
     fn set_scroll_content(&mut self, h: &DomHandle, content: Size) {
         // SAFETY: ids and numbers only (crate note "Unsafe calls").
         unsafe { day_dom_scroll_content(h.0, content.width, content.height) };
-    }
-
-    /// A web list row sized for touch: 16px sides, 44px tall.
-    fn list_row_metrics(&mut self, _h: &DomHandle) -> day_spec::RowMetrics {
-        day_spec::RowMetrics {
-            insets: day_spec::Insets {
-                top: 10.0,
-                leading: 16.0,
-                bottom: 10.0,
-                trailing: 16.0,
-            },
-            min_height: 44.0,
-        }
     }
 
     /// Queued one turn, behind the populate a splice or reload in the same turn posted, so the

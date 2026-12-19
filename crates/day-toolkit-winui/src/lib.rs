@@ -37,6 +37,7 @@
 #![cfg(windows)]
 
 mod controls;
+mod metrics;
 
 #[cfg(feature = "winui")]
 mod list;
@@ -246,10 +247,6 @@ struct SplitNav {
 enum NavState {
     Split(SplitNav),
 }
-
-/// Fixed height (pt) of the `NavigationView` `PaneHeader` that hosts day's sidebar header piece
-/// (logo + app title) — a bare Canvas has no desired size, so the slot needs an explicit one.
-const NAV_PANE_HEADER_H: c_int = 60;
 
 /// Tree and reorderable-list sidebars supply their own rows instead of `MenuItems`.
 /// Move the page out of the 60-point `PaneHeader` and let Day size the whole sidebar:
@@ -1298,31 +1295,7 @@ impl Default for Xaml {
     }
 }
 
-/// Day font intents → (XAML `FontSize` in DIPs, bold).
-/// Point size + the style's inherent weight for a logical [`Font`]. XAML's `TextBlock.FontSize`
-/// auto-scales with the OS text-scale-factor (Settings ▸ Accessibility ▸ Text size), so these sizes
-/// honor accessibility.
-///
-/// The sizes are the Windows 11 (Fluent) type ramp WinUI's own text styles use, so a Day label
-/// sits beside the controls' text as a native one would: Caption 12, Body 14 (the controls'
-/// `ControlContentThemeFontSize`), `BodyStrong` 14 semibold, `BodyLarge` 18, Subtitle 20 semibold,
-/// Title 28 semibold. Fluent has nothing below 12 px; Caption2 alone goes to 11, as the
-/// smallest Windows UI text (the taskbar clock's) does.
-fn xaml_style(f: Font) -> (f64, day_spec::FontWeight) {
-    use day_spec::FontWeight::{Regular, Semibold};
-    match f {
-        Font::LargeTitle => (28.0, Semibold), // TitleTextBlockStyle
-        Font::Title => (20.0, Semibold),      // SubtitleTextBlockStyle
-        Font::Title2 => (18.0, Regular),      // BodyLargeTextBlockStyle
-        Font::Title3 => (16.0, Semibold),
-        Font::Headline => (14.0, Semibold), // BodyStrongTextBlockStyle
-        Font::Subheadline | Font::Footnote | Font::Caption => (12.0, Regular), // CaptionTextBlockStyle
-        Font::Body => (14.0, Regular),                                         // BodyTextBlockStyle
-        Font::Callout => (13.0, Regular),
-        Font::Caption2 => (11.0, Regular),
-        Font::System(pt) | Font::Custom(_, pt) => (pt, Regular),
-    }
-}
+use crate::metrics::xaml_style;
 
 /// Apply a `Font::Custom` family on top of `day_xaml_label_set_font` (which set size/weight).
 /// Unpackaged Win32 XAML can't load a font by file path — a raw path isn't a valid `Uri` and
@@ -1844,6 +1817,10 @@ fn win_cursor_code(c: &Cursor) -> c_int {
 }
 
 impl Toolkit for Xaml {
+    fn metrics(&self) -> &'static day_spec::ToolkitMetrics {
+        &crate::metrics::METRICS
+    }
+
     type Handle = WinHandle;
 
     fn set_drag_source(&mut self, h: &WinHandle, source: day_spec::transfer::Source) {
@@ -3604,7 +3581,7 @@ impl Toolkit for Xaml {
                     0,
                     0,
                     frame.size.width.round() as c_int,
-                    NAV_PANE_HEADER_H,
+                    metrics::NAV_PANE_HEADER_H,
                 );
             };
             return;
@@ -3657,19 +3634,6 @@ impl Toolkit for Xaml {
                     content.height.round() as c_int,
                 );
             };
-        }
-    }
-
-    /// A WinUI `ListViewItem`: 12px horizontal padding and a 40px minimum height.
-    fn list_row_metrics(&mut self, _h: &WinHandle) -> day_spec::RowMetrics {
-        day_spec::RowMetrics {
-            insets: day_spec::Insets {
-                top: 0.0,
-                leading: 12.0,
-                bottom: 0.0,
-                trailing: 12.0,
-            },
-            min_height: 40.0,
         }
     }
 

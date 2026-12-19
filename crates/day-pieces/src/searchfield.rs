@@ -121,12 +121,10 @@ impl<S: Binding<String>> Piece for SearchBar<S> {
         if let Some(on_submit) = submit {
             field = field.on_submit(move || on_submit(&query.peek()));
         }
-        // Reserve the Material back button's 48 dp slot before focus changes.
-        let icon_padding = if day_core::toolkit_key() == Some("material") {
-            12.
-        } else {
-            8.
-        };
+        // Reserve the leading action's space on both sides of a focus change.
+        let metrics = cx.metrics().search_bar;
+        // Frame each branch directly. A switch is transparent to the stack, and
+        // framing the group would leave its child at the leading corner.
         let leading = switch(
             move || active.get(),
             move |open| {
@@ -137,15 +135,16 @@ impl<S: Binding<String>> Piece for SearchBar<S> {
                             .icon(Symbol::Back)
                             .icon_only()
                             .plain()
-                            .action(move || action()),
+                            .action(move || action())
+                            .frame(metrics.leading_size, metrics.leading_size),
                     );
                 }
                 day_core::AnyPiece::new(
                     image(ImageName::from(Symbol::Search))
                         .tint(day_spec::SystemColor::SecondaryText)
                         .decorative()
-                        .frame(24., 24.)
-                        .padding(icon_padding),
+                        .frame(metrics.icon_size, metrics.icon_size)
+                        .padding(((metrics.leading_size - metrics.icon_size) * 0.5).max(0.0)),
                 )
             },
         );
@@ -155,7 +154,7 @@ impl<S: Binding<String>> Piece for SearchBar<S> {
             trailing,
         ))
         .align(VAlign::Center)
-        .padding(day_spec::Insets::symmetric(12., 4.))
+        .padding(metrics.insets)
         .grow(Dimension::Width)
         .build(cx)
     }

@@ -22,6 +22,8 @@ pub use controls::datetime::{DayDate, DayTime, now_epoch_millis, now_epoch_secs}
 pub mod applications;
 pub mod capture;
 pub mod ink;
+mod metrics;
+pub use metrics::{ExpanderMetrics, FormMetrics, SearchBarMetrics, StepperMetrics, ToolkitMetrics};
 /// Markdown: inline text to styled runs (docs/text-runs.md) and documents to blocks
 /// (docs/markdown-view.md). Lives here rather than in day-pieces because it produces
 /// `TextRun`s, and every format codec beside it reads the same model.
@@ -763,14 +765,13 @@ pub mod offscreen {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct NodeId(pub u64);
 
-/// Default navigation sidebar width (split presentation) until the pane reports its size.
 /// Semantic container surfaces (see `ContainerProps::role`): each backend maps a role to its
 /// own theme-adaptive material so the fill tracks light/dark mode without app code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceRole {
-    /// A form `section` card, the platform's grouped-content background: AppKit quaternary
-    /// system fill, libadwaita `.card`, Qt `palette(alternate-base)`, UIKit tertiary system
-    /// fill, Material surface-container, XAML card background brush.
+    /// A form section or standalone card. The piece supplies the toolkit's grouped
+    /// radius. Native treatments include UIKit's secondary grouped background,
+    /// libadwaita's card class and Material's surface container.
     SectionCard,
     /// The window's own background, the surface a page sits on: what an opaque cover paints
     /// by default, and the card of a composed modal sheet (docs/cover.md "Modal sheet").
@@ -781,6 +782,7 @@ pub enum SurfaceRole {
     Scrim,
 }
 
+/// Default navigation sidebar width until the pane reports its size.
 pub const NAV_SIDEBAR_WIDTH: f64 = 240.0;
 
 /// Drag limits for a navigation host's sidebar pane, around [`NAV_SIDEBAR_WIDTH`]. Shared by the
@@ -10265,27 +10267,18 @@ pub trait Toolkit: Sized + 'static {
     fn scroll_bar_inset(&mut self, _h: &Self::Handle, _vertical: bool) -> f64 {
         0.0
     }
-    /// Default distance between neighbors in a row or column. A flexible
-    /// spacer takes this much room itself instead of adding two gaps.
-    fn stack_spacing(&self) -> f64 {
-        0.0
+    /// Defaults for this toolkit and OS generation. Stable for the lifetime of a mount.
+    /// Live view and font measurements use the hooks below.
+    fn metrics(&self) -> &'static ToolkitMetrics {
+        &ToolkitMetrics::DEFAULT
     }
     /// Override the default vertical gap at an unboxed label's edges.
     fn label_spacing(&self, _label: &Self::Handle) -> Option<LabelSpacing> {
         None
     }
     /// Insets and minimum for a composed grouped row. Only used by grouped forms.
-    /// The default preserves the historical compact section geometry.
     fn grouped_row_metrics(&mut self) -> RowMetrics {
-        RowMetrics {
-            insets: Insets {
-                top: 6.,
-                bottom: 6.,
-                leading: 16.,
-                trailing: 16.,
-            },
-            min_height: 44.,
-        }
+        self.metrics().form.grouped_row
     }
 
     /// Draw horizontal hairlines at the section-local Y offsets between visible rows.
@@ -10311,7 +10304,7 @@ pub trait Toolkit: Sized + 'static {
     // the margins and keeps it at least that tall, so a row reads at the platform's size without
     // the app padding it per platform. Zero — the default — leaves the row to its content.
     fn list_row_metrics(&mut self, _h: &Self::Handle) -> RowMetrics {
-        RowMetrics::default()
+        self.metrics().list_row
     }
     fn scroll_to(&mut self, _h: &Self::Handle, _target: Rect, _animated: bool) {}
     /// Scroll a native navigation menu to its top or bottom without changing selection.

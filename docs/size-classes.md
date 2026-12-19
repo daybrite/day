@@ -302,7 +302,10 @@ column((
 ```
 
 Use [`.padded()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.padded)
-for the standard content inset (`Space::L`, currently 16 points on each edge).
+for the toolkit's standard content inset. Day resolves it when the piece mounts.
+All current toolkits use 16 logical units per edge. Choose
+[`.padding(Space::L)`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.padding)
+to keep that spacing step even if a toolkit changes its default.
 Set [`.spacing(0.0)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ColumnBuilder.html#tymethod.spacing)
 for flush edges, or pass a step or a distance for a uniform gap. Explicit spacing
 also lets a spacer shrink to zero. Wrapped rows use the ordinary horizontal gap

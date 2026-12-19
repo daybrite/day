@@ -1572,6 +1572,8 @@ pub trait TreeOps {
     ///
     /// Returns a message when that window is gone or the toolkit cannot capture it.
     fn snapshot_of(&mut self, root: RNode) -> Result<Vec<u8>, String>;
+    /// Stable layout defaults of the installed toolkit.
+    fn metrics(&self) -> &'static day_spec::ToolkitMetrics;
     /// Toolkit capability probe (pieces pick presentation with it, e.g. `Cap::NavSplit`).
     fn capability(&self, cap: Cap) -> Support;
     /// Attach pull recognition to a mounted scroll view.
@@ -1795,6 +1797,10 @@ impl<B: Toolkit> TreeOps for Tree<B> {
         if let Some(handle) = self.nodes.get(node).and_then(|n| n.handle.clone()) {
             self.toolkit.attach_refresh(&handle, host);
         }
+    }
+
+    fn metrics(&self) -> &'static day_spec::ToolkitMetrics {
+        self.toolkit.metrics()
     }
 
     fn capability(&self, cap: Cap) -> Support {

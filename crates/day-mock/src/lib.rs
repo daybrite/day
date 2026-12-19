@@ -829,6 +829,8 @@ impl MockState {
 /// The mock backend. Cloneable observer half: construct with [`MockToolkit::new`] and keep the
 /// returned [`MockProbe`] to inspect state after day-core takes ownership of the toolkit.
 pub struct MockToolkit {
+    /// Synthetic defaults for a test mount. Set before launching the tree.
+    pub metrics: &'static day_spec::ToolkitMetrics,
     pub state: Rc<RefCell<MockState>>,
 }
 
@@ -865,6 +867,7 @@ impl MockToolkit {
         let state = Rc::new(RefCell::new(MockState::default()));
         (
             MockToolkit {
+                metrics: &day_spec::ToolkitMetrics::DEFAULT,
                 state: state.clone(),
             },
             MockProbe { state },
@@ -1895,6 +1898,10 @@ impl Toolkit for MockToolkit {
     }
 
     type Handle = MockHandle;
+
+    fn metrics(&self) -> &'static day_spec::ToolkitMetrics {
+        self.metrics
+    }
 
     #[expect(
         clippy::match_same_arms,

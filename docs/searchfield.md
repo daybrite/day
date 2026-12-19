@@ -60,8 +60,10 @@ focus and a focus change updates the same signal.
 The bar supplies spacing and controls. The page supplies the background
 and corner radius, so the same bar can sit on a toolbar or a filled surface.
 The magnifier is decorative. Tap the editor to search.
-On Android the magnifier and back button share a 48 dp slot. The bar is
-56 dp tall with a standard editor and grows for larger text or trailing content.
+The magnifier and back button occupy the same space, so switching between them
+keeps the editor in place. The leading slot is 44 pt on iOS, 48 dp on Android
+and 40 logical units elsewhere. On Android the bar is 56 dp tall with a standard
+editor and grows for larger text or trailing content.
 
 ```rust
 search_field(query)

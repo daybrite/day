@@ -288,6 +288,7 @@ impl<V: Binding<f64>> Binding<String> for FieldBinding<V> {
 
 /// The composed idiom: a − button, a text field and a + button, ordinary pieces on every target.
 fn build_composed<V: Binding<f64>>(stepper: Stepper<V>, cx: &mut BuildCx) -> RNode {
+    let metrics = cx.metrics().stepper;
     let Stepper {
         value,
         min,
@@ -354,7 +355,7 @@ fn build_composed<V: Binding<f64>>(stepper: Stepper<V>, cx: &mut BuildCx) -> RNo
         field_target.set(Some(node));
         node
     }))
-    .width(56.0);
+    .width(metrics.field_width);
     // Icon buttons, the platform's own minus and plus glyphs; the label stays for screen
     // readers and tooltips.
     let row = row((
@@ -376,7 +377,7 @@ fn build_composed<V: Binding<f64>>(stepper: Stepper<V>, cx: &mut BuildCx) -> RNo
         .action(inc)
         .id(inc_id),
     ))
-    .spacing(4.0)
+    .spacing(metrics.gap)
     .align(VAlign::Center)
     .build(cx);
     with_tree(|tree| tree.set_element_target(row, target.get().expect("the field was built")));

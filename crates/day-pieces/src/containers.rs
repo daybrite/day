@@ -869,7 +869,7 @@ pub(crate) mod conformance {
     #[day_macros::test(day_core)]
     fn automatic_stack_spacing() -> Case {
         Case::new()
-            .proves_duty("stack_spacing")
+            .proves_duty("metrics")
             .proves_duty("label_spacing")
             .page(|| {
                 let blue = Color::rgb(0.0, 0.0, 1.0);
@@ -887,7 +887,7 @@ pub(crate) mod conformance {
             })
             .drive(|d: Drive| async move {
                 let apple = matches!(day_core::toolkit_key(), Some("appkit" | "uikit"));
-                let gap = if apple { 8.0 } else { 0.0 };
+                let gap = day_core::with_tree(|tree| tree.metrics().stack_spacing);
                 d.assert_frame("second", at("first", Some(20.0 + gap), None))
                     .await?;
                 d.assert_frame("box_bottom", at("box_top", None, Some(10.0 + gap)))

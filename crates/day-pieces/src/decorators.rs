@@ -402,9 +402,10 @@ fn op_native_ref(r: NativeRef) -> impl FnOnce(Build) -> Build {
     }
 }
 
-fn op_padding(insets: Reactive<Insets>) -> impl FnOnce(Build) -> Build {
+fn op_padding(insets: Option<Reactive<Insets>>) -> impl FnOnce(Build) -> Build {
     move |inner| {
         Box::new(move |cx| {
+            let insets = insets.unwrap_or_else(|| Reactive::Const(cx.metrics().content_insets));
             let seed = insets.get_untracked();
             let layout = Rc::new(PaddingLayout {
                 insets: Cell::new(seed),
@@ -1247,29 +1248,27 @@ fn op_background(fill: Reactive<Paint>) -> impl FnOnce(Build) -> Build {
     }
 }
 
-/// A semantic surface around the content: the toolkit's material for `role`, clipped to
-/// `radius` corners.
-fn op_surface(role: day_spec::SurfaceRole, radius: f64) -> impl FnOnce(Build) -> Build {
-    move |inner| {
-        Box::new(move |cx| {
-            let w = cx.native(
-                kinds::CONTAINER,
-                &ContainerProps {
-                    corner_radius: radius,
-                    clips: true,
-                    role: Some(role),
-                    ..Default::default()
-                },
-                Rc::new(FillThrough),
-                Flex::default(),
-                Boundary::No,
-            );
-            cx.under(w, |cx| {
-                let _ = inner(cx);
-            });
-            w
-        })
-    }
+/// A grouped card shares the shape of a form section on this toolkit.
+fn op_card(inner: Build) -> Build {
+    Box::new(move |cx| {
+        let radius = cx.metrics().form.card_radius;
+        let w = cx.native(
+            kinds::CONTAINER,
+            &ContainerProps {
+                corner_radius: radius,
+                clips: true,
+                role: Some(day_spec::SurfaceRole::SectionCard),
+                ..Default::default()
+            },
+            Rc::new(FillThrough),
+            Flex::default(),
+            Boundary::No,
+        );
+        cx.under(w, |cx| {
+            let _ = inner(cx);
+        });
+        w
+    })
 }
 
 /// A styled native surface behind a piece: fill, rounded corners, border and shadow on one
@@ -1718,12 +1717,12 @@ impl<P: Piece> Decorated<P> {
     pub fn window_drag_region(self) -> Self {
         self.push(op_window_drag_region())
     }
-    /// Use the standard all-around content inset ([`Space::L`](crate::Space::L)).
+    /// Use the toolkit's standard content inset, resolved when this piece mounts.
     pub fn padded(self) -> Self {
-        self.padding(crate::Space::L)
+        self.push(op_padding(None))
     }
     pub fn padding<M>(self, insets: impl IntoReactive<Insets, M>) -> Self {
-        self.push(op_padding(insets.into_reactive()))
+        self.push(op_padding(Some(insets.into_reactive())))
     }
     pub fn max_width<M>(self, max: impl IntoReactive<f64, M>) -> Self {
         self.push(op_max_width(max.into_reactive()))
@@ -1910,24 +1909,14 @@ impl<P: Piece> Decorated<P> {
     pub fn on_hover(self, f: impl Fn(Option<day_spec::Point>) + 'static) -> Self {
         self.push(op_on_hover(f))
     }
-    /// The platform's card: the grouped-content surface (`SurfaceRole::SectionCard`) with
-    /// rounded corners and a `Space::L` inset, the 16-point margin both phone platforms keep
-    /// inside a grouped section. Drawn by the toolkit, so it follows the appearance and never
-    /// steals hit testing from the content. The corner is the platform's where it has one
-    /// (iOS's grouped section, Material's 12dp card); the radius here serves the rest.
+    /// Draw the toolkit's grouped surface with its standard corner and content inset.
     pub fn card(self) -> Self {
-        self.padded().push(op_surface(
-            day_spec::SurfaceRole::SectionCard,
-            crate::Radius::M.points(),
-        ))
+        self.padded().card_flush()
     }
     /// [`Self::card`]'s surface with no inset of its own: for a card of full-width rows that
     /// carry their own height and side padding, the way a grouped list's rows do.
     pub fn card_flush(self) -> Self {
-        self.push(op_surface(
-            day_spec::SurfaceRole::SectionCard,
-            crate::Radius::M.points(),
-        ))
+        self.push(op_card)
     }
     /// Align the native UIKit list separator with this child's leading edge.
     pub fn separator_anchor(self) -> Self {
@@ -2248,7 +2237,7 @@ pub trait Decorate: Piece + Sized {
         Decorated::new(self).native_ref(r)
     }
 
-    /// Use the standard all-around content inset ([`Space::L`](crate::Space::L)).
+    /// Use the toolkit's standard content inset, resolved when this piece mounts.
     /// Use [`Self::padding`] for individual edges or a custom inset.
     fn padded(self) -> Decorated<Self> {
         Decorated::new(self).padded()
@@ -2637,7 +2626,7 @@ pub trait Decorate: Piece + Sized {
     }
 
     /// The platform's card around this piece: the grouped-content surface with the platform's
-    /// corner and a `Space::L` inset. Drawn by the toolkit, so it follows the appearance and
+    /// corner and standard content inset. Drawn by the toolkit, so it follows the appearance and
     /// never steals hit testing from the content.
     fn card(self) -> Decorated<Self> {
         Decorated::new(self).card()
@@ -3243,12 +3232,14 @@ pub(crate) mod conformance {
             })
     }
 
-    /// Both entry points for the standard content inset add a large step per edge.
+    /// Both entry points for standard padding use the toolkit's content insets.
     #[day_macros::test(day_core)]
     fn standard_padding() -> Case {
         Case::new()
             .proves_modifier("padded")
+            .proves_duty("metrics")
             .page(|| {
+                let insets = day_core::with_tree(|tree| tree.metrics().content_insets);
                 column((
                     rectangle()
                         .fill(Color::hex(0x0033_6699))
@@ -3257,12 +3248,17 @@ pub(crate) mod conformance {
                         .wrapper_id(day_core::id!(padded_frame)),
                     label("Hg").padded().wrapper_id(day_core::id!(padded_text)),
                     label("Hg")
-                        .padding(crate::Space::L)
+                        .padding(insets)
                         .wrapper_id(day_core::id!(explicit_text)),
                 ))
             })
             .drive(|d: Drive| async move {
-                d.assert_frame("padded_frame", size(72.0, 52.0)).await?;
+                let i = day_core::with_tree(|tree| tree.metrics().content_insets);
+                d.assert_frame(
+                    "padded_frame",
+                    size(40.0 + i.leading + i.trailing, 20.0 + i.top + i.bottom),
+                )
+                .await?;
                 let reference = day_core::with_tree(|tree| {
                     tree.node_frame(tree.find_by_id("explicit_text").unwrap())
                         .unwrap()

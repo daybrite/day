@@ -19,6 +19,8 @@ pub use imp::*;
 /// any host as well as on a device.
 #[cfg(target_os = "android")]
 mod controls;
+#[cfg(any(target_os = "android", test))]
+mod metrics;
 
 #[cfg(test)]
 mod bridge_kinds_parity {
@@ -2461,6 +2463,7 @@ mod imp {
         static fn listSetSections(v: android.view.View, on: jboolean),
         static fn listPinnedCell(v: android.view.View) -> android.view.View,
         static fn localeTags() -> JString,
+        static fn setTouchTargetDp(size: jint),
         static fn makeButton(id: jlong, title: JString, kind: jint, icon_only: jboolean, destructive: jboolean) -> android.view.View,
         static fn makeCanvas(id: jlong) -> android.view.View,
         static fn makeContainer() -> android.view.View,
@@ -3485,6 +3488,7 @@ mod imp {
             SECONDARY.with(|m| m.borrow_mut().clear());
             if java_in(env, |env| {
                 let class = env.find_class(jni::jni_str!("dev/daybrite/day/bridge/DayRuntime"))?;
+                DayBridge::setTouchTargetDp(env, crate::metrics::TOUCH_TARGET_DP)?;
                 day_platform_android::init(env, &class)
             })
             .is_none()
@@ -4350,60 +4354,7 @@ mod imp {
         }
     }
 
-    /// A semantic [`Font`]'s role in Material's type scale (docs/text.md): the
-    /// size in **sp**, the role's weight, its line height in sp and its tracking in sp.
-    /// `None` for a font with a size of its own.
-    ///
-    /// | Day | Material role | sp / line | weight |
-    /// |---|---|---|---|
-    /// | `LargeTitle` | headlineLarge | 32 / 40 | 400 |
-    /// | `Title` | headlineMedium | 28 / 36 | 400 |
-    /// | `Title2`, `Title3` | titleLarge | 22 / 28 | 400 |
-    /// | `Headline` | titleMedium | 16 / 24 | 500 |
-    /// | `Body`, `Callout` | bodyLarge | 16 / 24 | 400 |
-    /// | `Subheadline`, `Footnote` | bodyMedium | 14 / 20 | 400 |
-    /// | `Caption` | bodySmall | 12 / 16 | 400 |
-    /// | `Caption2` | labelSmall | 11 / 16 | 500 |
-    ///
-    /// Material has eight sizes where the semantic set names eleven, so neighbors share a
-    /// role: the two that differ by a point on Apple's scale land on the same step here.
-    #[must_use]
-    pub fn font_role(f: Font) -> Option<(f32, day_spec::FontWeight, f32, f32)> {
-        use day_spec::MaterialType as M;
-        let role = match f {
-            Font::LargeTitle => M::HEADLINE_LARGE,
-            Font::Title => M::HEADLINE_MEDIUM,
-            Font::Title2 | Font::Title3 => M::TITLE_LARGE,
-            Font::Headline => M::TITLE_MEDIUM,
-            Font::Body | Font::Callout => M::BODY_LARGE,
-            Font::Subheadline | Font::Footnote => M::BODY_MEDIUM,
-            Font::Caption => M::BODY_SMALL,
-            Font::Caption2 => M::LABEL_SMALL,
-            Font::System(_) | Font::Custom(..) => return None,
-        };
-        Some((
-            role.size as f32,
-            role.weight,
-            role.line_height as f32,
-            role.tracking as f32,
-        ))
-    }
-
-    /// Size (in **sp**, which scales with Settings ▸ Display ▸ Font size, the Android
-    /// accessibility text scale) + the style's inherent weight for a logical [`Font`]:
-    /// Material's type scale ([`font_role`]). Public for standalone pieces
-    /// (docs/extending.md), which resolve the same scale.
-    #[must_use]
-    pub fn font_style(f: Font) -> (f32, day_spec::FontWeight) {
-        match (font_role(f), f) {
-            (Some((sp, weight, ..)), _) => (sp, weight),
-            (None, Font::System(pt) | Font::Custom(_, pt)) => {
-                (pt as f32, day_spec::FontWeight::Regular)
-            }
-            // `font_role` answers every semantic font; this arm keeps the match total.
-            (None, _) => (16.0, day_spec::FontWeight::Regular),
-        }
-    }
+    pub use crate::metrics::{font_role, font_style};
 
     /// The bundled family name when the spec is `Font::Custom` (§18.4), passed to Java as the
     /// nullable `family` argument of `DayBridge.setLabelFont`, which resolves it to the
@@ -4836,6 +4787,10 @@ mod imp {
     }
 
     impl Toolkit for Material {
+        fn metrics(&self) -> &'static day_spec::ToolkitMetrics {
+            &crate::metrics::METRICS
+        }
+
         type Handle = AHandle;
 
         fn set_drag_source(&mut self, h: &AHandle, source: day_spec::transfer::Source) {
@@ -5228,7 +5183,7 @@ mod imp {
                     let height = match p.row_height {
                         RowHeight::Uniform(h) => h,
                         // A touch target's height (Material's 48dp minimum).
-                        RowHeight::Automatic => 48.0,
+                        RowHeight::Automatic => f64::from(crate::metrics::TOUCH_TARGET_DP),
                     };
                     let handle = with_env(|env| {
                         AHandle(bridge_view(env, "makeTree", |env| {
@@ -5254,7 +5209,7 @@ mod imp {
                     let rowh = match p.row_height {
                         RowHeight::Uniform(h) => h,
                         // Material's one-line list item.
-                        RowHeight::Automatic => 56.0,
+                        RowHeight::Automatic => self.metrics().list_row.min_height,
                     };
                     let handle = with_env(|env| {
                         let del_label = jstr(env, &p.delete_label);
@@ -6776,18 +6731,6 @@ mod imp {
                 bridge(|env| {
                     DayBridge::setRowBackground(env, cell.0.as_obj(), argb_i32(ink.resolved()))
                 });
-            }
-        }
-
-        fn list_row_metrics(&mut self, _h: &AHandle) -> day_spec::RowMetrics {
-            day_spec::RowMetrics {
-                insets: day_spec::Insets {
-                    top: 8.0,
-                    leading: 16.0,
-                    bottom: 8.0,
-                    trailing: 16.0,
-                },
-                min_height: 56.0,
             }
         }
 

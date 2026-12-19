@@ -30,6 +30,8 @@ pub use imp::*;
 
 #[cfg(target_os = "ios")]
 mod controls;
+#[cfg(any(target_os = "ios", test))]
+mod metrics;
 
 #[cfg(target_os = "ios")]
 mod nav_progress;
@@ -4197,7 +4199,8 @@ mod imp {
     /// margin and the height UIKit fits it to, which is the row a native list shows.
     fn native_row() -> (f64, f64) {
         let Some(mtm) = MainThreadMarker::new() else {
-            return (11.0, 44.0);
+            let fallback = crate::metrics::CELL;
+            return (fallback.insets.top, fallback.min_height);
         };
         // SAFETY: The cell implements `defaultContentConfiguration` and `setContentConfiguration:`;
         // the configuration, `setText:` and `directionalLayoutMargins`. Main thread.
@@ -10381,19 +10384,9 @@ mod imp {
             .collect()
     }
 
-    /// The least height of a list or tree row: the platform's touch target.
-    const MIN_ROW_HEIGHT: f64 = 44.0;
-
     /// The mark a `SurfaceRole::SectionCard` container carries in `UIView.tag`, by which what
     /// joins it can tell it stands in a grouped section (`in_section_card`).
     const SECTION_CARD_TAG: isize = 0x4441_5943;
-
-    /// The corner radius of the system's grouped list section on the running OS: 26pt from
-    /// iOS 26, measured off an inset-grouped list there, and 10pt before. UIKit has no
-    /// property that reports it.
-    fn section_card_radius() -> f64 {
-        if os_at_least(26) { 26.0 } else { 10.0 }
-    }
 
     /// Whether `view` is, or stands inside, a grouped section card.
     fn in_section_card(view: &UIView) -> bool {
@@ -16703,30 +16696,6 @@ mod imp {
         }
     }
 
-    /// The iOS native semantic text style for a logical [`Font`] (`None` for a custom size).
-    /// `UIFont.preferredFont(forTextStyle:)` IS Dynamic Type — it scales with the user's chosen text
-    /// size in Settings ▸ Accessibility ▸ Display & Text Size ▸ Larger Text.
-    fn ui_text_style(f: Font) -> Option<&'static objc2_ui_kit::UIFontTextStyle> {
-        use objc2_ui_kit::*;
-        // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
-        unsafe {
-            Some(match f {
-                Font::LargeTitle => UIFontTextStyleLargeTitle,
-                Font::Title => UIFontTextStyleTitle1,
-                Font::Title2 => UIFontTextStyleTitle2,
-                Font::Title3 => UIFontTextStyleTitle3,
-                Font::Headline => UIFontTextStyleHeadline,
-                Font::Subheadline => UIFontTextStyleSubheadline,
-                Font::Body => UIFontTextStyleBody,
-                Font::Callout => UIFontTextStyleCallout,
-                Font::Footnote => UIFontTextStyleFootnote,
-                Font::Caption => UIFontTextStyleCaption1,
-                Font::Caption2 => UIFontTextStyleCaption2,
-                Font::System(_) | Font::Custom(..) => return None,
-            })
-        }
-    }
-
     /// Resolve a canvas font (docs/fonts.md) at an absolute size: the system face for `None`,
     /// else a descriptor for the family with the bold/italic symbolic traits the weight and
     /// slant ask for (UIKit picks the family's nearest face, or synthesizes), falling back to a
@@ -16864,29 +16833,6 @@ mod imp {
         }
     }
 
-    /// The iOS Dynamic Type DEFAULT (content size = Large) point size for a semantic style — the base
-    /// that `UIFontMetrics` scales from. Used to build weighted fonts that still auto-scale.
-    fn ui_default_size(f: Font) -> objc2_core_foundation::CGFloat {
-        match f {
-            Font::LargeTitle => 34.0,
-            Font::Title => 28.0,
-            Font::Title2 => 22.0,
-            Font::Title3 => 20.0,
-            #[expect(
-                clippy::match_same_arms,
-                reason = "one row per text style, in the order of Apple's Dynamic Type table"
-            )]
-            Font::Headline => 17.0,
-            Font::Subheadline => 15.0,
-            Font::Body => 17.0,
-            Font::Callout => 16.0,
-            Font::Footnote => 13.0,
-            Font::Caption => 12.0,
-            Font::Caption2 => 11.0,
-            Font::System(pt) | Font::Custom(_, pt) => pt,
-        }
-    }
-
     /// Resolve a [`day_spec::FontSpec`] to its concrete `UIFont` — semantic style, weight,
     /// italic, tabular figures, all Dynamic Type scaled. Shared by the `UILabel` path and the
     /// read-only `UITextView` a `.selectable()` label swaps to (`set_selectable`).
@@ -16921,7 +16867,7 @@ mod imp {
                 UIFontMetrics::metricsForTextStyle(UIFontTextStyleBody).scaledFontForFont(&raw)
             },
             style => {
-                let ts = ui_text_style(style).expect("semantic style");
+                let ts = crate::metrics::text_style(style).expect("semantic style");
                 match spec.weight {
                     // No weight override → preferredFont, which is Dynamic Type (auto-scales live).
                     None => UIFont::preferredFontForTextStyle(ts),
@@ -16929,8 +16875,10 @@ mod imp {
                     // then run it through the style's UIFontMetrics so it also auto-scales with Dynamic
                     // Type (a bare `systemFont(ofSize:weight:)` is a fixed size and would NOT re-scale).
                     Some(w) => {
-                        let raw =
-                            UIFont::systemFontOfSize_weight(ui_default_size(style), ui_weight(w));
+                        let raw = UIFont::systemFontOfSize_weight(
+                            crate::metrics::default_size(ts),
+                            ui_weight(w),
+                        );
                         UIFontMetrics::metricsForTextStyle(ts).scaledFontForFont(&raw)
                     }
                 }
@@ -17542,16 +17490,13 @@ mod imp {
                             // read as grey on grey. Dynamic either way: UIKit re-resolves it on
                             // trait-collection (light/dark) changes automatically.
                             //
-                            // Its shape is the system's grouped section, whatever radius the
-                            // piece named for the other toolkits: a card beside a real
-                            // inset-grouped list (the sidebar, a settings page) has to be the
-                            // same object to the eye (`section_card_radius`).
+                            // The form supplies the inset-grouped radius for the running OS.
                             {
                                 v.setBackgroundColor(Some(
                                     &UIColor::secondarySystemGroupedBackgroundColor(),
                                 ));
                                 let layer = v.layer();
-                                layer.setCornerRadius(section_card_radius());
+                                layer.setCornerRadius(p.corner_radius);
                                 // SAFETY: `kCACornerCurveContinuous` is a constant CoreAnimation
                                 // exports for the life of the process.
                                 layer.setCornerCurve(unsafe {
@@ -17990,8 +17935,8 @@ mod imp {
                     // A row is a touch target: no shorter than the platform's 44pt, whatever
                     // height the app named for toolkits with a pointer.
                     let row_height = match p.row_height {
-                        RowHeight::Uniform(h) => h.max(MIN_ROW_HEIGHT),
-                        RowHeight::Automatic => MIN_ROW_HEIGHT,
+                        RowHeight::Uniform(h) => h.max(crate::metrics::TOUCH_TARGET),
+                        RowHeight::Automatic => crate::metrics::TOUCH_TARGET,
                     };
                     let config =
                         objc2_ui_kit::UICollectionLayoutListConfiguration::initWithAppearance(
@@ -18170,8 +18115,8 @@ mod imp {
                     // A row is a touch target: no shorter than the platform's 44pt, whatever
                     // height the app named for toolkits with a pointer.
                     let row_height = match p.row_height {
-                        RowHeight::Uniform(h) => h.max(MIN_ROW_HEIGHT),
-                        RowHeight::Automatic => MIN_ROW_HEIGHT,
+                        RowHeight::Uniform(h) => h.max(crate::metrics::TOUCH_TARGET),
+                        RowHeight::Automatic => crate::metrics::TOUCH_TARGET,
                     };
                     let table = DayListTable::make(
                         mtm,
@@ -20125,8 +20070,8 @@ mod imp {
             Some(view)
         }
 
-        fn stack_spacing(&self) -> f64 {
-            8.0
+        fn metrics(&self) -> &'static day_spec::ToolkitMetrics {
+            crate::metrics::for_os(os_at_least(26))
         }
 
         fn label_spacing(&self, h: &Handle) -> Option<day_spec::LabelSpacing> {
@@ -20154,8 +20099,11 @@ mod imp {
                     });
                     Size::new(
                         p.width.unwrap_or(320.0),
-                        p.height
-                            .unwrap_or(rows as f64 * 44.0 + headings as f64 * 30.0 + 40.0),
+                        p.height.unwrap_or(
+                            rows as f64 * crate::metrics::TOUCH_TARGET
+                                + headings as f64 * 30.0
+                                + 40.0,
+                        ),
                     )
                 }
                 kinds::LABEL => {
@@ -20173,8 +20121,8 @@ mod imp {
                             .is_some_and(|c| c.icon_only)
                     {
                         Size::new(
-                            size.width.max(MIN_ROW_HEIGHT),
-                            size.height.max(MIN_ROW_HEIGHT),
+                            size.width.max(crate::metrics::TOUCH_TARGET),
+                            size.height.max(crate::metrics::TOUCH_TARGET),
                         )
                     } else {
                         size
@@ -20439,15 +20387,11 @@ mod imp {
                     measured
                 })
             });
-            day_spec::RowMetrics {
-                insets: day_spec::Insets {
-                    top: vertical,
-                    leading: 16.,
-                    bottom: vertical,
-                    trailing: 16.,
-                },
-                min_height: height,
-            }
+            let mut row = self.metrics().form.grouped_row;
+            row.insets.top = vertical;
+            row.insets.bottom = vertical;
+            row.min_height = height;
+            row
         }
 
         /// UIKit's own row: the table's layout margins at the sides (16 or 20pt, by width), and
@@ -20460,7 +20404,7 @@ mod imp {
         /// separators 16pt in. Row content starts where the separator does.
         fn list_row_metrics(&mut self, h: &Handle) -> day_spec::RowMetrics {
             let Some(table) = (**h).downcast_ref::<objc2_ui_kit::UITableView>() else {
-                return day_spec::RowMetrics::default();
+                return self.metrics().list_row;
             };
             let sides = table.layoutMargins();
             let mut row = self.grouped_row_metrics();
@@ -20772,22 +20716,12 @@ mod imp {
         /// that grows faster than a large one answers for itself. Sized styles (`System`,
         /// `Custom`) scale through the body metrics, as `resolve_font` scales them.
         fn text_scale(&mut self, style: Font) -> f64 {
-            use objc2_ui_kit::{
-                UIContentSizeCategoryLarge, UIFont, UIFontMetrics, UITraitCollection,
-            };
-            let scale = match ui_text_style(style) {
-                // SAFETY: unaudited Apple API; live operands on the main thread (crate note "Unsafe calls").
+            use objc2_ui_kit::{UIFont, UIFontMetrics};
+            let scale = match crate::metrics::text_style(style) {
+                // SAFETY: the preferred font is live for the duration of pointSize.
                 Some(ts) => unsafe {
-                    let now = UIFont::preferredFontForTextStyle(ts).pointSize();
-                    let large = UITraitCollection::traitCollectionWithPreferredContentSizeCategory(
-                        UIContentSizeCategoryLarge,
-                    );
-                    let default = UIFont::preferredFontForTextStyle_compatibleWithTraitCollection(
-                        ts,
-                        Some(&large),
-                    )
-                    .pointSize();
-                    now / default
+                    UIFont::preferredFontForTextStyle(ts).pointSize()
+                        / crate::metrics::default_size(ts)
                 },
                 None => UIFontMetrics::defaultMetrics().scaledValueForValue(1.0),
             };
