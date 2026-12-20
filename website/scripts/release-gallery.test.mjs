@@ -31,6 +31,21 @@ test('drafts, prereleases, unpublished releases and incomplete assets never fall
   }
   await assert.rejects(latestRelease(app, async () => ({ ok: false, status: 403 })), /HTTP 403/);
 });
+test('only a confirmed absence of full releases can defer a new gallery app', async () => {
+  const pending = { ...app, awaitFirstRelease: true };
+  const missing = list => async url => {
+    if (url.endsWith('/latest')) return new Response(null, { status: 404 });
+    assert.equal(url, 'https://api.github.com/repos/example/Fixture/releases?per_page=100');
+    return Response.json(list);
+  };
+  assert.equal(await loadReleaseGallery(pending, undefined, { request: missing([]) }), null);
+  assert.equal(await latestRelease(pending, missing([{ prerelease: true }, { draft: true }])), null);
+  await assert.rejects(latestRelease(pending, missing([release])), /HTTP 404/);
+  await assert.rejects(latestRelease(pending, async () => new Response(null, { status: 404 })), /HTTP 404/);
+  await assert.rejects(latestRelease(pending, response({ ...release, assets: [] })), /lacks gallery/);
+  const key = assets => galleryCacheKey([{ app: pending, assets }], 'policy');
+  assert.notEqual(key(null), key(await latestRelease(pending, response(release))));
+});
 test('public page URLs avoid directory redirects without changing files or fragments', () => {
   for (const [before, after] of [
     ['/docs', '/docs/'], ['/gallery/Day-Travel/', '/gallery/Day-Travel/'],
@@ -216,4 +231,11 @@ test('final Markdown URLs preserve glossary popovers and tier badges', async () 
   assert.match(code, /href="\/docs\/reference\/glossary\/#piece"/);
   assert.match(code, /href="\/docs\/reference\/platforms\/#support-tiers"/);
   assert.doesNotMatch(code, /href="\/[^"#?]*[^/]#/);
+});
+test('apps with a store listing lead the gallery', async () => {
+  const { apps } = await import('../gallery.config.mjs');
+  const listed = apps.map(app => Boolean(app.stores?.apple || app.stores?.google));
+  assert.ok(listed.some(Boolean), 'at least one app has a store listing');
+  assert.deepEqual(listed, [...listed].sort((a, b) => b - a),
+    `apps without a listing come after every listed app: ${apps.map(app => app.id).join(', ')}`);
 });

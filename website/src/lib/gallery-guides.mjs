@@ -7,6 +7,7 @@ const guides = {
   'Fleet-Reader': ['navigation', 'Building app navigation'],
   'Day-Plan': ['guide-storage', 'Saving app data'],
   'Day-Sketch': ['rendering', 'Drawing and rendering'],
+  'Day-Editor': ['guide-documents', 'Opening documents'],
   'Games-Fair': ['rendering', 'Drawing and rendering'],
 };
 const screens = {

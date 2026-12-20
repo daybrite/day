@@ -53,8 +53,21 @@ export async function latestRelease(app, request = fetch) {
   if (!repo || !/^[\w.-]+$/.test(app.id)) throw new Error('Invalid gallery repository');
   const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
   const headers = { Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
-  const release = await readRelease(`https://api.github.com/repos/${repo}/releases/latest`,
-    { request, timeout: 30_000, headers }, response => response.json());
+  const releases = `https://api.github.com/repos/${repo}/releases`;
+  const get = url => readRelease(url, { request, timeout: 30_000, headers }, response => response.json());
+  let release;
+  try {
+    release = await get(`${releases}/latest`);
+  } catch (error) {
+    // A 404 alone can also mean the repository is inaccessible. Require a complete
+    // release list before omitting a new app from both the CI cache and the gallery.
+    if (!app.awaitFirstRelease || error.cause?.status !== 404) throw error;
+    const list = await get(`${releases}?per_page=100`);
+    if (Array.isArray(list) && list.length < 100 && list.every(r => r.draft === true || r.prerelease === true)) {
+      return null;
+    }
+    throw error;
+  }
   if (release.draft !== false || release.prerelease !== false || !release.published_at || !/^[\w.-]+$/.test(release.tag_name)) {
     throw new Error(`${app.id}: latest release is not a published full release`);
   }
@@ -177,7 +190,12 @@ export async function encodeArchive(archive, indexPath, cache, log = () => {}, c
 
 export async function loadReleaseGallery(app, log = () => {}, { directory = root, request = fetch } = {}) {
   const started = performance.now();
-  const { release, index, archive } = await latestRelease(app, request);
+  const assets = await latestRelease(app, request);
+  if (!assets) {
+    log(`${app.id}: awaiting first full release`);
+    return null;
+  }
+  const { release, index, archive } = assets;
   const tag = release.tag_name;
   // Asset identities change even if a maintainer replaces an asset on the same tag.
   const identity = releaseIdentity({ index, archive });

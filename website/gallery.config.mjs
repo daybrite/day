@@ -22,13 +22,16 @@ export const platforms = /** @type {Platform[]} */ (
 );
 
 /**
- * The apps this gallery indexes, in display order.
+ * The apps this gallery indexes, in display order. Apps with an App Store or Google Play
+ * listing (`stores`) come first, so a visitor meets the apps they can install before the
+ * samples; a test in scripts/release-gallery.test.mjs keeps that order.
  *
  * @typedef {object} App
  * @property {string}  id        Repository name, and the URL segment: `/gallery/Day-Rise/`.
  * @property {string}  label     Display name.
  * @property {string}  blurb     One sentence on what the app is, for its page and its hub card.
  * @property {string}  repo      GitHub repository — where a shot's `source` path resolves.
+ * @property {boolean} [awaitFirstRelease]  Omit the app while GitHub confirms it has no full release.
  * @property {string} [site]     The app's own website. Defaults to the index's `site` field.
  * @property {{apple?: string, google?: string}} [stores]  Published App Store / Google Play listing URLs.
  * @property {string} [web]      Its hosted web-dom build, when that lives somewhere other than
@@ -95,48 +98,6 @@ export const apps = [
     labels: {},
   },
   {
-    id: 'Day-Travel',
-    label: 'Day Travel',
-    blurb: 'A travel screen with translated text, local date and number formats, and right-to-left layouts.',
-    repo: 'https://github.com/daybrite/Day-Travel',
-    site: 'https://daybrite.github.io/Day-Travel',
-    platforms: ['ios-uikit', 'android-material', 'harmony-arkui', 'macos-appkit', 'windows-winui', 'linux-gtk', 'linux-qt', 'web-dom'],
-    hero: 'paris',
-    order: ['paris', 'tokyo', 'new_york', 'rome'],
-  },
-  {
-    id: 'Day-Rise',
-    label: 'Day Rise',
-    blurb:
-      'The starting point every Day app shares: the project the day CLI scaffolds, captured exactly as it generates it.',
-    repo: 'https://github.com/daybrite/Day-Rise',
-    hero: 'welcome',
-    labels: { 'after-new-window': 'After a second window' },
-  },
-  {
-    id: 'Day-Skies',
-    label: 'Day Skies',
-    blurb:
-      'A weather app whose sky follows the conditions, with an hourly strip, a ten-day forecast and detail cards for what you check next.',
-    repo: 'https://github.com/daybrite/Day-Skies',
-    labels: { 'san-francisco-fahrenheit': 'San Francisco · in Fahrenheit' },
-  },
-  {
-    id: 'Day-Trader',
-    label: 'Day Trader',
-    blurb:
-      'A stock watchlist that opens on the day at a glance: how many symbols moved which way, a sparkline per card, and the detail behind each one.',
-    repo: 'https://github.com/daybrite/Day-Trader',
-    labels: {
-      'watchlist-chip-absolute': 'Watchlist · absolute change',
-      'watchlist-sorted': 'Watchlist · sorted',
-      detail: 'Symbol detail',
-      'detail-1m': 'Symbol detail · one month',
-      'detail-no-overlay': 'Symbol detail · without the overlay',
-      manage: 'Manage the watchlist',
-    },
-  },
-  {
     id: 'Fleet-Reader',
     label: 'Fleet Reader',
     blurb:
@@ -154,21 +115,6 @@ export const apps = [
       'tag-scope': 'Timeline · scoped to a tag',
       'sidebar-hidden': 'Sidebar hidden',
     },
-  },
-  {
-    id: 'Day-Sketch',
-    label: 'Day Sketch',
-    blurb:
-      'A vector drawing editor with drag handles, layer arrangement and unlimited undo, keeping each drawing in a plain SQLite file.',
-    repo: 'https://github.com/daybrite/Day-Sketch',
-  },
-  {
-    id: 'Day-Tunes',
-    label: 'Day Tunes',
-    blurb:
-      'An internet radio player with station search, favorites, listening history, and native playback controls.',
-    repo: 'https://github.com/daybrite/Day-Tunes',
-    hero: 'browse',
   },
   {
     id: 'Stanza-Redux',
@@ -243,6 +189,79 @@ export const apps = [
       'pipes-medium', 'pipes-large',
     ],
     labels: { 'reversi-rules': 'Reversi · how to play', 'pipes-complete': 'Pipes · solved' },
+  },
+  {
+    id: 'Day-Travel',
+    label: 'Day Travel',
+    blurb: 'A travel screen with translated text, local date and number formats, and right-to-left layouts.',
+    repo: 'https://github.com/daybrite/Day-Travel',
+    site: 'https://daybrite.github.io/Day-Travel',
+    platforms: ['ios-uikit', 'android-material', 'harmony-arkui', 'macos-appkit', 'windows-winui', 'linux-gtk', 'linux-qt', 'web-dom'],
+    hero: 'paris',
+    order: ['paris', 'tokyo', 'new_york', 'rome'],
+  },
+  {
+    id: 'Day-Rise',
+    label: 'Day Rise',
+    blurb:
+      'The starting point every Day app shares: the project the day CLI scaffolds, captured exactly as it generates it.',
+    repo: 'https://github.com/daybrite/Day-Rise',
+    hero: 'welcome',
+    labels: { 'after-new-window': 'After a second window' },
+  },
+  {
+    id: 'Day-Skies',
+    label: 'Day Skies',
+    blurb:
+      'A weather app whose sky follows the conditions, with an hourly strip, a ten-day forecast and detail cards for what you check next.',
+    repo: 'https://github.com/daybrite/Day-Skies',
+    labels: { 'san-francisco-fahrenheit': 'San Francisco · in Fahrenheit' },
+  },
+  {
+    id: 'Day-Trader',
+    label: 'Day Trader',
+    blurb:
+      'A stock watchlist that opens on the day at a glance: how many symbols moved which way, a sparkline per card, and the detail behind each one.',
+    repo: 'https://github.com/daybrite/Day-Trader',
+    labels: {
+      'watchlist-chip-absolute': 'Watchlist · absolute change',
+      'watchlist-sorted': 'Watchlist · sorted',
+      detail: 'Symbol detail',
+      'detail-1m': 'Symbol detail · one month',
+      'detail-no-overlay': 'Symbol detail · without the overlay',
+      manage: 'Manage the watchlist',
+    },
+  },
+  {
+    id: 'Day-Sketch',
+    label: 'Day Sketch',
+    blurb:
+      'A vector drawing editor with drag handles, layer arrangement and unlimited undo, keeping each drawing in a plain SQLite file.',
+    repo: 'https://github.com/daybrite/Day-Sketch',
+  },
+  {
+    id: 'Day-Editor',
+    label: 'Day Editor',
+    blurb: 'A tabbed editor for Markdown, plain text and code with a document outline, syntax highlighting and find and replace.',
+    repo: 'https://github.com/daybrite/Day-Editor',
+    site: 'https://daybrite.github.io/Day-Editor',
+    awaitFirstRelease: true,
+    hero: 'writing',
+    order: ['writing', 'highlighting', 'search', 'metadata'],
+    labels: {
+      writing: 'Writing in Markdown',
+      highlighting: 'Highlighting Rust identifiers',
+      search: 'Find and replace',
+      metadata: 'Editing JSON',
+    },
+  },
+  {
+    id: 'Day-Tunes',
+    label: 'Day Tunes',
+    blurb:
+      'An internet radio player with station search, favorites, listening history, and native playback controls.',
+    repo: 'https://github.com/daybrite/Day-Tunes',
+    hero: 'browse',
   },
 ];
 

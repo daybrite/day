@@ -355,6 +355,12 @@ Archives and renditions are cached under `.cache/release-gallery/`; images are p
 invalidate browser caches too. The generated manifest records the release tag, publication time,
 URL, and archive digest. Missing release assets or failed lookups stop the build, preserving the
 last deployment. Set `GITHUB_TOKEN` or `GH_TOKEN` to increase the GitHub API rate limit in CI.
+
+For a new app, `awaitFirstRelease: true` lets the build omit it while GitHub confirms that
+the repository has no full release. The first full release enters the gallery and CI cache
+automatically. Its assets must pass the same checks as every other app's. Remove the flag
+after the first release.
+
 The landing carousel uses the reviewed app/screen/toolkit selections in `hero.config.mjs`.
 Its selection spans platforms and form factors, balancing populated native controls and
 useful app layouts with city photography, charts, media, and colorful canvas games. Prefer

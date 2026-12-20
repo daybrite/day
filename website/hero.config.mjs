@@ -18,6 +18,7 @@ export const heroPicks = [
   { app: 'Day-Trader', shot: 'detail', platform: 'macos-appkit', framed: true },
   { app: 'Day-Showcase', shot: 'canvas-arcs', platform: 'web-dom' },
   { app: 'Day-Travel', shot: 'paris', platform: 'harmony-arkui' },
+  { app: 'Day-Editor', shot: 'highlighting', platform: 'linux-gtk' },
   { app: 'Day-Showcase', shot: 'textareas-code', platform: 'windows-winui', framed: true },
   { app: 'Day-Showcase', shot: 'media', platform: 'macos-appkit', framed: true },
   { app: 'Day-Showcase', shot: 'dates', platform: 'ios-uikit' },

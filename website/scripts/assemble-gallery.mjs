@@ -204,6 +204,7 @@ export async function assembleGallery(opts = {}) {
   const apps = [];
   for (const app of galleryConfig.apps) {
     const loaded = await loadIndex(app, log);
+    if (!loaded) continue;
     const entry = assembleApp(app, loaded.data, loaded.stale, loaded.source);
     if (entry.counts.captures === 0) {
       throw new Error(`${app.id}: latest full release contains no usable screenshots`);

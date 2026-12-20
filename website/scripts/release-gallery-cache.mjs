@@ -37,7 +37,8 @@ export async function pruneGalleryCache(directory = root, configuredApps = apps)
 }
 
 export function galleryCacheKey(releases, policy) {
-  const identities = releases.map(({ app, assets }) => [app.id, app.repo, assets.release.tag_name, releaseIdentity(assets)]);
+  const identities = releases.filter(({ assets }) => assets)
+    .map(({ app, assets }) => [app.id, app.repo, assets.release.tag_name, releaseIdentity(assets)]);
   return createHash('sha256').update(JSON.stringify([identities, policy])).digest('hex');
 }
 
