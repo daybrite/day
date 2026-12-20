@@ -4466,11 +4466,11 @@ public final class DayBridge extends DayRuntime {
 
     // --- navigation (docs/navigation.md) ---
     public static View makeNavHost(long id, String title, int form, float dockMinDp,
-            boolean menuButton, String menuLabel) {
+            float listDockMinDp, boolean menuButton, String menuLabel) {
         // The window's toolbar reaches the host once the host is in a window and its window is
         // known (navHostAttached): a host built for a cover must never carry the items of the
         // window underneath.
-        return new DayNavHost(ctx, id, title, form, dockMinDp, menuButton, menuLabel);
+        return new DayNavHost(ctx, id, title, form, dockMinDp, listDockMinDp, menuButton, menuLabel);
     }
 
     /** The window toolbar spec as the app last set it (docs/toolbars.md), per WINDOW ROOT: the

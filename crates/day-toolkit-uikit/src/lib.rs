@@ -7270,8 +7270,8 @@ mod imp {
             Some(secondary),
             objc2_ui_kit::UISplitViewControllerColumn::Secondary,
         );
-        // Every column side by side when there is room; UIKit still collapses to one
-        // stack at compact width. `oneBesideSecondary` is "primary beside secondary" on
+        // Seed the tiled layout. The adaptive container resolves the actual width
+        // before mounting and on resize. UIKit owns compact stack collapse. `oneBesideSecondary` is "primary beside secondary" on
         // a double-column host and "supplementary beside secondary" on a triple-column
         // one, which is why the list-less destination gets a host of its own.
         split_vc.setPreferredDisplayMode(if triple {
@@ -7279,11 +7279,7 @@ mod imp {
         } else {
             objc2_ui_kit::UISplitViewControllerDisplayMode::OneBesideSecondary
         });
-        // TILE, explicitly. Left automatic, UIKit picks an OVERLAY on a portrait iPad:
-        // the sidebar floats above a dimmed detail, and the detail keeps the full window
-        // width — so Day lays its content out for a width the user cannot see the left
-        // edge of. Tiling gives the detail column its own narrower bounds, which is what
-        // the page then reports through `FrameChanged` (docs/size-classes.md).
+        // Double-column and explicitly pinned hosts keep tiling their pages.
         split_vc.setPreferredSplitBehavior(objc2_ui_kit::UISplitViewControllerSplitBehavior::Tile);
         SplitBuild {
             split_vc,
@@ -7293,10 +7289,18 @@ mod imp {
         }
     }
 
+    struct NavContainerIvars {
+        adaptive_list: Option<f64>,
+        // A rehost can replace the controller without changing the width. Avoid
+        // overriding a user's sidebar toggle on an ordinary subview layout.
+        last_layout: std::cell::Cell<Option<(usize, f64)>>,
+    }
+
     define_class!(
         #[unsafe(super(UIView))]
         #[thread_kind = MainThreadOnly]
         #[name = "DayNavContainer"]
+        #[ivars = NavContainerIvars]
         struct DayNavContainer;
 
         /// The split host's container: Day's handle for the node, sized by Day's layout, and
@@ -7317,6 +7321,13 @@ mod imp {
                 let _: () = unsafe { msg_send![super(self), layoutSubviews] };
                 let bounds = self.bounds();
                 for v in &self.subviews() {
+                    if self.ivars().adaptive_list.is_some()
+                        && let Some(owner) = v.nextResponder()
+                        && let Some(split) =
+                            owner.downcast_ref::<objc2_ui_kit::UISplitViewController>()
+                    {
+                        self.fit_columns(split, bounds.size.width);
+                    }
                     v.setFrame(bounds);
                 }
             }
@@ -7324,9 +7335,52 @@ mod imp {
     );
 
     impl DayNavContainer {
-        fn new(mtm: MainThreadMarker) -> Retained<Self> {
-            let this = Self::alloc(mtm).set_ivars(());
-            // SAFETY: `this` is a fresh DayNavContainer (unit ivars); UIView's `init` takes no
+        fn fit_columns(&self, split: &objc2_ui_kit::UISplitViewController, width: f64) {
+            use objc2_ui_kit::{
+                UISplitViewControllerDisplayMode as Mode,
+                UISplitViewControllerSplitBehavior as Behavior,
+            };
+            let Some(preferred) = self.ivars().adaptive_list else {
+                return;
+            };
+            if width <= 0.0
+                || split.style() != objc2_ui_kit::UISplitViewControllerStyle::TripleColumn
+            {
+                return;
+            }
+            let layout = (std::ptr::from_ref(split) as usize, width);
+            if self.ivars().last_layout.replace(Some(layout)) == Some(layout) {
+                return;
+            }
+
+            // Displace keeps the list and detail tiled at rest. Showing the primary
+            // temporarily slides the pair aside instead of squeezing the reader.
+            let dock = width >= day_spec::nav_list_dock_width(preferred);
+            let pair = if dock {
+                width - day_spec::NAV_MOBILE_SIDEBAR_WIDTH
+            } else {
+                width
+            };
+            let list = day_spec::nav_mobile_list_width(pair, preferred);
+            if split.preferredSplitBehavior() == Behavior::Tile && !dock {
+                split.setPreferredDisplayMode(Mode::OneBesideSecondary);
+                split.setPreferredSplitBehavior(Behavior::Displace);
+            }
+            if (split.preferredSupplementaryColumnWidth() - list).abs() > f64::EPSILON {
+                split.setPreferredSupplementaryColumnWidth(list);
+            }
+            if dock && split.preferredSplitBehavior() != Behavior::Tile {
+                split.setPreferredSplitBehavior(Behavior::Tile);
+                split.setPreferredDisplayMode(Mode::TwoBesideSecondary);
+            }
+        }
+
+        fn new(mtm: MainThreadMarker, adaptive_list: Option<f64>) -> Retained<Self> {
+            let this = Self::alloc(mtm).set_ivars(NavContainerIvars {
+                adaptive_list,
+                last_layout: std::cell::Cell::new(None),
+            });
+            // SAFETY: `this` is a fresh DayNavContainer; UIView's `init` takes no
             // arguments and returns the initialized view.
             unsafe { msg_send![super(this), init] }
         }
@@ -7337,6 +7391,23 @@ mod imp {
         let root_vc = WINDOW
             .with(|w| w.borrow().clone())
             .and_then(|w| w.rootViewController());
+        if let Some(host) = container.downcast_ref::<DayNavContainer>()
+            && host.ivars().adaptive_list.is_some()
+            && split_vc.style() == objc2_ui_kit::UISplitViewControllerStyle::TripleColumn
+        {
+            split_vc.setPreferredPrimaryColumnWidth(day_spec::NAV_MOBILE_SIDEBAR_WIDTH);
+            split_vc.setMinimumSupplementaryColumnWidth(day_spec::NAV_LIST_MIN_W);
+            let width = container.bounds().size.width;
+            let initial = if width > 0.0 {
+                width
+            } else {
+                root_vc
+                    .as_ref()
+                    .and_then(|vc| vc.viewIfLoaded())
+                    .map_or(0.0, |v| v.bounds().size.width)
+            };
+            host.fit_columns(split_vc, initial);
+        }
         if let Some(root_vc) = &root_vc {
             root_vc.addChildViewController(split_vc);
         }
@@ -17651,8 +17722,9 @@ mod imp {
                         let secondary_placeholder = built.secondary_placeholder;
                         // Day's handle is a container the split's view fills, so a rebuild
                         // leaves the handle — and the tree — untouched.
-                        let container: Retained<UIView> =
-                            Retained::into_super(DayNavContainer::new(mtm));
+                        let container: Retained<UIView> = Retained::into_super(
+                            DayNavContainer::new(mtm, list_width.filter(|_| p.adaptive)),
+                        );
                         mount_split(&split_vc, &container);
                         let host = container.clone();
                         primary_nav.ivars().host.set(ptr_of(&host));
@@ -18972,6 +19044,7 @@ mod imp {
                             ),
                             /// Show/hide the supplementary column (expanded triple only).
                             Column,
+                            DismissSidebar(Retained<objc2_ui_kit::UISplitViewController>),
                             /// Collapsed triple only: the content list joins or leaves the
                             /// merged stack through UIKit's own column APIs.
                             TripleList {
@@ -19039,12 +19112,12 @@ mod imp {
                                 NavPatch::ListInStack(show) if collapsed_triple => {
                                     Act::TripleList { show: *show }
                                 }
-                                // `Cap::NavDrawer` is unsupported here, so the pieces layer never sends the
-                                // last three.
+                                NavPatch::RowActivated => state.split.as_ref().map_or(Act::None, |parts| {
+                                    Act::DismissSidebar(parts.split_vc.clone())
+                                }),
                                 NavPatch::ListInStack(_)
                                 | NavPatch::SectionBack(_)
-                                | NavPatch::SidebarYields(_)
-                                | NavPatch::RowActivated => Act::None,
+                                | NavPatch::SidebarYields(_) => Act::None,
                                 // Per-destination content list: a column while expanded, an
                                 // entry on the merged stack while collapsed.
                                 NavPatch::ListVisible(v) => {
@@ -19074,6 +19147,13 @@ mod imp {
                             }
                             // The host the destination calls for (`SplitParts::list_shown`).
                             Act::Column => rehost_split(ptr_of(h)),
+                            Act::DismissSidebar(split) => {
+                                if !split.isCollapsed()
+                                    && split.displayMode() == objc2_ui_kit::UISplitViewControllerDisplayMode::TwoDisplaceSecondary
+                                {
+                                    split.hideColumn(objc2_ui_kit::UISplitViewControllerColumn::Primary);
+                                }
+                            }
                             Act::TripleList { show } => {
                                 let host = ptr_of(h);
                                 modal_after_idle(move || request_compact_list(host, show));
@@ -21311,9 +21391,14 @@ mod imp {
                     || {
                         let started = std::time::Instant::now();
                         let count = ops.len();
-                        let painted = resources
-                            .0
-                            .with_installed(|| render_bitmap_image(&renderer.0, ops, size, scale));
+                        // The painting threads live as long as the process and run no pool of
+                        // their own, so what a paint autoreleases (each label's typesetter and
+                        // colors) is freed here, not never.
+                        let painted = resources.0.with_installed(|| {
+                            objc2::rc::autoreleasepool(|_| {
+                                render_bitmap_image(&renderer.0, ops, size, scale)
+                            })
+                        });
                         // The painter's own cost, apart from the queuing a caller's clock sees.
                         log::debug!(
                             "day-toolkit-uikit: bitmap {}x{} painted in {:.1} ms ({} ops)",

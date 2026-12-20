@@ -14601,9 +14601,12 @@ impl Toolkit for AppKit {
                 )),
                 || {
                     let started = std::time::Instant::now();
-                    let painted = resources
-                        .0
-                        .with_installed(|| render_bitmap_cgimage(&ops, size, scale));
+                    // The painting threads live as long as the process and run no pool of their
+                    // own, so what a paint autoreleases (each label's typesetter and colors) is
+                    // freed here, not never.
+                    let painted = resources.0.with_installed(|| {
+                        objc2::rc::autoreleasepool(|_| render_bitmap_cgimage(&ops, size, scale))
+                    });
                     // The painter's own cost, apart from the queuing a caller's clock sees.
                     log::debug!(
                         "day-toolkit-appkit: bitmap {}x{} painted in {:.1} ms ({} ops)",

@@ -238,9 +238,9 @@ menu (`Cap::NavDrawer`). Day draws a `NavStyle::Sidebar` host there as a menu ho
 - **A pinned split**, a host the app gave
   [`.presentation(NavPresentation::Split)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Nav.html#method.presentation),
   keeps the rows docked at every width.
-- **A destination with panes of its own**, a [content list](#the-content-list-three-panes)
-  beside its detail, keeps the rows behind the menu button at every width, so the window never
-  shows three columns.
+- **A destination with a [content list](#the-content-list-three-panes)** keeps the menu
+  in the drawer until the host can show the sidebar, list and detail together. Selecting a
+  destination without a list restores the ordinary docking threshold.
 - **On a pushed page** the drawer is locked and the app bar shows the up arrow: the menu belongs
   to the destination's root.
 
@@ -1060,9 +1060,18 @@ nav(section).style(NavStyle::Sidebar)
   controllers and moves the pages across, which is what SwiftUI does when a
   `NavigationSplitView` changes column count. Day's handle for the host is a container the
   split's view fills, so the rebuild never touches the tree. `Unsupported` (everything else): the nav host
-  composes the list beside each list-backed destination when its allocated page fits the list's
-  preferred width plus 200pt for the detail. A narrower destination uses the gated push flow,
-  including a foldable that can tile its sidebar but has room for only one more column.
+  composes the list beside each list-backed destination. An adaptive Android menu host pairs
+  the panes from 600dp of page width. Other composed layouts require the list's preferred
+  width plus 200pt for the detail. Narrower pages use the gated push flow.
+- **Adaptive mobile sidebars** give the list and detail the available space first. On iPad
+  the sidebar button or edge gesture temporarily moves the pair aside. Android opens its
+  navigation drawer. Choosing a row dismisses the sidebar, even when you choose the current
+  row. UIKit still merges the columns into one stack at compact width.
+  The sidebar docks when the host can fit a 320-point sidebar, the requested list width
+  (clamped to 220–560 points) and 360 points for the detail. For example, a 400-point list
+  docks the sidebar at 1,080 points. In a 768-point window the list gets 320 points and
+  the detail gets 448. The list takes at most five twelfths of the available pair, subject
+  to its minimum width and any separating hinge. Resizing keeps the selected destination.
 - **[`ContentList::detail_visible`](https://docs.rs/day-pieces/latest/day_pieces/struct.ContentList.html#method.detail_visible) is the compact flow's gate**, two-way like every binding. Wide layouts
   never gate on it (the detail pane is always on screen, showing the app's empty state until a
   row is chosen), but a back still treats it as the open layer: while it is `true` beside the

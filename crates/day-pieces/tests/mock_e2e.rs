@@ -2053,8 +2053,7 @@ fn more_destinations_than_a_bar_holds_take_the_menu_form() {
     assert_eq!(probe.find_by_kind("day.nav_page").len(), 7);
 }
 
-/// A destination that brings a list pane of its own asks the rows to yield, so a wide window
-/// shows list and page and keeps the menu behind its button.
+/// A list-backed page asks the menu host to use the three-column docking threshold.
 #[test]
 fn a_content_list_destination_asks_the_menu_to_yield() {
     let guard = ENV_LOCK
@@ -2554,6 +2553,72 @@ fn content_list_composes_where_unsupported() {
         !t.iter().any(|s| s == "the-list"),
         "excluded destination composes no list"
     );
+}
+
+#[test]
+fn mobile_list_gives_the_reader_space_and_keeps_selection_across_resizes() {
+    let selected = Signal::new(String::new());
+    let open = Signal::new(false);
+    let probe = boot_menu_host(Size::new(690., 829.), move || {
+        nav(selected)
+            .style(NavStyle::Sidebar)
+            .content_list(
+                ContentList::new(|| label("articles").grow(Dimension::Both))
+                    .width(400.)
+                    .detail_visible(open),
+            )
+            .item("today", "Today", || label("reader").grow(Dimension::Both))
+            .any()
+    });
+    let page = node_id(&probe, "day.nav_page", 1);
+    let resize = |width| {
+        probe.emit(page, Event::FrameChanged(Size::new(width, 829.)));
+        flush_sync();
+    };
+    let reader_width = || {
+        probe
+            .find_by_kind("day.label")
+            .into_iter()
+            .find(|(_, w)| w.text == "reader")
+            .map(|(_, w)| w.frame.size.width)
+    };
+    resize(690.);
+    assert_eq!(reader_width(), Some(402.5));
+    resize(600.);
+    assert_eq!(reader_width(), Some(360.));
+    resize(599.);
+    assert_eq!(reader_width(), None);
+    batch(|| open.set(true));
+    flush_sync();
+    let top = node_id(&probe, "day.nav_page", 2);
+    probe.emit(top, Event::FrameChanged(Size::new(768., 829.)));
+    flush_sync();
+    resize(768.);
+    assert_eq!(reader_width(), Some(448.));
+    assert_eq!(selected.get_untracked(), "today");
+    assert!(open.get_untracked());
+}
+
+#[test]
+fn merged_list_dismisses_shown_sidebar_even_on_reselection() {
+    let selected = Signal::new(String::new());
+    let probe = boot_content_list(
+        day_spec::Support::Emulated,
+        Size::new(768., 1024.),
+        move || content_list_selector(selected, None),
+    );
+    let menu = node_id(&probe, "day.nav_menu", 0);
+    assert_eq!(selected.get_untracked(), "about");
+    let mark = probe.log_len();
+    probe.emit(menu, Event::SelectionChanged(0));
+    flush_sync();
+    assert!(
+        probe
+            .log_since(mark)
+            .iter()
+            .any(|line| line.contains("nav row-activated"))
+    );
+    assert_eq!(selected.get_untracked(), "about");
 }
 
 /// A book-held foldable (a separating fold down the window) moves the composed list's split

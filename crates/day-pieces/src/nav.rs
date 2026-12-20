@@ -3341,6 +3341,7 @@ impl<K: Route> Piece for ListDetail<K> {
                         )
                         .grow(Dimension::Both),
                         list_width: self.width,
+                        adaptive_list: false,
                         gap: self.gap,
                         window,
                     }
@@ -3373,6 +3374,7 @@ struct FoldSplit<L: Piece, P: Piece> {
     list: L,
     page: P,
     list_width: Option<f64>,
+    adaptive_list: bool,
     gap: f64,
     window: RNode,
 }
@@ -3383,6 +3385,7 @@ impl<L: Piece, P: Piece> Piece for FoldSplit<L, P> {
         let node = cx.layout_only(
             Rc::new(FoldSplitLayout {
                 list_width: self.list_width,
+                adaptive_list: self.adaptive_list,
                 gap: self.gap,
                 window,
             }),
@@ -3409,6 +3412,7 @@ impl<L: Piece, P: Piece> Piece for FoldSplit<L, P> {
 
 struct FoldSplitLayout {
     list_width: Option<f64>,
+    adaptive_list: bool,
     gap: f64,
     window: RNode,
 }
@@ -3421,7 +3425,13 @@ impl FoldSplitLayout {
     fn split(&self, width: f64, cx: &mut dyn day_core::LayoutOps) -> (f64, f64) {
         let gap = self.gap.min(width);
         let available = width - gap;
-        let left = self.list_width.map_or(available / 2., |w| w.min(available));
+        let left = self.list_width.map_or(available / 2., |w| {
+            if self.adaptive_list {
+                day_spec::nav_mobile_list_width(available, w).min(available)
+            } else {
+                w.min(available)
+            }
+        });
         let fallback = (left, left + gap);
         let Some(fold) = day_core::window_fold(self.window) else {
             return fallback;
@@ -3488,7 +3498,7 @@ impl day_core::Layout for FoldSplitLayout {
 /// allocate too little of that page to fit both, e.g. beside a foldable's sidebar.
 #[derive(Clone, Copy)]
 struct ComposedListFit {
-    list_width: f64,
+    minimum_width: f64,
     fits: Signal<bool>,
 }
 
@@ -3498,8 +3508,7 @@ impl ComposedListFit {
             if let Event::FrameChanged(size) = event
                 && size.width > 0.0
             {
-                self.fits
-                    .set_if_changed(size.width >= self.list_width + day_spec::NAV_DETAIL_MIN_W);
+                self.fits.set_if_changed(size.width >= self.minimum_width);
             }
         });
     }
@@ -4092,6 +4101,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     // rows as a menu and keeps a destination on screen at every width. Fixed for the host's
     // life: such a toolkit builds the menu host once and never re-presents it.
     let menu_host = drawer && split;
+    let adaptive_list = menu_host && adaptive && sel.content_list.is_some();
     let presentation_cell = Rc::new(Cell::new(presentation));
     // The same fact as a signal, for content the composed list wrapper builds inside the
     // pages: a re-present re-runs its `when` where a Cell could only be re-read on rebuild.
@@ -4198,7 +4208,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
             adaptive,
             sidebar_toggle,
             search,
-            list_width: native_list.then_some(sel.content_list_width),
+            list_width: (native_list || adaptive_list).then_some(sel.content_list_width),
             list_visible: initial_list_visible,
         },
         Rc::new(NavLayout {
@@ -4372,7 +4382,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
         let detail_visible_click = sel.detail_visible;
         // A row was activated, the selected one included: a menu shown over the page closes.
         let row_activated: Rc<dyn Fn()> = Rc::new(move || {
-            if menu_host {
+            if menu_host || (merged_list && adaptive) {
                 with_tree(|t| t.patch(host, Box::new(NavPatch::RowActivated), false));
             }
         });
@@ -4687,7 +4697,11 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
     // route has asked (Android delivers it late), which left a phone treating a detail pushed
     // over its list as a pane beside it.
     let fit = ComposedListFit {
-        list_width: sel.content_list_width,
+        minimum_width: if adaptive_list {
+            day_spec::SizeClass::SPLIT_MIN_WIDTH
+        } else {
+            sel.content_list_width + day_spec::NAV_DETAIL_MIN_W
+        },
         fits: Signal::new(
             day_core::window_size_class_untracked(window)
                 .is_none_or(|class| class.width != day_spec::WidthClass::Compact),
@@ -4758,6 +4772,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                                 list: l().grow(Dimension::Height),
                                 page: i.build_page(&k).grow(Dimension::Both),
                                 list_width: Some(width),
+                                adaptive_list,
                                 gap: 0.,
                                 window: win,
                             },
@@ -5789,8 +5804,7 @@ fn build_selector<K: Route, S: Binding<K>>(sel: Nav<S, K>, cx: &mut BuildCx) -> 
                 with_tree(|t| t.patch(host, Box::new(NavPatch::SectionBack(*live)), false));
             },
         );
-        // A destination that fills the page area with a list and its detail: rows docked beside
-        // those would be a third column, so they go behind the menu button.
+        // The host uses the three-column docking threshold only on list-backed pages.
         if list_build.is_some() && !native_list {
             let (s, pred) = (selection.clone(), list_pred.clone());
             bind(

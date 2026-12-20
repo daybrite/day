@@ -171,6 +171,7 @@ public class DayNavHost extends LinearLayout {
     private final boolean pinnedDock;
     /// The host width, dp, from which the rows dock (`SizeClass::EXPANDED_MIN_WIDTH`).
     private final float dockMinDp;
+    private final float listDockMinDp;
     /// Docked rows get a button that hides them (`NavProps::sidebar_toggle`). The drawer's
     /// menu button does not ask: it is the only way to the rows.
     private final boolean dockButton;
@@ -181,7 +182,7 @@ public class DayNavHost extends LinearLayout {
     /// Docked, and hidden with the menu button.
     private boolean dockHidden;
     /// The shown destination fills the page area with panes of its own
-    /// (`NavPatch::SidebarYields`): the rows stay behind the menu button at every width.
+    /// (`NavPatch::SidebarYields`): reserve room for the list and detail before docking.
     private boolean yields;
     /// A back at the shown destination's root returns to the home destination
     /// (`NavPatch::SectionBack`); false on the home destination itself.
@@ -234,7 +235,7 @@ public class DayNavHost extends LinearLayout {
     /** `form`: 0 a stack at every size, 1 a menu host whose rows dock from `dockMinDp`, 2 a
      *  menu host whose rows stay docked (the app pinned a split). */
     public DayNavHost(Context ctx, long hostNode, String title, int form, float dockMinDp,
-            boolean dockButton, String menuLabel) {
+            float listDockMinDp, boolean dockButton, String menuLabel) {
         super(ctx);
         setOrientation(VERTICAL);
         this.hostNode = hostNode;
@@ -242,6 +243,7 @@ public class DayNavHost extends LinearLayout {
         this.prefix = "day-nav-" + hostNode + "-";
         this.pinnedDock = form == 2;
         this.dockMinDp = dockMinDp;
+        this.listDockMinDp = listDockMinDp;
         this.dockButton = dockButton;
         this.menuLabel = menuLabel;
 
@@ -674,8 +676,7 @@ public class DayNavHost extends LinearLayout {
         syncSectionBack();
     }
 
-    /** `NavPatch::SidebarYields`: the shown destination brings panes of its own, so the rows
-     *  stay behind the menu button at every width. */
+    /** A list-backed destination needs room for three columns before the sidebar docks. */
     void setSidebarYields(boolean on) {
         if (yields == on) return;
         yields = on;
@@ -728,9 +729,8 @@ public class DayNavHost extends LinearLayout {
 
     /** Should the rows be docked beside the page now? */
     private boolean wantsDock() {
-        if (yields) return false;
         if (pinnedDock) return true;
-        return hostWidthDp() >= dockMinDp;
+        return hostWidthDp() >= (yields ? listDockMinDp : dockMinDp);
     }
 
     /** The host's width, dp; the window's until the first layout. */

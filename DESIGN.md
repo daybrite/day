@@ -2366,8 +2366,8 @@ website-check failure to fail the gate and require API coverage to follow Rustdo
 >
 > The 2026-12 phone look-and-feel work added three caps and no duties. `NavDrawer` (Native on
 > android-material) makes a sidebar host a menu host that always shows a destination, docks its
-> rows from `SizeClass::EXPANDED_MIN_WIDTH` (840) and puts them in a modal drawer below it; it
-> brought `NavPatch::SectionBack`, `SidebarYields` and `RowActivated`, and the
+> rows from `SizeClass::EXPANDED_MIN_WIDTH` (840) for single-pane destinations and raises
+> that threshold for content lists. Below it, the rows occupy a modal drawer. This introduced `NavPatch::SectionBack`, `SidebarYields` and `RowActivated`, and the
 > `NAV_BAR_MAX_DESTINATIONS` (5) rule that sends a larger host to the menu form
 > ([docs/navigation.md](docs/navigation.md) "The navigation menu"). `FormTrailing` (Native on
 > UIKit and Material) ends a labeled row in its control at a touch-target height, and
@@ -3920,9 +3920,16 @@ to update and are ignored; the selected destination's navigation host owns its t
 >   `Emulated` on ios-uikit (`UISplitViewController` triple-column, merged into the stack at
 >   compact width, interposed by `NavPatch::ListInStack` and gated by the app's
 >   `ContentList::detail_visible(sig)` binding), composed by the nav host everywhere else.
->   The composed pair follows the destination page's measured width. When a sidebar leaves
->   less than the list's preferred width plus 200pt for the detail, the destination uses the
->   same gated push flow as a phone. A resize of the open editor can restore both columns.
+>   Adaptive UIKit and Material sidebar hosts give the list and detail priority over a
+>   permanent sidebar. `day_spec::nav_list_dock_width` reserves a 320-point sidebar, the
+>   clamped list preference and 360 points of detail. Below that width UIKit uses
+>   `OneBesideSecondary` with `Displace` and Material uses its modal drawer. A row activation,
+>   including reselection, dismisses the temporary sidebar. A width change preserves the
+>   route and open detail. UIKit changes display modes on the same split controller.
+>   Material measures its host to dock and its allocated page to place the pair. An
+>   adaptive menu page uses the gated stack below 600dp. Other composed layouts still
+>   require the preferred list width plus 200 points. A separating fold can move the
+>   divider. See the mobile resize and reselection tests in `day-pieces/tests/mock_e2e.rs`.
 >   `ContentList::only_for(pred)` collapses the pane per destination (`NavPatch::ListVisible`;
 >   the pane's options are one `ContentList` value since 2026-10).
 >   Outcome (2026-09): Qt answers `Native` too — the middle pane of its three-pane

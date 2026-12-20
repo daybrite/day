@@ -804,6 +804,40 @@ pub const NAV_LIST_MAX_W: f64 = 560.0;
 /// Minimum usable width of a detail beside a navigation content list.
 pub const NAV_DETAIL_MIN_W: f64 = 200.0;
 
+/// Width budget for the primary column of a mobile three-column navigation host.
+pub const NAV_MOBILE_SIDEBAR_WIDTH: f64 = 320.0;
+
+/// An adaptive mobile host docks its sidebar only when both the preferred list and a
+/// readable detail fit beside it. Ordinary two-column destinations use the usual breakpoint.
+#[must_use]
+pub fn nav_list_dock_width(preferred: f64) -> f64 {
+    (NAV_MOBILE_SIDEBAR_WIDTH + preferred.clamp(NAV_LIST_MIN_W, NAV_LIST_MAX_W) + 360.0)
+        .max(SizeClass::EXPANDED_MIN_WIDTH)
+}
+
+/// Fit the content list into the width shared with its detail, excluding any docked menu.
+/// Cap the list at five twelfths of the pair and leave at least 360 points for the detail
+/// from the 600-point split breakpoint. Separating hinges take priority on foldables.
+#[must_use]
+pub fn nav_mobile_list_width(pair: f64, preferred: f64) -> f64 {
+    let limit = (pair * 5.0 / 12.0).min(pair - 360.0);
+    preferred
+        .clamp(NAV_LIST_MIN_W, NAV_LIST_MAX_W)
+        .min(limit.max(NAV_LIST_MIN_W))
+}
+
+#[test]
+fn mobile_navigation_reserves_reading_space() {
+    assert_eq!(nav_mobile_list_width(600.0, 400.0), 240.0);
+    assert_eq!(nav_mobile_list_width(690.0, 400.0), 287.5);
+    assert_eq!(nav_mobile_list_width(768.0, 400.0), 320.0);
+    assert_eq!(nav_mobile_list_width(768.0, 260.0), 260.0);
+    assert_eq!(nav_mobile_list_width(1024.0, 400.0), 400.0);
+    assert_eq!(nav_list_dock_width(400.0), 1080.0);
+    assert_eq!(nav_list_dock_width(300.0), 980.0);
+    assert_eq!(nav_list_dock_width(800.0), 1240.0);
+}
+
 /// The most destinations a navigation bar holds (Material's bottom bar takes three to five and
 /// has no overflow). A host with more takes the menu form where the toolkit has one
 /// ([`Cap::NavDrawer`], docs/navigation.md "The navigation menu").
@@ -9108,9 +9142,8 @@ pub mod props {
         /// width in points, between the sidebar and the detail (docs/navigation.md). Read at
         /// realize, because a backend that builds a different container for a three-pane host
         /// (UIKit's triple-column style is init-only) needs to know before it builds. `None` on
-        /// every host without one, including all of them on backends answering
-        /// [`crate::Cap::NavContentList`] `Unsupported`: the pieces layer composes there and
-        /// the prop is never set.
+        /// hosts without one. Menu hosts also receive the preferred width for a composed
+        /// list, so they can compute the sidebar docking threshold before first layout.
         pub list_width: Option<f64>,
         /// Whether that pane is showing for the destination the host opens on
         /// (`Nav::content_list_for`). Read at realize, like `list_width`, and for a
@@ -9267,13 +9300,11 @@ pub mod props {
         SectionBack(bool),
         /// A toolkit answering [`crate::Cap::NavDrawer`] `Native` only: the shown destination
         /// fills the page area with panes of its own (a content list beside its detail), so a
-        /// sidebar docked beside it would be a third column. While `true` the toolkit keeps the
-        /// rows behind its menu button at every width; `false` returns them to where the width
-        /// puts them.
+        /// sidebar docked beside it would be a third column. While `true` use the list's
+        /// docking threshold. Otherwise use the ordinary menu breakpoint.
         SidebarYields(bool),
-        /// A toolkit answering [`crate::Cap::NavDrawer`] `Native` only: a sidebar row was
-        /// activated, the selected row included. A menu shown over the page closes, as it does
-        /// after any pick; rows docked beside the page stay.
+        /// A sidebar row was activated, the selected row included. Menu and merged-list
+        /// hosts dismiss a temporary sidebar and keep a docked sidebar in place.
         RowActivated,
     }
 

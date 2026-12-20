@@ -2474,7 +2474,7 @@ mod imp {
         static fn makeImageBytes(bytes: jbyte[], mode: jint) -> android.view.View,
         static fn makeLabel(text: JString) -> android.view.View,
         static fn makeList(host_id: jlong, row_height_px: jint, selectable: jboolean, reorderable: jboolean, deletable: jboolean, delete_label: JString) -> android.view.View,
-        static fn makeNavHost(id: jlong, title: JString, form: jint, dock_min_dp: jfloat, menu_button: jboolean, menu_label: JString) -> android.view.View,
+        static fn makeNavHost(id: jlong, title: JString, form: jint, dock_min_dp: jfloat, list_dock_min_dp: jfloat, menu_button: jboolean, menu_label: JString) -> android.view.View,
         static fn makeNavMenu(id: jlong, joined_items: JString, joined_icons: JString, joined_sections: JString) -> android.view.View,
         static fn makeNavPage(id: jlong, immersive: jboolean, large: jboolean, content_only: jboolean, has_color: jboolean, color: jint) -> android.view.View,
         static fn makeNavSuite(id: jlong, initial: jint, menu_label: JString) -> android.view.View,
@@ -5309,6 +5309,8 @@ mod imp {
                                 &s,
                                 form,
                                 dock,
+                                p.list_width
+                                    .map_or(dock, |w| day_spec::nav_list_dock_width(w) as f32),
                                 p.sidebar_toggle,
                                 &label,
                             )
