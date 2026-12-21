@@ -305,6 +305,29 @@ fn ptr_of(v: &NSView) -> usize {
     std::ptr::from_ref::<NSView>(v).cast::<()>() as usize
 }
 
+/// VoiceOver's press (VO-Space) on a container or canvas that `set_a11y` made one element:
+/// the view's tap, at its center (docs/accessibility.md). False when the view has no tap, so
+/// AppKit reports that it cannot press.
+fn accessibility_press(view: &NSView) -> bool {
+    let node = GESTURES.with(|m| {
+        m.borrow().get(&ptr_of(view)).and_then(|targets| {
+            targets
+                .iter()
+                .find(|t| t.ivars().kind == day_spec::GestureKind::Tap)
+                .map(|t| t.ivars().node)
+        })
+    });
+    let Some(node) = node else {
+        return false;
+    };
+    let size = view.bounds().size;
+    emit(
+        node,
+        Event::Tap(Point::new(size.width / 2.0, size.height / 2.0)),
+    );
+    true
+}
+
 /// Open a menu button's menu under it (docs/menus.md "Menu buttons"): asks the provider now, so
 /// the entries are the current ones, and pops the `NSMenu` from the button's bottom-leading
 /// corner, the place a pull-down `NSPopUpButton` puts its menu. The button stays highlighted
@@ -2889,6 +2912,11 @@ define_class!(
     struct DayFlipped;
 
     impl DayFlipped {
+        #[unsafe(method(accessibilityPerformPress))]
+        fn accessibility_perform_press(&self) -> bool {
+            ffi_guard::contain(false, || accessibility_press(self))
+        }
+
         #[unsafe(method_id(menuForEvent:))]
         fn menu_for_event(&self, event: &objc2_app_kit::NSEvent) -> Option<Retained<NSMenu>> {
             ffi_guard::contain(None, || {
@@ -3385,6 +3413,11 @@ define_class!(
     struct DayCanvas;
 
     impl DayCanvas {
+        #[unsafe(method(accessibilityPerformPress))]
+        fn accessibility_perform_press(&self) -> bool {
+            ffi_guard::contain(false, || accessibility_press(self))
+        }
+
         #[unsafe(method(isFlipped))]
         fn is_flipped(&self) -> bool {
             true
@@ -14267,6 +14300,17 @@ impl Toolkit for AppKit {
             }
             if let Some(on) = a11y.selected {
                 h.setAccessibilitySelected(on);
+            }
+            // A view Day arranges or draws itself (a container, a canvas) is no accessibility
+            // element by default, so VoiceOver never reaches what was set above. It becomes one
+            // when it stands for one control (`Role::is_single_element`) or has no subviews of
+            // its own to read; a labeled container of other views stays their container.
+            if !a11y.hidden
+                && (a11y.role.is_single_element()
+                    || ((a11y.label.is_some() || a11y.value.is_some())
+                        && h.subviews().count() == 0))
+            {
+                h.setAccessibilityElement(true);
             }
             // Decorative / hidden: drop from the AX tree entirely. An ignored view alone is
             // not enough — AppKit promotes an ignored element's children into its parent's

@@ -5638,6 +5638,15 @@ impl Role {
             _ => Role::None,
         }
     }
+
+    /// Whether an element with this role is one control a screen reader stops on as a whole,
+    /// so a view given it explicitly (a canvas, a tappable container) becomes a single
+    /// accessibility element whose children are not read separately. `Group`, `TabList` and
+    /// `Tree` hold other elements, and `None` makes no claim.
+    #[must_use]
+    pub const fn is_single_element(self) -> bool {
+        !matches!(self, Role::None | Role::Group | Role::TabList | Role::Tree)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

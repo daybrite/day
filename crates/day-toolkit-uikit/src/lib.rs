@@ -21153,6 +21153,19 @@ mod imp {
                     };
                     let _: () = msg_send![&**h, setAccessibilityTraits: traits];
                 }
+                // A view Day arranges or draws itself (a container, a canvas), like a plain
+                // image view, is no accessibility element by default, so VoiceOver never
+                // reaches what was set above. It becomes one when it stands for one control
+                // (`Role::is_single_element`; VoiceOver's double-tap then lands on its tap) or
+                // has no subviews of its own to read. A labeled container of other views
+                // stays their container: as an element it would hide them.
+                if !a11y.hidden
+                    && (a11y.role.is_single_element()
+                        || ((a11y.label.is_some() || a11y.value.is_some())
+                            && h.subviews().is_empty()))
+                {
+                    let _: () = msg_send![&**h, setIsAccessibilityElement: true];
+                }
                 // Decorative / hidden: `accessibilityElementsHidden` drops only the
                 // DESCENDANTS, so the view itself (a decorative image, a native control) is
                 // unmarked as an element too. Hidden never flips back, so neither is restored.

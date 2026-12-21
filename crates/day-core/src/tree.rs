@@ -2337,6 +2337,25 @@ impl<B: Toolkit> TreeOps for Tree<B> {
     }
 
     fn set_a11y(&mut self, node: RNode, a11y: A11yProps) {
+        // An `.a11y()` written after `.frame()`/`.padding()`/`.grow()` arrives on the
+        // layout-only wrapper those build, which has no view to carry it: the annotation
+        // belongs to the view the single-child wrappers lead down to (§13).
+        let node = if let Some(view) = self.native_view_of(node) {
+            view
+        } else {
+            if self
+                .nodes
+                .get(node)
+                .is_some_and(|n| n.a11y == A11yProps::default())
+            {
+                log::warn!(
+                    "an accessibility annotation landed on a layout-only node with no single \
+                     native view below it (a grid row, an overlay, an empty slot), so no \
+                     screen reader sees it; annotate the piece itself (docs/accessibility.md)"
+                );
+            }
+            node
+        };
         if let Some(n) = self.nodes.get_mut(node) {
             // Merge onto whatever's already recorded (piece default role, an earlier `.a11y`/`.id`)
             // and re-apply the full picture; backends set each present field idempotently (§13).

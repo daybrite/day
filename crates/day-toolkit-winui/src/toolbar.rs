@@ -131,15 +131,15 @@ fn serialize_toolbar(items: &[ToolbarItem]) -> String {
             day_spec::LabelStyle::TitleOnly => "title",
             _ => "",
         };
+        // The sixth field stays empty: it is reserved for native commands.
         let _ = writeln!(
             out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             kind,
             clean(&item.id),
             item.action,
             i32::from(item.enabled),
             on,
-            "", // reserved for native commands
             image,
             clean(&item.label),
             clean(item.tooltip.as_deref().unwrap_or(&item.label)),

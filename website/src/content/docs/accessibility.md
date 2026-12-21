@@ -173,6 +173,16 @@ a11y_percent = { $percent } percent complete
 a11y_reset = Reset progress
 ```
 
+Save the button's fallback artwork as `resource/vectors/xmark.svg`. Apple platforms draw the
+SF Symbol `xmark` instead.
+
+<!-- technical-resource: resource/vectors/xmark.svg -->
+```xml
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4Z"/>
+</svg>
+```
+
 An element ID locates a node for a test; it does not supply its spoken name. Mock assertions
 can check delivered labels and changing values. Screen-reader behavior still requires a
 native check on each supported target.

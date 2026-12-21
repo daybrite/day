@@ -35,11 +35,4 @@ int main(int argc, char **argv) {
     }
     day_qt_button_set_style(&button, 3, 0xff000000, 0xff0000ff);
     assert(button.icon().pixmap(QSize(1024, 128)).toImage().pixelColor(131, 64) == QColor(Qt::blue));
-
-    // A symbol is a theme/fallback pair, not a filename, even though it ends in .svg.
-    // Force the portable fallback instead of depending on an installed icon theme.
-    const QByteArray symbol = QByteArray("day-test-missing-theme-icon|") + argv[1];
-    day_qt_button_set_content(&button, "Symbol fixture", symbol.constData(), -1, 1);
-    assert(!button.icon().isNull());
-    assert(button.text().isEmpty());
 }

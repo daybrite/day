@@ -107,7 +107,8 @@ module into the corresponding source file. Also copy the modules and catalogs fr
 [resources](/docs/how-to/resources#handle-a-missing-bundled-file), and
 [trees](/docs/reference/tree#show-hierarchical-data) and
 [grids](/docs/reference/grid#authoring).
-Create the resource guide's `resource/assets/recipe_data.json` fixture too. No additional helper
+Create the resource guide's `resource/assets/recipe_data.json` fixture and the accessibility
+guide's `resource/vectors/xmark.svg` too. No additional helper
 types are needed.
 
 From the app directory, run `cargo check --all-targets` and

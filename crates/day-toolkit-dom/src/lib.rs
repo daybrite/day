@@ -415,10 +415,19 @@ fn apply_button_content(el: u32, title: &str, icon: Option<&day_spec::Icon>, ico
             ""
         },
     );
+    // The icon reaches the mask through a custom property set as a style, because the shim
+    // resolves `url(assets/…)` in style values to the copy embedded in the app. A URL written
+    // into the HTML would be fetched from the server instead.
+    s(
+        el,
+        "--day-icon",
+        &url.as_ref().map_or_default(|url| {
+            format!("url('{}')", url.replace('\'', "%27").replace('"', "%22"))
+        }),
+    );
     let html = match url {
-        Some(url) => format!(
-            "<span aria-hidden=\"true\" style=\"display:inline-block;width:20px;height:20px;vertical-align:middle;background:currentColor;mask:url('{}') center/contain no-repeat\"></span>{}",
-            escape(&url.replace('\'', "%27").replace('"', "%22")),
+        Some(_) => format!(
+            "<span aria-hidden=\"true\" style=\"display:inline-block;width:20px;height:20px;vertical-align:middle;background:currentColor;mask:var(--day-icon) center/contain no-repeat\"></span>{}",
             if icon_only {
                 String::new()
             } else {

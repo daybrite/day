@@ -571,6 +571,11 @@ extern "C" fn offer(host: *mut c_void, cell: *mut c_void, row: i32) {
                         .tint
                         .map(day_spec::Ink::resolved)
                         .map(|c| [c.r, c.g, c.b, c.a]);
+                    let geometry = action
+                        .symbol
+                        .as_ref()
+                        .and_then(|name| super::vector_geometry(name.as_str()))
+                        .unwrap_or_default();
                     // SAFETY: `host` and `cell` come from the shim for this callback, and `host` is
                     // still in `LISTS`; the strings and `color` outlive the call.
                     unsafe {
@@ -581,7 +586,8 @@ extern "C" fn offer(host: *mut c_void, cell: *mut c_void, row: i32) {
                             code,
                             index as i32,
                             cstr(&action.label).as_ptr(),
-                            cstr(action.symbol.map_or("", super::toolbar::glyph)).as_ptr(),
+                            c"".as_ptr(),
+                            cstr(&geometry).as_ptr(),
                             action.destructive.into(),
                             color.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
                         );
@@ -610,6 +616,7 @@ extern "C" fn offer(host: *mut c_void, cell: *mut c_void, row: i32) {
                     -1,
                     cstr(&label).as_ptr(),
                     cstr("E74D").as_ptr(),
+                    c"".as_ptr(),
                     1,
                     std::ptr::null(),
                 );

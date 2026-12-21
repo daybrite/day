@@ -786,7 +786,7 @@ void day_winui_list_actions_begin(void* host, void* cell) {
     });
 }
 void day_winui_list_action_add(void* host, void* cell, uint64_t token, int edge, int index,
-    char const* label, char const* glyph, int destructive, double const* color) {
+    char const* label, char const* glyph, char const* geometry, int destructive, double const* color) {
     guard([&] {
         auto l = winui_list(host); if (!l) return;
         auto c = winui_cell(*l, cell); if (!c || c->row < 0 || c->header) return;
@@ -812,6 +812,20 @@ void day_winui_list_action_add(void* host, void* cell, uint64_t token, int edge,
             icon.FontFamily(WUXM::FontFamily(toolbar_icon_font()));
             icon.Glyph(winrt::hstring{std::wstring(1, wchar_t(std::strtoul(glyph, nullptr, 16)))});
             item.IconSource(icon);
+        } else if (geometry && *geometry) {
+            // An app's vector (docs/vectors.md): the menu row and the swipe item each need their
+            // own geometry, so the second one is built afresh and moved into the icon source.
+            if (auto icon = toolbar_icon("", "", geometry)) menu.Icon(icon);
+            if (void* h = day_xaml_vector_icon_new(geometry, 0u, 0, 16.0)) {
+                if (auto path = elem(h).try_as<WUXC::PathIcon>()) {
+                    auto data = path.Data();
+                    path.Data(nullptr);
+                    WUXC::PathIconSource source;
+                    source.Data(data);
+                    item.IconSource(source);
+                }
+                day_xaml_delete(h);
+            }
         }
         c->menu.Items().Append(menu);
     });

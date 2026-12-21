@@ -48,7 +48,7 @@ def main():
     for source in candidates:
         text = source.read_text()
         for name, body in re.findall(r'<!-- technical-resource: ([\w./-]+) -->\n```\w+\n(.*?)\n```', text, re.S):
-            if not name.startswith('resource/assets/') or '..' in Path(name).parts:
+            if not name.startswith(('resource/assets/', 'resource/vectors/')) or '..' in Path(name).parts:
                 raise SystemExit(f'Unexpected resource fixture path: {name}')
             dest = app / name
             if dest.exists():

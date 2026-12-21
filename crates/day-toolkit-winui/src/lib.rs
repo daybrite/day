@@ -4729,6 +4729,7 @@ fn role_keys(role: day_spec::SystemColor) -> (&'static [&'static CStr], f64) {
         R::Destructive => (&[c"SystemFillColorCriticalBrush"], 1.0),
         R::Success => (&[c"SystemFillColorSuccessBrush"], 1.0),
         R::Warning => (&[c"SystemFillColorCautionBrush"], 1.0),
+        // Fluent has no favorite or rating color, so `theme_color` draws Day's fallback yellow.
         R::Favorite => (&[], 1.0),
     }
 }
@@ -5219,10 +5220,11 @@ mod styled_surface_tests {
     }
 
     #[test]
-    fn every_role_names_a_theme_resource() {
+    fn every_role_but_favorite_names_a_theme_resource() {
         for role in day_spec::SystemColor::ALL {
             let (keys, alpha) = role_keys(role);
-            assert_ne!(keys.len(), 0);
+            let fallback_only = role == day_spec::SystemColor::Favorite;
+            assert_eq!(keys.is_empty(), fallback_only, "{role:?}");
             assert!(alpha > 0.0 && alpha <= 1.0);
         }
     }

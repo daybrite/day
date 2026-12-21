@@ -58,8 +58,11 @@ the merged `A11yProps` on the node, re-applies the full picture on each change, 
 
 [`.id`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.id) names the piece's own node wherever it sits in the chain. [`.a11y`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.a11y) is an ordered
 modifier ([docs/api-style](api-style.md) "Modifier classes"): it annotates the node built so
-far, so put it before [`.frame()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.frame)/[`.padding()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.padding) on canvas/leaf pieces, which wrap in a handle-less
-layout node that annotations placed after them would land on.
+far. After [`.frame()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.frame), [`.padding()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.padding) or [`.grow()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.grow) that node is a layout-only wrapper with no view of
+its own, and the annotation goes to the view the wrapper holds, so either order reaches the
+canvas. A layout-only node holding several pieces (a `grid_row`, an `.overlay(..)`, an empty
+`Option` slot) has no single view to carry it: Day logs a warning and nothing reaches a screen
+reader, so annotate the piece inside instead.
 
 Use [`A11yBuilder::expanded`](https://docs.rs/day-pieces/latest/day_pieces/struct.A11yBuilder.html#method.expanded) on a custom control that shows or hides content.
 It accepts a boolean, signal, or closure. The annotation reports the current state to assistive technology. The control’s action still owns the change. A [disclosure group](/docs/reference/disclosure) provides both automatically.
@@ -110,7 +113,15 @@ What each platform does not carry:
   node's `uniqueId`, which UiAutomator and Appium address from API 33; below that the compat
   call keeps it in the node's extras, where only an in-process reader finds it.
 - **[GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk")**'s role is set only while the widget has no root, which is when day-core first applies
-  annotations; a role changed later is ignored. A plain Day container on **[WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui")** is a `Canvas`,
+  annotations; a role changed later is ignored.
+- **AppKit and UIKit** expose a view Day draws or arranges itself (a canvas, a container) as one
+  accessibility element when it is given a single-control role (`Button`, `Toggle`, `Slider`,
+  `TextInput`, `Heading`, `Image`, `Meter`, `Tab`, `TreeItem`), or a label or value while it
+  holds no other views. A labeled container of other views stays their container, since as one
+  element it would hide them. VoiceOver's press on such an element is the view's `.on_tap`: on
+  AppKit through `accessibilityPerformPress`, on UIKit through the tap VoiceOver sends to its
+  center.
+- A plain Day container on **[WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui")** is a `Canvas`,
   which has no automation peer, so annotations on a bare container are stored but not exposed.
 
 ## Announcements

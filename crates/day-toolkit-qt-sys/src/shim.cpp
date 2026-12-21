@@ -2486,8 +2486,8 @@ static QIcon day_qt_toolbar_icon(const char *theme, int standard_pixmap, int px)
 void day_qt_button_set_content(void *w, const char *title, const char *icon, int fallback, int icon_only) {
     auto *button = static_cast<QPushButton *>(w);
     const QString file = QString::fromUtf8(icon);
-    // Symbol specifications can end in ".svg" too (`theme-name|outline.svg`); they
-    // must still go through the theme/fallback resolver, not the SVG file loader.
+    // A bundled vector loads from its file. Any other name (a theme icon, a raster file)
+    // resolves as a toolbar item's icon does.
     auto image = file.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive) && QFileInfo(file).isFile()
         ? day_qt_svg_icon(file, QColor(), button)
         : day_qt_toolbar_icon(icon, fallback, 20);

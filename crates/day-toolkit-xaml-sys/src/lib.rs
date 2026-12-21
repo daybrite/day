@@ -1084,6 +1084,7 @@ unsafe extern "C" {
         index: i32,
         label: *const c_char,
         glyph: *const c_char,
+        geometry: *const c_char,
         destructive: i32,
         color: *const f64,
     );
