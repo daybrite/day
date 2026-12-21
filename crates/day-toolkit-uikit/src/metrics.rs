@@ -15,8 +15,23 @@ const CLASSIC: ToolkitMetrics = ToolkitMetrics {
     stack_spacing: 8.0,
     list_row: CELL,
     form: day_spec::FormMetrics {
-        grouped_row: CELL,
+        // An inset section uses the inset-grouped content margin inside
+        // its card. Plain list cells still follow the actual table margins.
+        grouped_row: RowMetrics {
+            // A classic grouped accessory (for example a color swatch) can
+            // fit inside a one-line row even if it is taller than the label.
+            insets: Insets::symmetric(20., 6.),
+            ..CELL
+        },
+        heading: day_spec::SectionHeading::UppercaseFootnote,
+        page_insets: Insets::symmetric(20., 16.),
+        section_gap: 34.,
+        note_gap: 7.,
+        symbol_indent: 44.,
+        symbol_gap: 16.,
+
         trailing_min_height: TOUCH_TARGET,
+        switch_row: day_spec::SwitchRowHeight::TouchTarget,
         ..ToolkitMetrics::DEFAULT.form
     },
     search_bar: day_spec::SearchBarMetrics {
@@ -29,7 +44,13 @@ const CLASSIC: ToolkitMetrics = ToolkitMetrics {
 // UIKit does not expose the corner radius of an inset-grouped section. Measured on iOS 26.
 const GLASS: ToolkitMetrics = ToolkitMetrics {
     form: day_spec::FormMetrics {
+        heading: day_spec::SectionHeading::Headline,
+        page_insets: Insets::symmetric(16., 10.),
+        section_gap: 28.,
+        note_gap: 10.,
+        symbol_indent: 40.,
         card_radius: 26.0,
+        switch_row: day_spec::SwitchRowHeight::Native,
         ..CLASSIC.form
     },
     ..CLASSIC
@@ -86,11 +107,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn system_generation_changes_the_grouped_shape_only() {
-        let mut classic = *for_os(false);
+    fn system_generation_changes_grouped_shape_and_switch_height() {
+        let classic = for_os(false);
         assert_eq!(classic.form.card_radius, 10.0);
-        classic.form.card_radius = 26.0;
-        assert_eq!(&classic, for_os(true));
+        assert_eq!(
+            classic.form.switch_row,
+            day_spec::SwitchRowHeight::TouchTarget
+        );
+        let glass = for_os(true);
+        assert_eq!(glass.form.switch_row, day_spec::SwitchRowHeight::Native);
+        assert_eq!(glass.form.card_radius, 26.);
+        assert_eq!(
+            classic.form.heading,
+            day_spec::SectionHeading::UppercaseFootnote
+        );
+        assert_eq!(glass.form.heading, day_spec::SectionHeading::Headline);
+        assert_eq!(classic.form.symbol_indent, 44.);
+        assert_eq!(glass.form.symbol_indent, 40.);
+        assert_eq!(classic.list_row, glass.list_row);
         assert_eq!(
             classic.search_bar.leading_size,
             classic.form.trailing_min_height

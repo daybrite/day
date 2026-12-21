@@ -29,7 +29,7 @@ The UI snippets use generated `res::str` accessors from an app's Fluent catalog;
 ## Authoring
 
 ```rust
-button(res::str::delete_item()).icon(Symbol::Delete).icon_only()
+button(res::str::delete_item()).icon(res::vectors::trash.symbol()).icon_only()
     .a11y(|a| a.label(res::str::delete_item()).hint(res::str::delete_item_hint()))
     .id(id!(delete_button))
 

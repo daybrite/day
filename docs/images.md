@@ -182,6 +182,20 @@ modifier to retain the image's intrinsic size.
 
 ### Tinting
 
+Pass an
+[app-defined symbol](/docs/reference/vectors#app-defined-symbols) to `image` to draw a system icon.
+[`.symbol_font(font)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ImageBuilder.html#tymethod.symbol_font)
+matches its size to a semantic text style on iOS. The symbol follows Dynamic Type
+alongside the label. Other toolkits keep their default icon size. Explicit point
+sizes, custom fonts and ordinary images keep their existing image dimensions.
+
+```rust
+image(res::vectors::star_fill.symbol())
+    .symbol_font(Font::Body)
+    .tint(SystemColor::Favorite)
+    .decorative()
+```
+
 [`image(source).tint(color)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ImageBuilder.html#tymethod.tint) recolors a raster image to `color`, keeping only its alpha: every
 pixel becomes `color` at the opacity the image had there. It is what turns a white-on-clear logo
 or a scanned signature into the theme's ink. On a photo with no transparency the result is a

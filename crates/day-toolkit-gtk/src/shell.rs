@@ -794,27 +794,14 @@ mod tray {
     /// The pixmap sizes panels ask for most: 16 and 22 (KDE, Xfce), 32 and 48 for HiDPI.
     const SIZES: [i32; 4] = [16, 22, 32, 48];
 
-    /// The item's icon as a theme name (hosts prefer it) and ARGB pixmaps. A symbol is the
-    /// theme's symbolic icon plus Day's own outline drawn at each size; a bundled image or vector
-    /// is drawn through gdk-pixbuf (librsvg for vectors). A template is recolored to the theme
-    /// foreground. No icon: the app's own icon name (`DAY_ICON_NAME`, staged by `day launch`).
+    /// A template is recolored at each panel size.
     fn icon_of(spec: &StatusItemSpec) -> (String, Vec<Pixmap>) {
-        let (name, svg_or_file): (String, Option<Source>) = match &spec.icon {
-            Some(day_spec::Icon::Symbol(sym)) => (
-                crate::toolbar::icon_name_for(*sym)
-                    .unwrap_or_default()
-                    .to_owned(),
-                sym.outline_svg().map(|s| Source::Svg(s.clone())),
-            ),
-            Some(day_spec::Icon::Image(name)) => (
-                String::new(),
-                day_spec::resource::resolve_vector_svg(name)
-                    .or_else(|| day_spec::resource::resolve_image_file(name))
-                    .map(Source::File),
-            ),
-            None => (std::env::var("DAY_ICON_NAME").unwrap_or_default(), None),
-        };
-        let template = spec.template || matches!(spec.icon, Some(day_spec::Icon::Symbol(_)));
+        let name = String::new();
+        let svg_or_file = spec.icon.as_ref().and_then(|icon| {
+            day_spec::resource::resolve_vector_svg(&icon.0)
+                .or_else(|| day_spec::resource::resolve_image_file(&icon.0))
+        });
+        let template = spec.template;
         let pixmaps: Vec<Pixmap> = svg_or_file.map_or_default(|src| {
             SIZES
                 .iter()
@@ -831,30 +818,8 @@ mod tray {
         (name, pixmaps)
     }
 
-    enum Source {
-        Svg(String),
-        File(std::path::PathBuf),
-    }
-
-    fn pixmap(src: &Source, px: i32, template: bool) -> Option<Pixmap> {
-        let pixbuf = match src {
-            Source::Svg(svg) => {
-                let stream = gtk4::gio::MemoryInputStream::from_bytes(&gtk4::glib::Bytes::from(
-                    svg.as_bytes(),
-                ));
-                gtk4::gdk_pixbuf::Pixbuf::from_stream_at_scale(
-                    &stream,
-                    px,
-                    px,
-                    true,
-                    gtk4::gio::Cancellable::NONE,
-                )
-                .ok()?
-            }
-            Source::File(path) => {
-                gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, px, px, true).ok()?
-            }
-        };
+    fn pixmap(path: &std::path::Path, px: i32, template: bool) -> Option<Pixmap> {
+        let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, px, px, true).ok()?;
         let pixbuf = if pixbuf.has_alpha() {
             pixbuf
         } else {

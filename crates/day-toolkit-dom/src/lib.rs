@@ -400,11 +400,7 @@ fn apply_button_content(el: u32, title: &str, icon: Option<&day_spec::Icon>, ico
             .replace('"', "&quot;")
             .replace('\'', "&#39;")
     }
-    let url = match icon {
-        Some(day_spec::Icon::Symbol(s)) => symbol_svg(*s),
-        Some(day_spec::Icon::Image(name)) => Some(image_url(name)),
-        None => None,
-    };
+    let url = icon.map(|icon| image_url(&icon.0));
     // The title is the accessible name (an icon-only button shows none), unless the app named
     // the button itself (`set_a11y`); overwriting that replaced app labels on every title change.
     if !APP_NAMED.with(|t| t.contains(el as usize)) {
@@ -816,44 +812,10 @@ fn resolved_name(name: &str) -> String {
     name.to_string()
 }
 
-/// The page-relative URL for an image or vector NAME, alias-resolved. A standard symbol's name
-/// (`Symbol::image_name`) is no file: it is drawn from the symbol's outline (`symbol_url`).
+/// Page-relative URL for a staged image or vector.
 fn image_url(name: &str) -> String {
-    if let Some(url) = symbol_url(name) {
-        return url;
-    }
     let n = resolved_name(name);
     format!("assets/images/{n}.{}", image_ext(&n))
-}
-
-/// A [`Symbol`](day_spec::Symbol) as an inline-SVG `data:` URL, for the same CSS mask the shim
-/// draws a bundled image through — so a toolbar looks the same whether its items asked for a
-/// standard symbol or shipped their own art.
-///
-/// The web has no system icon set. Every other backend hands a `Symbol` to one the OS supplies
-/// (SF Symbols, freedesktop names, Fluent glyphs); here the alternative to drawing them is what
-/// this used to do, which was to draw nothing and let the label carry the item — leaving a bar
-/// where some items had icons and some did not, depending on whether they happened to use a
-/// bundled image.
-///
-/// The paths are deliberately plain geometry on a 24×24 grid, authored here rather than taken
-/// from an icon set: it keeps day free of a third-party icon license, and at toolbar size the
-/// shapes are what read, not their styling. `None` for a symbol with no glyph yet — the item
-/// falls back to its label, which is what the whole set did before.
-/// The drawing for a standard symbol's image name (`Symbol::image_name`, docs/navigation.md
-/// "Standard symbols as icons"); `None` for any other name, or a symbol with no outline.
-fn symbol_url(name: &str) -> Option<String> {
-    day_spec::Symbol::from_image_name(name).and_then(symbol_svg)
-}
-
-fn symbol_svg(sym: day_spec::Symbol) -> Option<String> {
-    // The shared outline table (day-spec), inlined as a data: URL. Single quotes in the markup
-    // and a percent-encoded `<`, `>` and `#` keep it valid in both the CSS value and the
-    // attribute the shim assigns it to.
-    let d = sym.outline_path()?;
-    Some(format!(
-        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='{d}'/%3E%3C/svg%3E"
-    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1665,6 +1627,7 @@ fn role_var(role: day_spec::SystemColor) -> &'static str {
         R::Destructive => "--day-destructive",
         R::Success => "--day-success",
         R::Warning => "--day-warning",
+        R::Favorite => "--day-favorite",
     }
 }
 
@@ -1855,11 +1818,7 @@ fn menu_items_json(json: &mut String, items: &[day_spec::MenuItem]) {
                     json.push_str(",\"checked\":");
                     json.push_str(if *on { "true" } else { "false" });
                 }
-                let url = match icon {
-                    Some(day_spec::Icon::Image(name)) => Some(image_url(name)),
-                    Some(day_spec::Icon::Symbol(sym)) => symbol_svg(*sym),
-                    None => None,
-                };
+                let url = icon.as_ref().map(|icon| image_url(&icon.0));
                 if let Some(url) = url {
                     json.push_str(",\"icon\":");
                     json_str(json, &url);
@@ -1898,10 +1857,11 @@ fn install_app_menu(items: &[day_spec::MenuItem]) {
     );
     json.push_str(",\"items\":");
     menu_items_json(&mut json, &items);
-    if let Some(url) = symbol_svg(day_spec::Symbol::More) {
-        json.push_str(",\"icon\":");
-        json_str(&mut json, &url);
-    }
+    json.push_str(",\"icon\":");
+    json_str(
+        &mut json,
+        &image_url(day_spec::controls::vectors::ellipsis.as_str()),
+    );
     json.push('}');
     // SAFETY: `json` is only read during the call (crate note "Unsafe calls").
     unsafe { day_dom_app_menu(json.as_ptr(), json.len()) };
@@ -2112,11 +2072,7 @@ fn toolbar_item_json(json: &mut String, it: &day_spec::ToolbarItem) {
                 }
                 json.push_str("{\"title\":");
                 json_str(json, &seg.title);
-                let ic = match &seg.icon {
-                    Some(day_spec::Icon::Image(name)) => Some(image_url(name)),
-                    Some(day_spec::Icon::Symbol(sym)) => symbol_svg(*sym),
-                    None => None,
-                };
+                let ic = seg.icon.as_ref().map(|icon| image_url(&icon.0));
                 if let Some(url) = ic {
                     json.push_str(",\"icon\":");
                     json_str(json, &url);
@@ -2149,17 +2105,8 @@ fn toolbar_item_json(json: &mut String, it: &day_spec::ToolbarItem) {
             }
             json.push(']');
         }
-        // A bundled image crosses as a staged URL; a standard symbol as an inline-SVG data URL
-        // (`symbol_svg`). Both reach the shim as one `icon` field and draw through the same CSS
-        // mask, so a bar mixing the two looks like one bar.
-        let icon = match &it.icon {
-            Some(day_spec::Icon::Image(name)) => Some(image_url(name)),
-            Some(day_spec::Icon::Symbol(s)) => symbol_svg(*s),
-            // The sidebar toggle carries no icon from the app — every other toolkit draws its
-            // own platform glyph for it (docs/toolbars.md). The web has none to draw, so it takes
-            // the standard one here rather than being the one item in the bar showing bare text.
-            None => None,
-        };
+        // The toolbar uses the staged resource URL as a CSS mask.
+        let icon = it.icon.as_ref().map(|icon| image_url(&icon.0));
         if let Some(url) = icon {
             json.push_str(",\"icon\":");
             json_str(json, &url);
@@ -2872,8 +2819,6 @@ impl Toolkit for Dom {
                 // sets it on the element itself, mask or `<img>`.
                 let src = if named.is_empty() {
                     String::new()
-                } else if let Some(url) = symbol_url(&named) {
-                    url
                 } else if named.contains('/') {
                     named.clone()
                 } else {
@@ -2903,7 +2848,7 @@ impl Toolkit for Dom {
                     if !p.decorative {
                         attr(el, "role", "img");
                     }
-                    // A mask cut from bytes the app holds (a `Symbol`'s outline SVG, a settings
+                    // A mask cut from bytes the app holds (a bundled SVG, a settings
                     // row's glyph, a tinted photo) or from a shared decode: the shim makes or
                     // finds the blob URL and sets it as this div's mask, since a URL is the
                     // one thing a mask can be cut from.
@@ -3225,11 +3170,6 @@ impl Toolkit for Dom {
                         // bytes and decodes, in the shim, which owns their URL.
                         day_spec::props::ImagePatch::Source(source) => {
                             let src = match source {
-                                day_spec::ImageSource::Named(name)
-                                    if let Some(url) = symbol_url(name) =>
-                                {
-                                    url
-                                }
                                 day_spec::ImageSource::Named(name) if name.contains('/') => {
                                     name.clone()
                                 }

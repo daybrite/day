@@ -55,6 +55,8 @@ pub struct Flex {
     /// row's height itself, so a list cell gives it only the side margins (docs/list.md "Row
     /// metrics").
     pub whole_row: bool,
+    /// A grouped section hosts a separate separator anchor for each visible row.
+    pub form_section: bool,
 }
 
 impl Flex {
@@ -236,7 +238,7 @@ pub struct Tree<B: Toolkit> {
     element_outer: HashMap<RNode, RNode>,
     /// A composed control's interactive node, used by identity modifiers.
     element_targets: HashMap<RNode, RNode>,
-    separator_targets: HashMap<RNode, RNode>,
+    pub(crate) separator_targets: HashMap<RNode, RNode>,
     // (kind, handle): the kind rides along so the drain can offer a satellite piece its
     // `release` hook before the backend frees the handle (§15.2).
     release_queue: Vec<(day_spec::PieceKind, B::Handle)>,
@@ -276,7 +278,10 @@ impl<B: Toolkit> Tree<B> {
         // padding sets its height, and the platform's least row height is a touch target's,
         // which a header is not.
         match kind {
-            crate::list::CellKind::Item => {}
+            crate::list::CellKind::Item
+            | crate::list::CellKind::Extra(
+                crate::list::Supplement::Leading | crate::list::Supplement::Trailing,
+            ) => {}
             crate::list::CellKind::Header => {
                 metrics.insets.top = 0.0;
                 metrics.insets.bottom = 0.0;
@@ -287,7 +292,14 @@ impl<B: Toolkit> Tree<B> {
         }
         // The list's content padding insets every row from the sides (docs/list.md "Header,
         // footer and empty state"); its top and bottom are rows of their own.
-        if let Some(padding) = self.lists.get(&node).map(|s| s.driver.supplements.padding) {
+        if let Some(list) = self.lists.get(&node) {
+            let supplements = &list.driver.supplements;
+            if matches!(kind, crate::list::CellKind::Item)
+                && let Some(insets) = supplements.row_insets
+            {
+                metrics.insets = insets;
+            }
+            let padding = supplements.padding;
             metrics.insets.leading += padding.leading;
             metrics.insets.trailing += padding.trailing;
         }
@@ -964,20 +976,23 @@ impl<B: Toolkit> Tree<B> {
                         .filter(|b| b.active && b.kind == CellKind::Extra(which))
                         .find_map(|b| b.laid_height)
                 };
-                let header = match supplements.header {
-                    Some(_) => laid(Supplement::Header)?,
-                    None => 0.0,
-                };
-                let footer = match supplements.footer {
-                    Some(_) => laid(Supplement::Footer)?,
-                    None => 0.0,
-                };
+                let mut occupied = padding.top + padding.bottom;
+                for (which, present) in [
+                    (Supplement::Header, supplements.header.is_some()),
+                    (Supplement::Leading, supplements.leading.is_some()),
+                    (Supplement::Trailing, supplements.trailing.is_some()),
+                    (Supplement::Footer, supplements.footer.is_some()),
+                ] {
+                    if present {
+                        occupied += laid(which)?;
+                    }
+                }
                 let viewport = self
                     .nodes
                     .get(node)
                     .and_then(|n| n.last_native_frame)
                     .map_or(0.0, |f| f.size.height);
-                Some((viewport - padding.top - padding.bottom - header - footer).max(0.0))
+                Some((viewport - occupied).max(0.0))
             })
             .flatten();
         // A new width: nothing measured at the old one may survive, or a `grow` child keeps it.
@@ -1043,7 +1058,12 @@ impl<B: Toolkit> Tree<B> {
         // empty state fills: re-lay it, which reports its new height to the host.
         if matches!(
             kind,
-            CellKind::Extra(Supplement::Header | Supplement::Footer)
+            CellKind::Extra(
+                Supplement::Header
+                    | Supplement::Leading
+                    | Supplement::Trailing
+                    | Supplement::Footer
+            )
         ) && previous.is_none_or(|p| (p - height).abs() > 0.25)
         {
             let empty = self.lists.get(&node).and_then(|s| {
@@ -1289,6 +1309,8 @@ pub trait TreeOps {
     /// Give a wrapper that takes its size from `inner` (an overlay host) the inner node's
     /// [`Flex::whole_row`], so a decorated platform row still reads as one to its list cell.
     fn forward_whole_row(&mut self, wrapper: RNode, inner: RNode);
+    /// This layout accounts for the enclosing row's vertical geometry itself.
+    fn set_whole_row(&mut self, node: RNode);
     fn set_tooltip(&mut self, node: RNode, text: &str);
     fn needs_touch_tooltip(&self) -> bool;
     fn open_popover(&mut self, anchor: RNode, content: RNode) -> bool;
@@ -2123,10 +2145,19 @@ impl<B: Toolkit> TreeOps for Tree<B> {
 
     fn separator_anchor(&mut self, target: RNode) {
         let mut ancestor = target;
+        let mut row = target;
         while let Some(node) = self.nodes.get(ancestor) {
             if node.kind == kinds::LIST_CELL {
                 self.separator_targets.insert(ancestor, target);
                 break;
+            }
+            if node.flex.form_section {
+                self.separator_targets.insert(row, target);
+                break;
+            }
+            // A form places the children of each/when directly as rows.
+            if !node.flex.is_group {
+                row = ancestor;
             }
             ancestor = node.parent;
         }
@@ -2211,6 +2242,10 @@ impl<B: Toolkit> TreeOps for Tree<B> {
                 }
             }
         }
+    }
+
+    fn set_whole_row(&mut self, node: RNode) {
+        self.nodes[node].flex.whole_row = true;
     }
 
     fn forward_whole_row(&mut self, wrapper: RNode, inner: RNode) {
@@ -4391,7 +4426,7 @@ pub fn share_support() -> Support {
     with_tree(|t| t.share_support())
 }
 /// One of the app's actions for [`present_share`]: its localized title, glyph and handler.
-pub type ShareActionEntry = (String, Option<day_spec::Symbol>, Rc<dyn Fn()>);
+pub type ShareActionEntry = (String, Option<day_spec::ImageName>, Rc<dyn Fn()>);
 
 /// Present the native share chooser for `url` (docs/sharing.md), with the app's own `actions`
 /// (title, glyph, handler) beside the system's targets where the chooser can carry them
@@ -5068,6 +5103,14 @@ mod tree_tests {
         tree.toolkit.label_spacing = Some(LabelSpacing::from_em(16., 3.));
         tree.mark_needs_measure_impl(bottom);
         check(&mut tree, 43., 5);
+        // A bottom inset leaves the top edge of the second label exposed.
+        padding.insets.set(Insets::new(0., 4., 5., 4.));
+        tree.mark_needs_measure_impl(parent);
+        check(&mut tree, 48., 5);
+        // In the opposite order the same inset masks the adjacent edge.
+        padding.insets.set(Insets::new(5., 4., 0., 4.));
+        tree.mark_needs_measure_impl(parent);
+        check(&mut tree, 55., 5);
         // Vertical padding separates the labels. Only the first label's lower edge remains.
         padding.insets.set(Insets::all(4.));
         tree.mark_needs_measure_impl(parent);

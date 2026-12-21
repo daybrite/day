@@ -40,16 +40,33 @@ struct Reference: App {
                 Text(verbatim: "Ag").dynamicTypeSize(...DynamicTypeSize.large).record("capped")
             }
             .font(.body)
+            #if os(iOS)
+            .overlay {
+                VStack {
+                    Image(systemName: "star.fill").record("symbol")
+                    // The distance between two equal rows includes the switch's
+                    // native margins. A Toggle's own frame omits those margins.
+                    List {
+                        Toggle("Ag", isOn: .constant(false)).record("switchFirst")
+                        Toggle("Ag", isOn: .constant(false)).record("switchNext")
+                    }.listStyle(.insetGrouped)
+                }
+                .frame(height: 400)
+            }
+            #endif
             .onPreferenceChange(Frames.self) { frames in
                 guard let a = frames["first"], let b = frames["second"],
                       let decorated = frames["decorated"], let capped = frames["capped"],
                       let lead = frames["lead"], let caption = frames["caption"],
                       let wrap = frames["wrap"], let span = frames["span"] else { return }
-                let metrics = [a.height, b.minY - a.maxY, lead.height, caption.minY - lead.minY,
+                var metrics = [a.height, b.minY - a.maxY, lead.height, caption.minY - lead.minY,
                                wrap.height, span.width, decorated.minY - b.maxY, capped.height]
                 #if os(macOS)
                 let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"]!)
                 #else
+                guard let symbol = frames["symbol"], let first = frames["switchFirst"],
+                      let next = frames["switchNext"] else { return }
+                metrics.append(contentsOf: [symbol.height, next.midY - first.midY])
                 let directory = FileManager.default.temporaryDirectory
                 #endif
                 let url = directory.appendingPathComponent("reference-layout.json")

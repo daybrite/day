@@ -25,8 +25,8 @@ pub trait Layout: 'static {
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size;
     fn place(&self, cx: &mut dyn LayoutOps, children: &[RNode], bounds: Rect);
     /// Allow the parent stack to read the single child's text spacing through this
-    /// wrapper. Only wrappers that preserve both vertical text edges should opt in.
-    fn forwards_label_spacing(&self) -> bool {
+    /// wrapper. The stack asks separately about the top and bottom edges.
+    fn forwards_label_spacing(&self, _edge: Edges) -> bool {
         false
     }
     /// Where this node's own first text baseline falls, measured from the top of a box of
@@ -48,13 +48,13 @@ pub trait LayoutOps {
         ToolkitMetrics::DEFAULT.stack_spacing
     }
     /// Vertical spacing for a label, including through wrappers that preserve its edges.
-    fn label_spacing(&self, _child: RNode) -> Option<LabelSpacing> {
+    fn label_spacing(&self, _child: RNode, _edge: Edges) -> Option<LabelSpacing> {
         None
     }
     /// Metrics for an eager row inside a grouped form section.
     fn grouped_row_metrics(&mut self) -> day_spec::RowMetrics;
     /// Update a grouped section's hairlines from the positions of its visible rows.
-    fn set_section_separators(&mut self, _leading: f64, _ys: &[f64]) {}
+    fn set_section_separators(&mut self, _leading: f64, _rows: &[(RNode, f64)]) {}
     fn measure_child(&mut self, child: RNode, p: Proposal) -> Size;
     fn place_child(&mut self, child: RNode, rect: Rect);
     /// Place a child whose on-screen frame is native-owned (nav pages in splitter panes /
@@ -108,13 +108,13 @@ impl<B: Toolkit> LayoutOps for EngineCx<'_, B> {
     fn stack_spacing(&self) -> f64 {
         self.tree.toolkit.metrics().stack_spacing
     }
-    fn label_spacing(&self, child: RNode) -> Option<LabelSpacing> {
+    fn label_spacing(&self, child: RNode, edge: Edges) -> Option<LabelSpacing> {
         let mut node = self.tree.node(child)?;
         while node.kind != kinds::LABEL {
             let [next] = node.children.as_slice() else {
                 return None;
             };
-            if !node.layout.forwards_label_spacing() {
+            if !node.layout.forwards_label_spacing(edge) {
                 return None;
             }
             node = self.tree.node(*next)?;
@@ -127,21 +127,38 @@ impl<B: Toolkit> LayoutOps for EngineCx<'_, B> {
     fn grouped_row_metrics(&mut self) -> day_spec::RowMetrics {
         self.tree.toolkit.grouped_row_metrics()
     }
-    fn set_section_separators(&mut self, leading: f64, ys: &[f64]) {
+    fn set_section_separators(&mut self, leading: f64, rows: &[(RNode, f64)]) {
         let Some(handle) = self.tree.node(self.current).and_then(|n| n.handle.clone()) else {
             return;
         };
-        let left = if self.direction == day_geometry::LayoutDirection::Rtl {
-            0.
-        } else {
-            leading
+        let rtl = self.direction == day_geometry::LayoutDirection::Rtl;
+        let width = self.parent_size.width;
+        let anchor = |row: &RNode| {
+            let mut target = *self.tree.separator_targets.get(row)?;
+            let mut frame = self.tree.node(target)?.last_native_frame?;
+            // Layout-only wrappers already share the coordinates of their nearest
+            // native ancestor. Add each intervening native origin exactly once.
+            while target != self.current {
+                target = self.tree.node(target)?.parent;
+                let node = self.tree.node(target)?;
+                if target != self.current && node.handle.is_some() {
+                    frame.origin.x += node.last_native_frame?.origin.x;
+                }
+            }
+            Some(if rtl {
+                width - frame.origin.x - frame.size.width
+            } else {
+                frame.origin.x
+            })
         };
-        self.tree.toolkit.set_section_separators(
-            &handle,
-            left,
-            (self.parent_size.width - leading).max(0.),
-            ys,
-        );
+        let rules = rows
+            .iter()
+            .map(|(row, y)| {
+                let inset = anchor(row).unwrap_or(leading).clamp(0., width);
+                Rect::new(if rtl { 0. } else { inset }, *y, width - inset, 0.)
+            })
+            .collect::<Vec<_>>();
+        self.tree.toolkit.set_section_separators(&handle, &rules);
     }
     fn measure_child(&mut self, child: RNode, p: Proposal) -> Size {
         measure_node(self.tree, child, p)
@@ -574,7 +591,7 @@ pub struct CellMetrics(pub day_spec::RowMetrics);
 impl CellMetrics {
     /// The metrics for `child`. The platform's own whole row keeps the list's side margins
     /// (they line up with the separators) and sizes its height itself.
-    fn for_child(&self, cx: &dyn LayoutOps, child: RNode) -> day_spec::RowMetrics {
+    pub fn for_child(&self, cx: &dyn LayoutOps, child: RNode) -> day_spec::RowMetrics {
         // Through the single-child wrappers a row's decorators and builder add around it.
         let mut node = child;
         for _ in 0..8 {
@@ -659,7 +676,7 @@ impl PassThrough {
 pub struct FillThrough;
 
 impl Layout for FillThrough {
-    fn forwards_label_spacing(&self) -> bool {
+    fn forwards_label_spacing(&self, _edge: Edges) -> bool {
         true
     }
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
@@ -764,12 +781,10 @@ impl StackLayout {
         let mut prev_spacer = false;
         for (i, &kid) in kids.iter().enumerate() {
             let spacer = cx.flex_of(kid).is_spacer;
-            let text = if self.axis == Axis::Vertical && count != 0 {
-                cx.label_spacing(kid)
-            } else {
-                None
-            };
             if i > 0 {
+                let text = (self.axis == Axis::Vertical && !spacer && !prev_spacer)
+                    .then(|| cx.label_spacing(kid, Edges::TOP))
+                    .flatten();
                 between.push(if spacer || prev_spacer {
                     0.0
                 } else {
@@ -781,7 +796,11 @@ impl StackLayout {
                     }
                 });
             }
-            prev_text = text;
+            prev_text = if self.axis == Axis::Vertical && i < count && !spacer {
+                cx.label_spacing(kid, Edges::BOTTOM)
+            } else {
+                None
+            };
             prev_spacer = spacer;
         }
         StackGaps {
@@ -1975,8 +1994,10 @@ pub struct PaddingLayout {
 }
 
 impl Layout for PaddingLayout {
-    fn forwards_label_spacing(&self) -> bool {
-        self.insets.get().top == 0.0 && self.insets.get().bottom == 0.0
+    fn forwards_label_spacing(&self, edge: Edges) -> bool {
+        let insets = self.insets.get();
+        (!edge.contains(Edges::TOP) || insets.top == 0.0)
+            && (!edge.contains(Edges::BOTTOM) || insets.bottom == 0.0)
     }
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
         let inner = Proposal::new(
@@ -2063,7 +2084,7 @@ pub struct GrowLayout {
 }
 
 impl Layout for GrowLayout {
-    fn forwards_label_spacing(&self) -> bool {
+    fn forwards_label_spacing(&self, _edge: Edges) -> bool {
         !self.h
     }
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
@@ -2124,7 +2145,7 @@ pub struct MaxWidthLayout {
 }
 
 impl Layout for MaxWidthLayout {
-    fn forwards_label_spacing(&self) -> bool {
+    fn forwards_label_spacing(&self, _edge: Edges) -> bool {
         true
     }
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
@@ -2199,7 +2220,7 @@ pub struct MinWidthLayout {
 }
 
 impl Layout for MinWidthLayout {
-    fn forwards_label_spacing(&self) -> bool {
+    fn forwards_label_spacing(&self, _edge: Edges) -> bool {
         true
     }
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {
@@ -2302,7 +2323,7 @@ pub struct FrameLayout {
 }
 
 impl Layout for FrameLayout {
-    fn forwards_label_spacing(&self) -> bool {
+    fn forwards_label_spacing(&self, _edge: Edges) -> bool {
         self.height.is_none()
     }
     fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], p: Proposal) -> Size {

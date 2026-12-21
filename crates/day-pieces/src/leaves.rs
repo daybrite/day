@@ -956,20 +956,14 @@ impl Button {
         self
     }
 
-    /// Show a platform symbol. A signal or closure updates it without replacing the button.
-    pub fn icon<M>(mut self, symbol: impl IntoReactive<day_spec::Symbol, M>) -> Self {
-        let symbol = symbol.into_reactive();
-        self.icon = match symbol {
-            Reactive::Const(s) => Reactive::Const(Some(day_spec::Icon::Symbol(s))),
-            Reactive::Dyn(f) => Reactive::Dyn(Rc::new(move || Some(day_spec::Icon::Symbol(f())))),
-        };
-        self
+    /// Show an app-defined symbol. A signal or closure updates it without replacing the button.
+    pub fn icon<M>(self, symbol: impl IntoReactive<day_spec::ImageName, M>) -> Self {
+        self.image(symbol)
     }
 
     /// Show a bundled image or vector. A signal or closure updates it in place.
     pub fn image<M>(mut self, name: impl IntoReactive<day_spec::ImageName, M>) -> Self {
-        let icon =
-            |name: day_spec::ImageName| Some(day_spec::Icon::Image(name.as_str().to_owned()));
+        let icon = |name: day_spec::ImageName| Some(day_spec::Icon(name.as_str().to_owned()));
         self.icon = match name.into_reactive() {
             Reactive::Const(n) => Reactive::Const(icon(n)),
             Reactive::Dyn(f) => Reactive::Dyn(Rc::new(move || icon(f()))),
@@ -2844,7 +2838,7 @@ pub(crate) mod conformance {
             .proves_modifier("a11y")
             .page(move || {
                 button(move || if playing.get() { "Pause" } else { "Play" }.to_owned())
-                    .icon(day_spec::Symbol::Play)
+                    .icon(day_spec::controls::vectors::checkmark.symbol())
                     .action(move || playing.set(true))
                     .a11y(|a| a.label("Playback"))
                     .id(day_core::id!(play))

@@ -21,7 +21,7 @@ impl LayoutOps for Probe {
     fn stack_spacing(&self) -> f64 {
         8.0
     }
-    fn label_spacing(&self, child: RNode) -> Option<LabelSpacing> {
+    fn label_spacing(&self, child: RNode, _edge: Edges) -> Option<LabelSpacing> {
         (child == node(1) || child == node(2)).then(|| LabelSpacing::from_em(self.em, 2.0))
     }
     fn measure_child(&mut self, _: RNode, p: Proposal) -> Size {
@@ -42,7 +42,7 @@ impl LayoutOps for Probe {
         vec![node(1), node(2)]
     }
     fn baseline_of(&mut self, child: RNode, _: Size) -> Option<f64> {
-        self.label_spacing(child).map(|_| 7.0)
+        self.label_spacing(child, Edges::TOP).map(|_| 7.0)
     }
     fn measure_leaf(&mut self, _: Proposal) -> Size {
         unreachable!()
@@ -120,4 +120,16 @@ fn explicit_gaps_include_zero_and_override_the_spacer_minimum() {
             Size::new(10.0, height)
         );
     }
+}
+
+#[test]
+fn padding_only_masks_label_spacing_on_the_padded_edge() {
+    let padding = PaddingLayout {
+        insets: std::cell::Cell::new(Insets::new(5., 15., 0., 0.)),
+    };
+    assert!(!padding.forwards_label_spacing(Edges::TOP));
+    assert!(padding.forwards_label_spacing(Edges::BOTTOM));
+    padding.insets.set(Insets::new(0., 15., 4., 0.));
+    assert!(padding.forwards_label_spacing(Edges::TOP));
+    assert!(!padding.forwards_label_spacing(Edges::BOTTOM));
 }

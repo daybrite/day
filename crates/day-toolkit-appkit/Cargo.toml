@@ -17,6 +17,10 @@ name = "native_links"
 harness = false # AppKit must be exercised on the process's main thread.
 
 [[test]]
+name = "native_symbols"
+harness = false
+
+[[test]]
 name = "native_list_menus"
 harness = false
 

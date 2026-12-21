@@ -64,6 +64,7 @@ fn main() {
         viewport: None,
         reader_scroll: None,
         is_supplement: None,
+        is_static_row: None,
         is_header: None,
         len: Rc::new({
             let count = count.clone();

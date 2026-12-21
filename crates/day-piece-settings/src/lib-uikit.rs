@@ -138,8 +138,6 @@ enum Host {
 enum CellImage {
     /// A bundled image or vector, by the name the toolkit resolves (docs/vectors.md).
     Named(String),
-    /// An SF Symbol, by name.
-    Symbol(String),
     /// Encoded bytes (a downloaded thumbnail, a mark a crate carries), decoded by `UIImage`.
     Data(std::sync::Arc<Vec<u8>>),
 }
@@ -149,7 +147,6 @@ impl std::fmt::Debug for CellImage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CellImage::Named(name) => write!(f, "Named({name:?})"),
-            CellImage::Symbol(name) => write!(f, "Symbol({name:?})"),
             CellImage::Data(bytes) => write!(f, "Data({} bytes)", bytes.len()),
         }
     }
@@ -1164,10 +1161,7 @@ impl GroupedCell {
         self
     }
     fn icon(mut self, icon: Option<&GroupIcon>) -> Self {
-        self.image = icon.map(|i| match i {
-            GroupIcon::Image(name) => CellImage::Named(name.as_str().to_owned()),
-            GroupIcon::Symbol(sym) => CellImage::Symbol(day_spec::sf_symbol_name(*sym).to_owned()),
-        });
+        self.image = icon.map(|i| CellImage::Named(i.to_string()));
         self
     }
     fn with_id(mut self, id: day_core::ElementId) -> Self {
@@ -1619,7 +1613,6 @@ impl SettingsCell {
             if let Some(img) = &p.image {
                 let image = match img {
                     CellImage::Named(name) => day_toolkit_uikit::image_named(name),
-                    CellImage::Symbol(name) => UIImage::systemImageNamed(&NSString::from_str(name)),
                     CellImage::Data(bytes) => {
                         UIImage::imageWithData(&objc2_foundation::NSData::with_bytes(bytes))
                     }

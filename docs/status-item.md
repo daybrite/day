@@ -58,8 +58,8 @@ is installed. This keeps polling apps from moving entries or invalidating a sele
 the user navigates a submenu. Removing the status item explicitly cancels its pending update.
 
 - **Icon.** [`.vector(res::vectors::…)`](https://docs.rs/day-pieces/latest/day_pieces/struct.StatusItem.html#method.vector) draws a bundled glyph as a template: the shape alone, in
-  the menu bar's or panel's own color, so one glyph reads in light and dark. [`.icon(Symbol::…)`](https://docs.rs/day-pieces/latest/day_pieces/struct.StatusItem.html#method.icon)
-  uses a platform symbol the same way. [`.image(res::images::…)`](https://docs.rs/day-pieces/latest/day_pieces/struct.StatusItem.html#method.image) draws a picture as it is; add
+  the menu bar's or panel's own color, so one glyph reads in light and dark. [`.icon(res::vectors::star.symbol())`](https://docs.rs/day-pieces/latest/day_pieces/struct.StatusItem.html#method.icon)
+  uses an app-defined symbol the same way. [`.image(res::images::…)`](https://docs.rs/day-pieces/latest/day_pieces/struct.StatusItem.html#method.image) draws a picture as it is; add
   [`.template()`](https://docs.rs/day-pieces/latest/day_pieces/struct.StatusItem.html#method.template) for a monochrome image.
 - **Title.** Text beside the icon where the platform shows it: the macOS menu bar.
 - **Menu.** The same entries as [`app_menu`](https://docs.rs/day-pieces/latest/day_pieces/fn.app_menu.html), with the same dispatch. An app that keeps running with

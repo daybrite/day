@@ -1458,39 +1458,44 @@ fn dress_list_item(view: &NSView, p: &day_spec::props::ListItemProps, mtm: MainT
     view.setAccessibilitySelected(p.checked);
 }
 
+/// Shared by inline images, navigation and toolbar icons. Only bundled artwork
+/// needs template mode set explicitly. System symbols already carry their style.
+fn named_nsimage(name: &str, template: bool) -> Option<Retained<objc2_app_kit::NSImage>> {
+    use objc2::AllocAnyThread as _;
+    use objc2_app_kit::NSImage;
+    day_spec::resource::resolve_apple_image(
+        name,
+        |symbol| {
+            NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str(symbol),
+                None,
+            )
+        },
+        |stem| {
+            // NSImage renders SVG at display size. Prefer it to the raster cache.
+            let path = day_spec::resource::resolve_vector_svg(stem)
+                .or_else(|| day_spec::resource::resolve_image_file(stem))?;
+            let image = NSImage::initWithContentsOfFile(
+                NSImage::alloc(),
+                &NSString::from_str(&path.to_string_lossy()),
+            )?;
+            if template {
+                image.setTemplate(true);
+            }
+            Some(image)
+        },
+    )
+}
+
 /// The `NSImage` behind an [`day_spec::ImageSource`] (docs/images.md).
 ///
 /// Shared by realize and the `Source` patch: a swapped source must load exactly what a fresh
 /// realize would have, or a piece would show different pixels depending on whether it was
 /// built or updated.
-/// The SF Symbol a standard symbol's image name (`day_symbol_*`) stands for, or `None` for any
-/// other name.
-fn symbol_nsimage(name: &str) -> Option<Retained<objc2_app_kit::NSImage>> {
-    let sym = day_spec::Symbol::from_image_name(name)?;
-    objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        &NSString::from_str(day_spec::sf_symbol_name(sym)),
-        None,
-    )
-}
-
 fn appkit_image_for(source: &day_spec::ImageSource) -> Option<Retained<objc2_app_kit::NSImage>> {
     use objc2::AllocAnyThread as _;
     match source {
-        // A vector glyph's SVG first (docs/vectors.md): NSImage renders SVG at display size
-        // (macOS 11+), so vectors stay vector with no build-time raster resampling. Then the
-        // shared image-file resolver (images/ then assets/ then bundle), which is macOS's native
-        // path: a bundle file loaded straight into NSImage (§18.3).
-        // A standard symbol's image name first: the SF Symbol it stands for.
-        day_spec::ImageSource::Named(name) => symbol_nsimage(name).or_else(|| {
-            day_spec::resource::resolve_vector_svg(name)
-                .or_else(|| day_spec::resource::resolve_image_file(name))
-                .and_then(|path| {
-                    objc2_app_kit::NSImage::initWithContentsOfFile(
-                        objc2_app_kit::NSImage::alloc(),
-                        &NSString::from_str(&path.to_string_lossy()),
-                    )
-                })
-        }),
+        day_spec::ImageSource::Named(name) => named_nsimage(name, false),
         // Bytes the app already holds (a download, a picked file, a paste) with no staged
         // resource behind them.
         day_spec::ImageSource::Bytes(bytes) => objc2_app_kit::NSImage::initWithData(
@@ -1977,12 +1982,7 @@ define_class!(
                 let handler = block2::RcBlock::new(move || {
                     ffi_guard::contain((), || emit(WINDOW_NODE, Event::MenuAction(id)));
                 });
-                let image = action.symbol.and_then(|s| {
-                    objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                        &NSString::from_str(day_spec::sf_symbol_name(s)),
-                        None,
-                    )
-                });
+                let image = action.symbol.as_ref().and_then(|s| named_nsimage(s.as_str(), true));
                 // SAFETY: NSSharingService's documented initializer for a custom service; the
                 // handler block is copied by the service.
                 let service: Option<Retained<AnyObject>> = unsafe {
@@ -5603,21 +5603,9 @@ fn resolve_nav_icons(icons: &[Option<String>]) -> Vec<Option<Retained<objc2_app_
     icons
         .iter()
         .map(|ic| {
-            use objc2::AllocAnyThread as _;
             let name = ic.as_deref()?;
-            if let Some(img) = symbol_nsimage(name) {
-                return Some(img);
-            }
-            // Prefer the glyph SVG (docs/vectors.md): NSImage renders it at display size.
-            let path = day_spec::resource::resolve_vector_svg(name)
-                .or_else(|| day_spec::resource::resolve_image_file(name))?;
-            let img = objc2_app_kit::NSImage::initWithContentsOfFile(
-                objc2_app_kit::NSImage::alloc(),
-                &NSString::from_str(&path.to_string_lossy()),
-            )?;
             // Downloaded/user-file icons are artwork; bundled glyphs remain templates.
-            img.setTemplate(!std::path::Path::new(name).is_absolute());
-            Some(img)
+            named_nsimage(name, !std::path::Path::new(name).is_absolute())
         })
         .collect()
 }
@@ -6904,14 +6892,8 @@ define_class!(
                         // Glyph above the label — the Mail row-action look. The SF symbol
                         // resolves per OS release; an unknown name yields no image and the
                         // button keeps its label alone.
-                        if let Some(sym) = a.symbol {
-                            let img = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                                &NSString::from_str(day_spec::sf_symbol_name(sym)),
-                                None,
-                            );
-                            if let Some(img) = img {
-                                action.setImage(Some(&img));
-                            }
+                        if let Some(img) = a.symbol.as_ref().and_then(|s| named_nsimage(s.as_str(), true)) {
+                            action.setImage(Some(&img));
                         }
                         action
                     })

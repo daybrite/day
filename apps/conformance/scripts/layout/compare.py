@@ -247,6 +247,8 @@ if __name__ == "__main__":
     parser.add_argument("--device", default="")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.host == "ios":
+        NAMES += ("symbol", "switchRow")
     results = {}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:

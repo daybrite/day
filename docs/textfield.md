@@ -67,7 +67,7 @@ prompt and [`.on_submit(_)`](https://docs.rs/day-pieces/latest/day_pieces/trait.
 ```rust
 text_field(query)
     .outlined()
-    .leading_icon(Symbol::Search)
+    .leading_icon(res::vectors::magnifyingglass.symbol())
     .placeholder(res::str::search())
     .submit_label(SubmitLabel::Search)
 ```

@@ -97,7 +97,7 @@ let open = Command::new(id!(open_document), res::str::open_document(), move || {
         }
     });
 })
-.icon(Symbol::Open)
+.icon(res::vectors::open__folder.symbol())
 .shortcut(Shortcut::primary("o"));
 ```
 

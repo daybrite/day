@@ -58,20 +58,16 @@ impl MenuEntry {
         }
     }
 
-    /// A standard [`Symbol`](day_spec::Symbol) beside the item's title, drawn with the
-    /// platform's glyph, the same vocabulary toolbars take. Menus carry icons on macOS,
-    /// Windows, GNOME, KDE and Android; a backend whose menus are text-only ignores it, so an
-    /// icon is always an addition to a menu that already reads correctly without one.
-    pub fn icon(mut self, s: day_spec::Symbol) -> MenuEntry {
-        self.icon = Some(day_spec::Icon::Symbol(s));
+    /// An app-defined symbol beside the title on platforms with menu icons.
+    /// Keep a descriptive title for text-only menus.
+    pub fn icon(mut self, s: day_spec::ImageName) -> MenuEntry {
+        self.icon = Some(s.into());
         self
     }
 
-    /// A bundled image from `resource/images`, for an item the standard set has no glyph for:
-    /// an app's own vocabulary (a shape, a brand). Same rule as [`MenuEntry::icon`].
-    pub fn image(mut self, name: impl Into<String>) -> MenuEntry {
-        self.icon = Some(day_spec::Icon::Image(name.into()));
-        self
+    /// A bundled image or vector.
+    pub fn image(self, name: impl Into<day_spec::ImageName>) -> MenuEntry {
+        self.icon(name.into())
     }
     /// Run `f` when the item is chosen.
     pub fn action(mut self, f: impl Fn() + 'static) -> MenuEntry {
@@ -476,7 +472,7 @@ pub struct MenuButton {
 ///         menu_item(res::str::share()).id(id!(share)).enabled(move || page.get().is_some()).action(share),
 ///     ]
 /// })
-/// .icon(Symbol::More)
+/// .icon(res::vectors::ellipsis.symbol())
 /// .icon_only()
 /// .plain()
 /// .id(id!(more))
@@ -491,9 +487,9 @@ pub fn menu_button<M, E>(label: impl IntoText<M>, entries: impl MenuContent<E>) 
 
 #[day_macros::builder(MenuButtonBuilder)]
 impl MenuButton {
-    /// Show a platform symbol beside (or, with [`icon_only`](MenuButton::icon_only), instead of)
+    /// Show an app-defined symbol beside (or, with [`icon_only`](MenuButton::icon_only), instead of)
     /// the label, as [`Button::icon`](crate::Button::icon) does.
-    pub fn icon<M>(mut self, symbol: impl IntoReactive<day_spec::Symbol, M>) -> Self {
+    pub fn icon<M>(mut self, symbol: impl IntoReactive<day_spec::ImageName, M>) -> Self {
         self.button = self.button.icon(symbol);
         self
     }
@@ -938,7 +934,7 @@ pub(crate) mod conformance {
                                 .action(move || chose.set(-1)),
                         ]
                     })
-                    .icon(day_spec::Symbol::More)
+                    .icon(day_spec::controls::vectors::ellipsis.symbol())
                     .id(day_core::id!(more)),
                 ))
             })
@@ -962,8 +958,8 @@ pub(crate) mod conformance {
 /// ```rust,ignore
 /// Share::url(page.url())
 ///     .title(page.title())
-///     .action(share_action(res::str::add_bookmark()).symbol(Symbol::Bookmark).action(add))
-///     .action(share_action(res::str::find_on_page()).symbol(Symbol::Search).action(find))
+///     .action(share_action(res::str::add_bookmark()).symbol(res::vectors::bookmark.symbol()).action(add))
+///     .action(share_action(res::str::find_on_page()).symbol(res::vectors::magnifyingglass.symbol()).action(find))
 ///     .anchor(id!(share))
 ///     .present();
 /// ```
@@ -1030,7 +1026,7 @@ impl Share {
 #[must_use]
 pub struct ShareAction {
     label: TextSource,
-    symbol: Option<day_spec::Symbol>,
+    symbol: Option<day_spec::ImageName>,
     handler: Rc<dyn Fn()>,
 }
 
@@ -1047,7 +1043,7 @@ pub fn share_action<M>(label: impl IntoText<M>) -> ShareAction {
 
 impl ShareAction {
     /// The action's glyph, where the chooser draws one.
-    pub fn symbol(mut self, symbol: day_spec::Symbol) -> Self {
+    pub fn symbol(mut self, symbol: day_spec::ImageName) -> Self {
         self.symbol = Some(symbol);
         self
     }

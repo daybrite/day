@@ -5466,7 +5466,7 @@ public:
         orig = pm;
         update();
     }
-    // An SVG handed over as bytes (a standard symbol's outline, an app's own document): kept
+    // An SVG handed over as bytes (an app's own document): kept
     // as a renderer and painted like a staged glyph, so a template follows the palette.
     void setSvgBytes(const QByteArray &data) {
         setProperty("dayGlyphPath", QString());
@@ -8202,9 +8202,6 @@ static void day_qt_toolbar_keep(const char *id, QWidget *w) {
     order.insert(order.begin() + at, DayToolbarItems::Slot{std::string(id), g_tb_slot.col, g_tb_slot.group});
 }
 
-// The icon for a standard symbol: the freedesktop theme first (Linux, where KDE and GNOME
-// both ship one), then the Qt style's own standard pixmap, which exists on every platform —
-// so a macOS or Windows Qt build still gets real icons for the common commands.
 static QIcon day_qt_fitted_file(const QString &path, const QColor &color, int px, qreal fill) {
     if (path.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive))
         return day_qt_svg_icon(path, color, nullptr, fill);
@@ -8216,21 +8213,7 @@ static QIcon day_qt_toolbar_icon(const char *theme, int standard_pixmap, int px)
     QString spec = QString::fromUtf8(theme);
     // The ink fills this much of the bar's icon box — SF Symbols' proportion on an NSToolbar.
     constexpr qreal kFill = 0.72;
-    // A symbol arrives as `theme-name|/path/to/outline.svg`: the platform's icon if the desktop
-    // has one, and Day's own drawing of the symbol when it does not. The freedesktop names are
-    // a GNOME/KDE fact, so off those desktops the theme lookup finds nothing and a toolbar item
-    // would otherwise be label-only (docs/toolbars.md).
-    QString outline;
-    int bar = spec.indexOf(QLatin1Char('|'));
-    if (bar >= 0) {
-        outline = spec.mid(bar + 1);
-        spec = spec.left(bar);
-    }
-    QString name = spec;
-    // A BUNDLED image arrives here as a resolved file path (day-toolkit-qt's `icon_args`), and it is a
-    // template glyph: black on transparent. Loading it as-is drew a flat black star on the
-    // toolbar, invisible in dark mode and wrong in light. Tint it to the palette text color,
-    // exactly as the sidebar rows do — the file test is what tells a path from a theme NAME.
+    const QString &name = spec;
     if (!name.isEmpty() && QFileInfo(name).isFile()) {
         QColor fg = QApplication::palette().color(QPalette::WindowText);
         QIcon tinted = day_qt_fitted_file(name, fg, px, kFill);
@@ -8249,22 +8232,13 @@ static QIcon day_qt_toolbar_icon(const char *theme, int standard_pixmap, int px)
             return themed;
         }
     }
-    // Day's own drawing before QStyle's standard set. A themed icon above is the desktop's real
-    // answer and wins outright; QStyle's is a small dialog-oriented set whose semantics often
-    // miss — `SP_DialogApplyButton` stands in for a checkmark and draws nothing like one. The
-    // outline at least has the right shape, and it is the shape every other backend falls back to.
-    if (!outline.isEmpty() && QFileInfo(outline).isFile()) {
-        QColor fg = QApplication::palette().color(QPalette::WindowText);
-        QIcon own = day_qt_fitted_file(outline, fg, px, kFill);
-        if (!own.isNull()) return own;
-    }
     if (standard_pixmap >= 0 && QApplication::style())
         return QApplication::style()->standardIcon(
             static_cast<QStyle::StandardPixmap>(standard_pixmap));
     return QIcon();
 }
 
-// A heap `QIcon` resolved exactly as a toolbar item's (`theme-name|outline.svg`, a bundled
+// A heap `QIcon` resolved exactly as a toolbar item's (a bundled
 // vector path, or a QStyle standard pixmap), for a piece's own shim to draw where it hosts a
 // list or a button of its own (the settings piece's page list). Freed with `day_qt_icon_delete`.
 void *day_qt_icon_new(const char *spec, int standard_pixmap, int px) {
@@ -8525,7 +8499,7 @@ void day_qt_toolbar_add_segmented(void *bar, const char *id, const char *titles,
     for (int i = 0; i < ts.size(); ++i) {
         auto *b = new QToolButton(host);
         b->setCheckable(true);
-        QIcon ic = (i < is.size() && !is[i].isEmpty()) ? QIcon::fromTheme(is[i]) : QIcon();
+        QIcon ic = (i < is.size() && !is[i].isEmpty()) ? day_qt_toolbar_icon(is[i].toUtf8().constData(), -1, 22) : QIcon();
         if (!ic.isNull()) {
             b->setIcon(ic);
         } else {

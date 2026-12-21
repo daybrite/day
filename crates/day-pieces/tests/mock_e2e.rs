@@ -274,7 +274,7 @@ fn menu_button_resolves_entries_on_open_and_runs_the_chosen_action() {
                 sub_menu("Share", vec![menu_item("Copy Link").id(id!(copy_link))]),
             ]
         })
-        .icon(Symbol::More)
+        .icon(day_spec::VectorName::from_static("ellipsis").symbol())
         .icon_only()
         .plain()
         .enabled(open)
@@ -5786,7 +5786,7 @@ fn plain_decorated_button_keeps_native_activation_and_disabled_gate() {
     let count = clicks.clone();
     let probe = boot(move || {
         button("Synthetic toolbar action")
-            .icon(Symbol::Back)
+            .icon(day_spec::VectorName::from_static("chevron_backward").symbol())
             .icon_only()
             .padding(4.0)
             .plain()
@@ -8949,7 +8949,7 @@ fn swipe_list(
             } else {
                 "Mark as Read"
             })
-            .symbol(day_spec::Symbol::Circle)
+            .symbol(day_spec::VectorName::from_static("circle").symbol())
             .tint(day_spec::Color::rgb(0.0, 0.0, 1.0))
             .action(move || {
                 hits.borrow_mut().push(format!("read:{i}"));
@@ -8987,7 +8987,10 @@ fn list_swipe_offer_is_pulled_live_and_activation_defers_the_handler() {
         offer[0].tint,
         Some(day_spec::Color::rgb(0.0, 0.0, 1.0).into())
     );
-    assert_eq!(offer[0].symbol, Some(day_spec::Symbol::Circle));
+    assert_eq!(
+        offer[0].symbol,
+        Some(day_spec::VectorName::from_static("circle").symbol())
+    );
 
     // Activation commits through the probe's swipe call; the handler rides the event queue
     // (never the native gesture callback itself). The probe pumps it, as the delete commit does.
@@ -10936,9 +10939,9 @@ fn button_icons_seed_content_and_update_without_replacing_the_control() {
                 .padding(4.0)
                 .icon(move || {
                     if playing.get() {
-                        day_spec::Symbol::Pause
+                        day_spec::VectorName::from_static("pause_fill").symbol()
                     } else {
-                        day_spec::Symbol::Play
+                        day_spec::VectorName::from_static("play_fill").symbol()
                     }
                 })
                 .icon_only()
@@ -10972,7 +10975,7 @@ fn button_icons_seed_content_and_update_without_replacing_the_control() {
     );
     assert!(
         log.iter()
-            .any(|l| l.contains("Symbol(Pause)") && l.contains("icon_only: true"))
+            .any(|l| l.contains("pause_fill") && l.contains("icon_only: true"))
     );
     assert!(
         probe
@@ -11541,7 +11544,7 @@ fn reusable_command_shares_state_and_guards_every_dispatch_path() {
     })
     .enabled(enabled)
     .checked(on)
-    .icon(Symbol::Star)
+    .icon(day_spec::VectorName::from_static("star").symbol())
     .shortcut(Shortcut::primary("g"));
     let menu = command.clone();
     let bar = command.clone();
@@ -12846,7 +12849,7 @@ fn status_raster_updates_preserve_fallback_and_outlive_the_source_buffer() {
     let pixels = Signal::new([255u8, 0, 0, 255].repeat(120 * 36));
     let item = status_item("fixture-grid", move || {
         StatusItem::new()
-            .icon(Symbol::Refresh)
+            .icon(day_spec::VectorName::from_static("arrow_clockwise").symbol())
             .raster(day_spec::StatusImage::rgba(120, 36, 2.0, pixels.get()).unwrap())
             .tooltip("fixture grid")
     });

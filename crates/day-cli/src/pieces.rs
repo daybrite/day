@@ -233,6 +233,9 @@ struct PieceMeta {
     /// piece's files under a name it chose itself.
     #[serde(default)]
     assets: Vec<String>,
+    /// Stage this library's resource/vectors with a package namespace.
+    #[serde(default)]
+    vectors: bool,
 }
 
 /// Compute the extra `--features` entries that wire each standalone piece's per-backend renderer into
@@ -854,6 +857,30 @@ fn closure(meta: &Metadata) -> HashSet<String> {
         }
     }
     seen
+}
+
+/// Vector sources in linked pieces, separated from the application's own namespace.
+pub fn contributed_vectors(
+    project: &Project,
+    toolkit: &str,
+) -> Result<Vec<(String, std::path::PathBuf)>, String> {
+    if !project.root.join("Cargo.toml").is_file() {
+        return Ok(Vec::new());
+    }
+    let meta = cargo_metadata_for_contributions(project, &[toolkit])?;
+    let want = closure(&meta);
+    let mut out = Vec::new();
+    for pkg in meta.packages.iter().filter(|p| want.contains(&p.id)) {
+        if piece_meta::<PieceMeta>(pkg, "piece").is_some_and(|piece| piece.vectors) {
+            let root = Path::new(&pkg.manifest_path)
+                .parent()
+                .ok_or("missing package root")?;
+            out.push((pkg.name.clone(), root.join("resource/vectors")));
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 /// Every data-asset directory pieces in the app's dependency closure declare with

@@ -1042,7 +1042,7 @@ fn shell_row(inst: Rc<Installed>, r: &Row, b: &mut ShellBuild) -> ShellRow {
                 row((
                     v,
                     button("")
-                        .icon(day_spec::Symbol::Copy)
+                        .icon(day_spec::controls::vectors::doc_on_doc.symbol())
                         .icon_only()
                         .plain()
                         .action(move || {
@@ -1254,9 +1254,8 @@ impl Piece for Shell {
                 .as_ref()
                 .map(|build| b.slot(SlotKind::Fill, Some(build()), None, None));
             let icon = match &g.icon {
-                Some(GroupIcon::Symbol(s)) => day_toolkit_qt::icon_args(Some(&day_spec::Icon::Symbol(*s))),
-                Some(GroupIcon::Image(n)) => {
-                    day_toolkit_qt::icon_args(Some(&day_spec::Icon::Image(n.as_str().to_string())))
+                Some(n) => {
+                    day_toolkit_qt::icon_args(Some(&day_spec::Icon(n.as_str().to_string())))
                 }
                 None => (String::new(), -1),
             };

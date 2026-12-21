@@ -4231,7 +4231,9 @@ mod imp {
             // A search action without an icon of its own shows the magnifier, the glyph every
             // Android app bar uses for it.
             let icon = match (&item.kind, &item.icon) {
-                (K::Search { .. }, None) => symbol_drawable(day_spec::Symbol::Search),
+                (K::Search { .. }, None) => {
+                    day_spec::controls::vectors::magnifyingglass.to_string()
+                }
                 (_, icon) => icon_name(icon.as_ref()),
             };
             if !out.is_empty() {
@@ -4287,25 +4289,9 @@ mod imp {
         });
     }
 
-    /// The drawable name an item's icon resolves to on the Java side. A bundled image is named
-    /// after itself (docs/vectors.md); a `Symbol` names the toolkit's glyph for it,
-    /// `day_symbol_<snake_case>`, one Material Symbols vector per variant shipped in this crate's
-    /// `res/`, so a symbol-only item has an icon to show in the bar, the way an SF Symbol gives
-    /// it one on Apple. A variant with no glyph resolves to nothing and lands as text.
+    /// The app's generated vector or image name is the Android drawable stem.
     fn icon_name(icon: Option<&day_spec::Icon>) -> String {
-        match icon {
-            Some(day_spec::Icon::Image(name)) => name.clone(),
-            Some(day_spec::Icon::Symbol(sym)) => symbol_drawable(*sym),
-            None => String::new(),
-        }
-    }
-
-    /// `Symbol::ZoomIn` → `day_symbol_zoom_in`: the variant's name in snake case. Public so a
-    /// piece drawing a standard glyph in its own Java view (day-piece-settings' group rows)
-    /// resolves the same drawable a nav item does.
-    #[must_use]
-    pub fn symbol_drawable(sym: day_spec::Symbol) -> String {
-        sym.image_name()
+        icon.map_or_default(|icon| icon.0.clone())
     }
 
     fn serialize_menu(items: &[day_spec::MenuItem], out: &mut String) {
@@ -4504,16 +4490,6 @@ mod imp {
 
     /// The bridge's image-tint channel: a packed ARGB, `0` for the authored colors, or
     /// [`TEMPLATE_TINT`] for a template glyph that takes the theme's text color.
-    /// A list item's glyph as a drawable name: a staged image by its own name, a standard
-    /// symbol by the `day_symbol_*` drawable it ships as.
-    fn list_item_icon(icon: Option<&day_spec::Icon>) -> String {
-        match icon {
-            Some(day_spec::Icon::Image(name)) => name.clone(),
-            Some(day_spec::Icon::Symbol(sym)) => symbol_drawable(*sym),
-            None => String::new(),
-        }
-    }
-
     /// Apply one change to a realized list item (docs/list.md "List items"). The Java view
     /// sets its texts together, so the props are kept here to hand it the other two.
     fn list_item_patch(h: &AHandle, patch: &day_spec::props::ListItemPatch) {
@@ -4547,7 +4523,7 @@ mod imp {
                     })
                 }
                 P::Icon(_) | P::IconTint(_) => {
-                    let name = jstr(env, &list_item_icon(p.icon.as_ref()));
+                    let name = jstr(env, &icon_name(p.icon.as_ref()));
                     let tint = p.icon_tint.map_or(0, |c| argb_i32(c.resolved()));
                     java_in(env, |env| {
                         DayListItem::setIcon(env, h.0.as_obj(), &name, tint)
@@ -5102,14 +5078,14 @@ mod imp {
         ) -> bool {
             use std::fmt::Write as _;
             // The app's actions cross as lines of `id \t drawable \t title`; the drawable is
-            // the action's symbol (`day_symbol_*`), or empty for the chooser's default glyph.
+            // the action's vector, or empty for the chooser's default glyph.
             let actions = spec.actions.iter().fold(String::new(), |mut out, a| {
                 let title: String = a
                     .title
                     .chars()
                     .map(|c| if c == '\t' || c == '\n' { ' ' } else { c })
                     .collect();
-                let icon = a.symbol.map_or_default(symbol_drawable);
+                let icon = a.symbol.as_ref().map_or_default(ToString::to_string);
                 let _ = writeln!(out, "{}\t{icon}\t{title}", a.id);
                 out
             });
@@ -5736,7 +5712,7 @@ mod imp {
                             jstr(env, &p.subtitle),
                             jstr(env, &p.detail),
                         );
-                        let icon = jstr(env, &list_item_icon(p.icon.as_ref()));
+                        let icon = jstr(env, &icon_name(p.icon.as_ref()));
                         let tint = p.icon_tint.map_or(0, |c| argb_i32(c.resolved()));
                         AHandle(bridge_view(env, "makeListItem", |env| {
                             DayListItem::make(env, &t, &s, &d, &icon, tint, p.checked)
@@ -7627,7 +7603,10 @@ mod imp {
         /// does before a themed context exists.
         fn system_color(&mut self, role: day_spec::SystemColor) -> day_spec::Color {
             use day_spec::SystemColor;
-            if matches!(role, SystemColor::Success | SystemColor::Warning) {
+            if matches!(
+                role,
+                SystemColor::Success | SystemColor::Warning | SystemColor::Favorite
+            ) {
                 return role.fallback(self.dark_mode());
             }
             let index = i32::from(role.wire());

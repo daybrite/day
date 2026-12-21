@@ -23,8 +23,8 @@ and re-exported through `day::prelude::*`. No additional crate or control featur
 
 ```rust
 button(res::str::save()).action(save)
-button(res::str::save()).icon(Symbol::Save).prominent().action(save)
-button(res::str::play()).icon(Symbol::Play).icon_only().action(play)
+button(res::str::save()).icon(res::vectors::square_and_arrow_down.symbol()).prominent().action(save)
+button(res::str::play()).icon(res::vectors::play_fill.symbol()).icon_only().action(play)
 button(res::str::about()).image(res::vectors::app_mark).action(about)
 button(res::str::send()).enabled(move || !busy.get()).action(send)
 ```
@@ -44,7 +44,7 @@ title, availability, optional check state, icon, shortcut, and handler once.
 
 A button that opens a menu instead of running an action, such as the ⋯ More button beside a
 browser's address bar, is a [menu button](menus.md#menu-buttons):
-[`menu_button`](https://docs.rs/day-pieces/latest/day_pieces/fn.menu_button.html)`(res::str::more(), entries)`[`.icon`](https://docs.rs/day-pieces/latest/day_pieces/trait.MenuButtonBuilder.html#tymethod.icon)`(Symbol::More)`[`.icon_only()`](https://docs.rs/day-pieces/latest/day_pieces/trait.MenuButtonBuilder.html#tymethod.icon_only). It takes the
+[`menu_button`](https://docs.rs/day-pieces/latest/day_pieces/fn.menu_button.html)`(res::str::more(), entries)`[`.icon`](https://docs.rs/day-pieces/latest/day_pieces/trait.MenuButtonBuilder.html#tymethod.icon)[`(res::vectors::ellipsis.symbol())`](https://docs.rs/day-spec/latest/day_spec/resource/struct.VectorName.html#method.symbol)[`.icon_only()`](https://docs.rs/day-pieces/latest/day_pieces/trait.MenuButtonBuilder.html#tymethod.icon_only). It takes the
 same look builders as a button.
 
 The UI snippets use generated `res::str` accessors from an app's Fluent catalog; see the
@@ -52,7 +52,7 @@ The UI snippets use generated `res::str` accessors from an app's Fluent catalog;
 
 ## Icons and labels
 
-[`.icon(symbol)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.icon) adds a platform symbol beside the title. It accepts a `Symbol`, signal, or
+[`.icon(symbol)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.icon) adds an [app-defined symbol](/docs/reference/vectors#app-defined-symbols) beside the title. It accepts a generated resource, signal, or
 closure. [`.image(name)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.image) uses a bundled image or vector; pass a generated `res::images` or
 `res::vectors` constant. The last [`.icon()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.icon) or [`.image()`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.image) call determines the image.
 Use a small template glyph with a transparent background, as you would for a toolbar icon.
@@ -76,9 +76,9 @@ button(move || {
 })
 .icon(move || {
     if playing.get() {
-        Symbol::Pause
+        res::vectors::pause_fill.symbol()
     } else {
-        Symbol::Play
+        res::vectors::play_fill.symbol()
     }
 })
 .icon_only()
@@ -86,7 +86,7 @@ button(move || {
 ```
 
 These updates preserve the button instance. The icon builders also work after decorations,
-for example [`button`](https://docs.rs/day-pieces/latest/day_pieces/fn.button.html)`(res::str::play())`[`.padding`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.padding)`(4.0)`[`.icon`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.icon)`(Symbol::Play)`.
+for example [`button`](https://docs.rs/day-pieces/latest/day_pieces/fn.button.html)`(res::str::play())`[`.padding`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.padding)`(4.0)`[`.icon`](https://docs.rs/day-pieces/latest/day_pieces/trait.ButtonBuilder.html#tymethod.icon)[`(res::vectors::play_fill.symbol())`](https://docs.rs/day-spec/latest/day_spec/resource/struct.VectorName.html#method.symbol).
 
 ### Changing the picture in place
 
@@ -132,7 +132,7 @@ Disabled buttons reject actions even when a dayscript injects a press.
 
 ```rust
 button(res::str::record())
-    .icon(Symbol::Play)
+    .icon(res::vectors::play_fill.symbol())
     .tint(move || if recording.get() { RUST } else { SLATE })
 ```
 

@@ -7,6 +7,12 @@ description.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[package.metadata.day.piece]
+vectors = true
+
+[build-dependencies]
+day-build = { workspace = true }
+
 [dependencies]
 log = { workspace = true }
 day-geometry = { workspace = true }

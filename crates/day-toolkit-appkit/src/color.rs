@@ -77,6 +77,7 @@ pub(super) fn role_color(role: SystemColor) -> Retained<NSColor> {
         SystemColor::Destructive => NSColor::systemRedColor(),
         SystemColor::Success => NSColor::systemGreenColor(),
         SystemColor::Warning => NSColor::systemOrangeColor(),
+        SystemColor::Favorite => NSColor::systemYellowColor(),
     }
 }
 

@@ -81,7 +81,7 @@ public final class DayListItem extends LinearLayout {
         addView(trailing, tp);
 
         check = new ImageView(c);
-        Drawable mark = DayBridge.drawableByName(c, "day_symbol_check");
+        Drawable mark = DayBridge.drawableByName(c, "day_spec__checkmark");
         if (mark != null) {
             mark = mark.mutate();
             mark.setTint(MaterialColors.getColor(c,

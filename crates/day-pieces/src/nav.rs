@@ -898,7 +898,7 @@ impl<K> NavItem<K> {
     }
     /// A trailing accessory glyph for this row, in the same slot as [`Self::badge`] and drawn
     /// after it. Takes a bundled image name exactly as [`Self::icon`] does, so a symbol
-    /// (`Symbol::Star`) or an app image both work.
+    /// (`res::vectors::star.symbol()`) or an app image both work.
     ///
     /// This is what a row-level status gets drawn with (a starred page's star) where `badge`
     /// carries a count or a word. Pair it with [`Self::badge_tint`] when the glyph's color is
@@ -3078,7 +3078,7 @@ impl<K: Route, S: Binding<K>> Nav<S, K> {
     ///
     /// ```ignore
     /// nav(section)
-    ///     .toolbar(toolbar_button(day_core::id!(add), tr("add")).icon(Symbol::Add).action(add_item))
+    ///     .toolbar(toolbar_button(day_core::id!(add), tr("add")).icon(res::vectors::plus.symbol()).action(add_item))
     /// ```
     pub fn toolbar<M>(mut self, content: impl crate::ToolbarContent<M>) -> Self {
         self.toolbar.push(content.into_source());

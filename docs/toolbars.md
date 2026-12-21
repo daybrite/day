@@ -37,9 +37,9 @@ use day::prelude::*;
 
 reader_page(article).toolbar([
     toolbar_button(id!(next_unread), res::str::next_unread())
-        .icon(Symbol::Down)
+        .icon(res::vectors::chevron_down.symbol())
         .action(open_next),
-    toolbar_toggle(id!(star), res::str::star(), article.is_starred).icon(Symbol::Star),
+    toolbar_toggle(id!(star), res::str::star(), article.is_starred).icon(res::vectors::star.symbol()),
 ])
 ```
 
@@ -171,7 +171,7 @@ IS rather than about where it happens to sit in a list, and it survives a bar th
 reserved id `day::search`. Declaring it on the surface lets the platform move it (into the
 navigation list on a window too narrow for a sidebar) without the app re-declaring anything.
 
-Modifiers: [`.icon(Symbol)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.icon), [`.image(name)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.image), [`.action(f)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.action), [`.tooltip(t)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.tooltip), [`.enabled(on)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.enabled) (a
+Modifiers: [`.icon(symbol)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.icon), [`.image(name)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.image), [`.action(f)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.action), [`.tooltip(t)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.tooltip), [`.enabled(on)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.enabled) (a
 `bool`, a `Signal<bool>` or a closure; a reactive value patches the one item), [`.placement(…)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.placement),
 [`.label_style(…)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.label_style), [`.prominent()`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.prominent).
 
@@ -183,9 +183,9 @@ a screen reader, leave the app to keep them exclusive, and take three times the 
 toolbar_segmented(
     id!(theme),
     vec![
-        segment(res::str::light()).icon(Symbol::Light),
-        segment(res::str::system()).icon(Symbol::Auto),
-        segment(res::str::dark()).icon(Symbol::Dark),
+        segment(res::str::light()).icon(res::vectors::sun_max.symbol()),
+        segment(res::str::system()).icon(res::vectors::circle_lefthalf_filled.symbol()),
+        segment(res::str::dark()).icon(res::vectors::moon.symbol()),
     ],
     mode,
 ) // mode: Signal<usize>, or any Binding<usize>
@@ -212,28 +212,15 @@ in their bindings lets an existing search field retain focus while surrounding i
 
 ### Icons
 
-[`.icon(Symbol::…)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.icon) names what the icon means, and each toolkit draws its platform's glyph:
-an SF Symbol on macOS, a freedesktop icon name on GTK and Qt, a Segoe Fluent glyph on Windows.
-This is the only way one icon looks native on four desktops; a bundled PNG cannot, because it is
-one artist's take on all of them. Use [`.image(name)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.image) only for something app-specific.
+Pass an [app-defined symbol](/docs/reference/vectors#app-defined-symbols) to
+[`.icon()`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.icon).
+For example, [`.icon(res::vectors::star.symbol())`](https://docs.rs/day-spec/latest/day_spec/resource/struct.VectorName.html#method.symbol) requests the system star on
+UIKit and AppKit. Other toolkits draw the app's `resource/vectors/star.svg`,
+as do older Apple systems without that symbol.
 
-[`.image(name)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.image) takes either a `resource/images/` file or a `resource/vectors/` glyph, the same
-names the rest of the app uses. The vector is tried first, because on AppKit a vector asset stages
-as an SVG and nothing else: looking only for a raster found nothing and the item silently fell back
-to drawing its label, a button reading "Star" where a star belonged. Bundled glyphs are templates,
-so each toolkit tints them to the bar's own foreground (Qt does this explicitly, since an untinted
-template is a flat black shape, invisible on a dark toolbar).
-
-On the web there is no system icon set to borrow, so day-toolkit-dom draws the standard symbols itself,
-as inline-SVG `data:` URLs through the same CSS mask a bundled image uses. They are plain
-geometry authored in day rather than a third-party icon set, which keeps the framework free of an
-icon license. Before that, `Icon::Symbol` was dropped on the web entirely and only items carrying
-a bundled image had a glyph, so a bar mixed icons and words.
-
-`Symbol` is `#[non_exhaustive]`. A toolkit that has no glyph for a symbol draws none and the item
-falls back to its label, never to a broken-image placeholder. GTK additionally checks the running
-icon theme before setting a name, because icon themes vary in completeness and a missing name
-paints GTK's broken-image glyph.
+Use [`.image()`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.image)
+with a generated vector or image constant to use the same artwork everywhere.
+Use a transparent background so the toolbar can tint a template to match its foreground.
 
 ### What `Cap::Toolbar` means now
 
@@ -295,14 +282,12 @@ a titled submenu of the same children, and a segmented item to its segments unde
 the segment in force. Tapping the row runs what the button would have run, the toggle's own
 flip included. Two kinds never reach a phone's bar: search, which rides the navigation
 list there ([docs/search](search.md)), and the sidebar toggle, which the split view owns.
-Android draws a `Symbol` from day-toolkit-material's own glyph set — one Material Symbols vector per
-variant, shipped in the toolkit's `res/` and named `day_symbol_<variant>` — so a symbol-only
-item has an icon to show in the bar, the way an SF Symbol gives it one on Apple. An item with
+Android loads the drawable generated from the bundled vector. An item with
 no icon at all still lives in the overflow, where its label reads as a menu row: a Material
 app bar carries icon buttons and sends the rest to its overflow, and two text actions were
 enough to squeeze the Showcase's own title to "Day Showc…". A segmented control shows in the
 bar as one icon button, the segment in force's glyph, which opens the choices as a radio
-submenu; the glyph follows the selection. An `Icon::Image` draws as the image on both phones,
+submenu; the glyph follows the selection. Bundled artwork draws as the image on both phones,
 and Android re-tints it to the app bar's own color. The bar has room for a few icons beside
 the page's title, and the page's own commands take them first: Android orders the detail and
 list columns' items ahead of the sidebar column's, so a page's Show Source and Star stay in the
@@ -327,7 +312,7 @@ Platform guidance: [Apple: toolbars](https://developer.apple.com/design/human-in
 | menu | [`NSMenuToolbarItem`](https://developer.apple.com/documentation/appkit/nsmenutoolbaritem) | [`GtkMenuButton`](https://docs.gtk.org/gtk4/class.MenuButton.html) + `GMenu` | [`QToolButton`](https://doc.qt.io/qt-6/qtoolbutton.html) (InstantPopup) + [`QMenu`](https://doc.qt.io/qt-6/qmenu.html) | [`AppBarButton`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.appbarbutton) + [`MenuFlyout`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.menuflyout) |
 | search | [`NSSearchToolbarItem`](https://developer.apple.com/documentation/appkit/nssearchtoolbaritem) | [`GtkSearchEntry`](https://docs.gtk.org/gtk4/class.SearchEntry.html) | [`QLineEdit`](https://doc.qt.io/qt-6/qlineedit.html) (clear button + find action) | [`AutoSuggestBox`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.autosuggestbox) |
 | separator | *(none — a fixed space)* | [`GtkSeparator`](https://docs.gtk.org/gtk4/class.Separator.html) | [`QToolBar::addSeparator`](https://doc.qt.io/qt-6/qtoolbar.html) | `AppBarSeparator` |
-| icons | SF Symbols | freedesktop symbolic names | [`QIcon::fromTheme`](https://doc.qt.io/qt-6/qicon.html), then [`QStyle`](https://doc.qt.io/qt-6/qstyle.html) standard pixmaps | Segoe Fluent glyphs |
+| icons | SF Symbols or bundled art | bundled templates | bundled templates | bundled vectors or bitmaps |
 
 Notes that are not obvious from the table:
 
@@ -365,11 +350,8 @@ Notes that are not obvious from the table:
   row layout of three groups (leading, principal, trailing) that items go in and out of; a bar
   without columns is one such track across the whole bar. A button is a [`QAction`](https://doc.qt.io/qt-6/qaction.html) shown through
   an auto-raise [`QToolButton`](https://doc.qt.io/qt-6/qtoolbutton.html) of the bar's own style, so patches by action reach it directly.
-  Items are kept per window, since two windows show the same ids. Icons: Qt has no
-  glyph set of its own beyond [QStyle](https://doc.qt.io/qt-6/qstyle.html)'s few dialog bitmaps, so a symbol is the desktop theme's
-  icon where one exists (a freedesktop theme on Linux; on macOS Qt 6.7+ maps the freedesktop
-  names it knows to SF Symbols), then Day's outline, then [QStyle](https://doc.qt.io/qt-6/qstyle.html)'s. Those drawings never
-  agreed on a box, so every toolbar glyph is fitted by its ink to the same fraction of the bar's
+  Items are kept per window, since two windows show the same ids. Each bundled
+  glyph is fitted by its ink to the same fraction of the bar's
   icon box and tinted to the palette text color; the box is 24 points on macOS (an [NSToolbar](https://developer.apple.com/documentation/appkit/nstoolbar)
   glyph's), and the user's setting on the Linux desktops.
 - **[WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui")**: [`CommandBar`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.commandbar) right-aligns `PrimaryCommands`, left-aligns `Content` and folds

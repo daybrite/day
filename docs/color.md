@@ -118,6 +118,7 @@ contrast setting. Where a platform has no such color, the role is the light/dark
 | `Destructive` | A destructive action or an error. |
 | `Success` | Success, a value that rose. |
 | `Warning` | A warning, something to notice. |
+| `Favorite` | A filled favorite or rating star. Apple platforms use system yellow. |
 
 Default text, controls, separators, and window backgrounds already use the toolkit's colors.
 [Forms](/docs/reference/forms) use the platform's section-card surface, and [`.card()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.card) draws the

@@ -25,7 +25,7 @@ public final class DisclosureInstrumentation extends Instrumentation {
             waitForIdleSync();
             FutureTask<Void> test = new FutureTask<>(() -> {
                 TextView ordinary = (TextView) DayBridge.makeButton(1, "Fixture", 0, false, false);
-                DayBridge.setButtonContent(ordinary, "Fixture", "day_symbol_edit", false);
+                DayBridge.setButtonContent(ordinary, "Fixture", "day_spec__plus", false);
                 Drawable original = ordinary.getCompoundDrawablesRelative()[0];
                 if (original == null) throw new AssertionError("Missing original leading icon");
                 for (int state : new int[]{0, 1, 0}) {
@@ -39,7 +39,7 @@ public final class DisclosureInstrumentation extends Instrumentation {
                             (state == 1 ? AccessibilityNodeInfo.EXPANDED_STATE_FULL : AccessibilityNodeInfo.EXPANDED_STATE_COLLAPSED))
                         throw new AssertionError("Wrong expanded state");
                 }
-                DayBridge.setButtonContent(ordinary, "Edited", "day_symbol_edit", false);
+                DayBridge.setButtonContent(ordinary, "Edited", "day_spec__plus", false);
                 if (ordinary.getCompoundDrawablesRelative()[0] == null || ordinary.getCompoundDrawablesRelative()[2] != null)
                     throw new AssertionError("Retitling replaced the ordinary button's icon");
 

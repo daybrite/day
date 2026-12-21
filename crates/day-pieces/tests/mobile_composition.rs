@@ -406,7 +406,7 @@ fn native_icon_and_selection_are_patched_together_on_one_button() {
     assert_eq!(after.button_tint, Some(Color::hex(0x00ab_cdef).into()));
     assert_eq!(
         after.button_icon,
-        Some(day_spec::Icon::Image("fixture_on".to_owned()))
+        Some(day_spec::Icon("fixture_on".to_owned()))
     );
 }
 
@@ -430,7 +430,7 @@ fn disabled_button_follows_image_and_selection_signals_without_replacement() {
     assert!(after.selected && !after.enabled);
     assert_eq!(
         after.button_icon,
-        Some(day_spec::Icon::Image("fixture_on".to_owned()))
+        Some(day_spec::Icon("fixture_on".to_owned()))
     );
     selected.set(false);
     flush_sync();
@@ -518,15 +518,26 @@ fn optional_field_decoration_keeps_the_editor_and_last_border_choice() {
         text_field(Signal::new(String::new()))
             .plain()
             .outlined()
-            .leading_icon(Symbol::Search)
-            .trailing_icon(Symbol::Mail)
+            .leading_icon(day_spec::VectorName::from_static("magnifyingglass").symbol())
+            .trailing_icon(day_spec::VectorName::from_static("envelope").symbol())
             .any()
     });
     let field = &probe.find_by_kind(day_spec::kinds::TEXT_FIELD)[0].1;
     assert!(field.field_outlined && !field.field_plain);
     assert_eq!(
         field.field_icons,
-        (Some(Symbol::Search.into()), Some(Symbol::Mail.into()))
+        (
+            Some(
+                day_spec::VectorName::from_static("magnifyingglass")
+                    .symbol()
+                    .into()
+            ),
+            Some(
+                day_spec::VectorName::from_static("envelope")
+                    .symbol()
+                    .into()
+            )
+        )
     );
 }
 

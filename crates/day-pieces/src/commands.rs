@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use day_reactive::{Scope, untrack};
-use day_spec::{Icon, Shortcut, Symbol};
+use day_spec::{Icon, Shortcut};
 
 use crate::{
     Button, Decorate, Decorated, IntoReactive, IntoText, MenuEntry, Reactive, TextSource,
@@ -80,13 +80,13 @@ impl Command {
         self
     }
 
-    pub fn icon(mut self, symbol: Symbol) -> Self {
-        self.icon = Some(Icon::Symbol(symbol));
+    pub fn icon(mut self, symbol: day_spec::ImageName) -> Self {
+        self.icon = Some(symbol.into());
         self
     }
 
     pub fn image(mut self, name: impl Into<day_spec::ImageName>) -> Self {
-        self.icon = Some(Icon::Image(name.into().as_str().to_owned()));
+        self.icon = Some(Icon(name.into().as_str().to_owned()));
         self
     }
 
@@ -145,8 +145,7 @@ impl Command {
                 action.invoke();
             });
         button = match &self.icon {
-            Some(Icon::Symbol(s)) => button.icon(*s),
-            Some(Icon::Image(name)) => button.image(name.clone()),
+            Some(Icon(name)) => button.image(name.clone()),
             None => button,
         };
         button.id(self.id.clone())
@@ -170,8 +169,7 @@ impl Command {
             item = item.shortcut(shortcut.clone());
         }
         match &self.icon {
-            Some(Icon::Symbol(s)) => item.icon(*s),
-            Some(Icon::Image(name)) => item.image(name.clone()),
+            Some(Icon(name)) => item.image(name.clone()),
             None => item,
         }
     }
@@ -191,8 +189,7 @@ impl Command {
             item = item.command_checked(Rc::new(move || checked.is_checked().unwrap_or(false)));
         }
         match &self.icon {
-            Some(Icon::Symbol(s)) => item.icon(*s),
-            Some(Icon::Image(name)) => item.image(name.clone()),
+            Some(Icon(name)) => item.image(name.clone()),
             None => item,
         }
     }

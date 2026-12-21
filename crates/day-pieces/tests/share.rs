@@ -11,7 +11,7 @@ use std::rc::Rc;
 use day_mock::{MockProbe, MockToolkit};
 use day_pieces::prelude::*;
 use day_reactive::flush_sync;
-use day_spec::{Symbol, WindowOptions};
+use day_spec::WindowOptions;
 
 fn boot() -> MockProbe {
     day_core::uninstall_tree();
@@ -34,7 +34,7 @@ fn a_share_carries_its_actions_and_anchor() {
             .title("Example Domain")
             .action(
                 share_action("Add Bookmark")
-                    .symbol(Symbol::Bookmark)
+                    .symbol(day_spec::VectorName::from_static("bookmark").symbol())
                     .action(move || b.set(b.get() + 1))
             )
             .action(share_action("Find on Page").action(move || f.set(f.get() + 1)))
@@ -48,7 +48,10 @@ fn a_share_carries_its_actions_and_anchor() {
     assert_eq!(spec.title, "Example Domain");
     let titles: Vec<_> = spec.actions.iter().map(|a| a.title.as_str()).collect();
     assert_eq!(titles, ["Add Bookmark", "Find on Page"]);
-    assert_eq!(spec.actions[0].symbol, Some(Symbol::Bookmark));
+    assert_eq!(
+        spec.actions[0].symbol,
+        Some(day_spec::VectorName::from_static("bookmark").symbol())
+    );
     assert_eq!(spec.actions[1].symbol, None);
     assert!(anchor.is_some(), "the chooser points at the share button");
 

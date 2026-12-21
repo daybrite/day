@@ -145,25 +145,26 @@ with what the app thinks, and an action that declines to change anything leaves 
 An item can carry the platform's glyph beside its title:
 
 ```rust
-menu_item(res::str::rectangle()).icon(Symbol::Rectangle).action(place_rect)
+menu_item(res::str::rectangle()).icon(res::vectors::rectangle.symbol()).action(place_rect)
 menu_item(res::str::brand()).image(res::images::brand_mark).action(insert_brand)
 ```
 
-[`.icon(Symbol)`](https://docs.rs/day-pieces/latest/day_pieces/struct.MenuEntry.html#method.icon) takes the same standard vocabulary toolbars take (each toolkit draws its own
-glyph: an SF Symbol, a freedesktop icon name, a Segoe Fluent code point), and [`.image(name)`](https://docs.rs/day-pieces/latest/day_pieces/struct.MenuEntry.html#method.image) a
-bundled picture from `resource/images` for something only this app has.
+[`.icon()`](https://docs.rs/day-pieces/latest/day_pieces/struct.MenuEntry.html#method.icon)
+uses the same [app-defined symbols](/docs/reference/vectors#app-defined-symbols)
+as toolbars. [`.image()`](https://docs.rs/day-pieces/latest/day_pieces/struct.MenuEntry.html#method.image)
+accepts a bundled image or vector.
 
 An icon is always an addition to a menu that reads correctly without one, because not every
 platform's menus carry pictures:
 
 | | icons in menus |
 |---|---|
-| **[AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")**, **[UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")** | yes — [`NSMenuItem.image`](https://developer.apple.com/documentation/appkit/nsmenuitem) / [`UIAction`](https://developer.apple.com/documentation/uikit/uiaction) image, from the shared SF Symbol table |
+| **[AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")**, **[UIKit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")** | yes — [`NSMenuItem.image`](https://developer.apple.com/documentation/appkit/nsmenuitem) / [`UIAction`](https://developer.apple.com/documentation/uikit/uiaction) image, from the system or the bundle |
 | **[GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk")** | yes — the `GMenuModel` "icon" attribute, drawn by [`GtkPopoverMenu`](https://docs.gtk.org/gtk4/class.PopoverMenu.html) |
-| **[Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt")** | yes — [`QAction::setIcon`](https://doc.qt.io/qt-6/qaction.html), resolved like a toolbar icon (theme name, then Day's outline, then the [QStyle](https://doc.qt.io/qt-6/qstyle.html) standard set) |
-| **[WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui")** | symbols only — a `FontIcon` from the Segoe Fluent table; a bundled image would need the toolbar's three-field icon channel |
+| **[Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt")** | yes — [`QAction::setIcon`](https://doc.qt.io/qt-6/qaction.html), resolved like a toolbar icon |
+| **[WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui")** | bundled vector geometry |
 | **[Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")** | ignored: Material's overflow menu is text-only, and an icon belongs on an app-bar action |
-| **[Web](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom")** | yes — a template glyph beside the row of the app menu's popover (and a toolbar pull-down's), from the same outline table the toolbar draws |
+| **[Web](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom")** | yes — a template glyph beside the row of the app menu's popover (and a toolbar pull-down's), from the staged resource |
 | **[ArkUI](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui")** | no menus of this kind to put an icon in |
 
 ## Keyboard shortcuts
@@ -501,7 +502,7 @@ menu_button(res::str::more(), move || {
         ]),
     ]
 })
-.icon(Symbol::More)
+.icon(res::vectors::ellipsis.symbol())
 .icon_only()
 .plain()
 .id(id!(more))

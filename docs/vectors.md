@@ -28,6 +28,57 @@ its template and tint, which is how a recycled list row's icon follows its row. 
 namespace (`From<VectorName> for ImageName`), so the name-based channels (nav-item icons, tab
 icons, [`toolbar_button`](https://docs.rs/day-pieces/latest/day_pieces/fn.toolbar_button.html)`(...)`[`.image`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.image)`(…)`) accept vectors unchanged.
 
+## App-defined symbols
+
+To use an SF Symbol on iOS and macOS, give your fallback SVG the symbol’s
+name with dots replaced by underscores. For example, save the artwork for
+`person.crop.circle` in `resource/vectors/person_crop_circle.svg`. Call
+[`.symbol()`](https://docs.rs/day-spec/latest/day_spec/resource/struct.VectorName.html#method.symbol)
+on the generated vector constant.
+
+```rust
+image(res::vectors::person_crop_circle.symbol())
+    .symbol_font(Font::Body)
+    .tint(SystemColor::Accent)
+    .decorative()
+
+button(res::str::profile())
+    .image(res::vectors::person_crop_circle.symbol())
+    .icon_only()
+```
+
+UIKit and AppKit ask the system for `person.crop.circle`. If that symbol is
+unavailable on the installed OS, Day loads the bundled vector. Other toolkits
+always use the vector. The same name works in a [toolbar](/docs/reference/toolbars)
+or a [navigation item](/docs/reference/navigation). Pass the constant directly
+without the modifier to use your artwork everywhere.
+
+The app chooses its own set of symbols. Names ending in a double underscore
+and a suffix use only the suffix for SF lookup. For example,
+`open__folder.svg` requests `folder` and still loads `open__folder.svg` for
+the fallback. This also lets an app name a file `zoom__1_magnifyingglass.svg`
+for the SF Symbol `1.magnifyingglass`.
+
+### Vectors supplied by a piece
+
+Reusable controls can ship their own fallback artwork. Set `vectors = true`
+under `[package.metadata.day.piece]`, put the SVG files in the crate's
+`resource/vectors/`, and call [`day_build::generate_piece_vectors()`](https://docs.rs/day-build/latest/day_build/fn.generate_piece_vectors.html) in
+`build.rs`. Include the generated constants in a private module.
+
+```rust
+mod vectors {
+    use day::VectorName;
+    include!(concat!(env!("OUT_DIR"), "/day_vectors.rs"));
+}
+```
+
+Day stages vectors from linked pieces under a package prefix. A piece named
+`my-picker` can use [`vectors::checkmark.symbol()`](https://docs.rs/day-spec/latest/day_spec/resource/struct.VectorName.html#method.symbol) even when the app has its own
+`checkmark.svg`. The bundled names are `my_picker__checkmark` and `checkmark`.
+Both request the system checkmark on Apple platforms. Day's built-in controls
+use this mechanism for their own artwork.
+
 ## Source forms
 
 * **Plain `.svg`** — the whole document is the glyph (raw Material Symbols downloads work as-is).

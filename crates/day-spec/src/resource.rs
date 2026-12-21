@@ -106,20 +106,55 @@ resource_name!(
     "bundled-vector name"
 );
 
-/// Vector and image names resolve through the same per-backend channel (nav-item icons, the
-/// toolbar's `.image(…)`, `bar_action`, all name-based); this conversion is that shared
-/// namespace made explicit.
-/// A standard symbol as an image name (`day_symbol_<name>`), drawn as each platform's own glyph
-/// ([`crate::Symbol::image_name`]).
-impl From<crate::Symbol> for ImageName {
-    fn from(s: crate::Symbol) -> ImageName {
-        ImageName::dynamic(s.image_name())
+// A colon cannot occur in a generated vector stem. Only Apple targets need to
+// carry the request through the existing image-name channels.
+const APP_SYMBOL: &str = "day-sf:";
+
+impl VectorName {
+    /// Prefer the SF Symbol spelled by this vector's name on UIKit and AppKit.
+    /// Each underscore becomes a dot, so `res::vectors::person_crop_circle.symbol()`
+    /// requests `person.crop.circle`. If the system lacks it, or the toolkit does
+    /// not use SF Symbols, Day loads the original bundled vector.
+    ///
+    /// A prefix ending in a double underscore qualifies the asset only. For
+    /// example, `zoom__1_magnifyingglass` requests `1.magnifyingglass`.
+    ///
+    /// Pass the result to `image`, a button's `.image(…)`, or a navigation item's
+    /// `.icon(…)`. Pass the vector directly to always use the app's artwork.
+    #[must_use]
+    pub fn symbol(self) -> ImageName {
+        if cfg!(target_vendor = "apple") {
+            ImageName::dynamic(format!("{APP_SYMBOL}{self}"))
+        } else {
+            self.into()
+        }
     }
 }
 
+// GTK and Qt can also run on macOS. Their file resolvers need the original
+// vector stem, just like the fallback path in the native Apple toolkits.
+fn bundled_name(name: &str) -> &str {
+    name.strip_prefix(APP_SYMBOL).unwrap_or(name)
+}
+
+/// Resolve a marked name as an SF Symbol in UIKit or AppKit, then try the
+/// unchanged vector stem. Ordinary image names bypass system lookup.
+pub fn resolve_apple_image<T>(
+    name: &str,
+    system: impl FnOnce(&str) -> Option<T>,
+    bundled: impl FnOnce(&str) -> Option<T>,
+) -> Option<T> {
+    if let Some(stem) = name.strip_prefix(APP_SYMBOL) {
+        let glyph = stem.rsplit_once("__").map_or(stem, |(_, glyph)| glyph);
+        return system(&glyph.replace('_', ".")).or_else(|| bundled(stem));
+    }
+    bundled(name)
+}
+
+/// Vector and image names resolve through the same per-toolkit channel.
 impl From<VectorName> for ImageName {
     fn from(v: VectorName) -> ImageName {
-        ImageName::dynamic(v.as_str().to_owned())
+        ImageName(v.0)
     }
 }
 
@@ -498,6 +533,7 @@ pub fn weight_alias(name: &str) -> Option<&str> {
 /// name through their own store and do not use this.
 #[must_use]
 pub fn resolve_image_file(name: &str) -> Option<PathBuf> {
+    let name = bundled_name(name);
     let mut roots: Vec<PathBuf> = Vec::new();
     // DAY_VECTOR_RASTER_ROOT: the build-time raster cache for `resource/vectors/`
     // (docs/vectors.md), which is how the file-loading desktop backends resolve a vector name
@@ -560,6 +596,7 @@ pub fn resolve_image_file(name: &str) -> Option<PathBuf> {
 /// [`resolve_image_file`]'s raster resolution.
 #[must_use]
 pub fn resolve_vector_svg(name: &str) -> Option<PathBuf> {
+    let name = bundled_name(name);
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(v) = std::env::var("DAY_VECTOR_SVG_ROOT") {
         roots.push(PathBuf::from(v));
@@ -576,11 +613,6 @@ pub fn resolve_vector_svg(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
     {
         return Some(found);
-    }
-    // A standard symbol's image name, when the app ships no art of that name itself: Day's own
-    // drawing of it, for the toolkits that load icons from files.
-    if let Some(sym) = crate::Symbol::from_image_name(name) {
-        return stage_symbol_svg(sym);
     }
     // A weight that stages no art of its own resolves to the base glyph (see `weight_alias`).
     let base = weight_alias(name)?;
@@ -620,55 +652,55 @@ pub fn resolve_vector_xaml(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Day's own drawing of `sym`, written to a cache file and answered as a path.
-///
-/// Backends that load icons from files (Qt's SVG icon engine, gdk-pixbuf) can then use the shared
-/// fallback through the loader they already have, instead of each growing a way to rasterize a
-/// path string. Written once per symbol per process; a failure to write answers `None` and the
-/// caller falls back to a label.
-#[must_use]
-pub fn stage_symbol_svg(sym: crate::Symbol) -> Option<PathBuf> {
-    let svg = sym.outline_svg()?;
-    let dir = std::env::temp_dir().join("day-symbols");
-    let file = dir.join(format!("{sym:?}.svg"));
-    if file.is_file() {
-        return Some(file);
-    }
-    std::fs::create_dir_all(&dir).ok()?;
-    std::fs::write(&file, svg).ok()?;
-    Some(file)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Every symbol's image name leads back to it, and Android ships a drawable under each one
-    /// (and none for a name that is no symbol).
     #[test]
-    fn symbol_image_names_round_trip() {
-        let drawables = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../day-toolkit-material/res/drawable");
-        for &s in crate::Symbol::ALL {
-            let name = s.image_name();
-            assert_eq!(crate::Symbol::from_image_name(&name), Some(s));
-            assert_eq!(ImageName::from(s).as_str(), name);
-            assert!(drawables.join(format!("{name}.xml")).is_file(), "{name}");
+    fn app_symbols_prefer_system_art_only_when_requested() {
+        // Synthetic generated constant. The vector stem is also the lookup key
+        // on Android and on the toolkits without native SF Symbols.
+        const GLYPH: VectorName = VectorName::from_static("person_crop_circle");
+        let name = GLYPH.symbol();
+        assert_eq!(bundled_name(name.as_str()), GLYPH.as_str());
+        let requested = format!("{APP_SYMBOL}person_crop_circle");
+        if cfg!(target_vendor = "apple") {
+            assert_eq!(name.as_str(), requested);
+        } else {
+            assert_eq!(name.as_str(), GLYPH.as_str());
         }
-        let shipped = std::fs::read_dir(&drawables)
-            .expect("the Material drawables")
-            .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().starts_with("day_symbol_"))
-            .count();
-        assert_eq!(shipped, crate::Symbol::ALL.len());
-        assert_eq!(crate::Symbol::from_image_name("day_symbol_nothing"), None);
-        assert_eq!(crate::Symbol::from_image_name("nav_settings"), None);
-        // The toolkits that load icons from files get Day's own drawing under the name.
-        let svg = resolve_vector_svg(&crate::Symbol::Settings.image_name()).expect("staged");
-        assert!(
-            std::fs::read_to_string(svg)
-                .expect("readable")
-                .contains("<svg")
+        assert_eq!(
+            resolve_apple_image(&requested, |sf| Some(sf.to_owned()), |_| panic!("unused")),
+            Some("person.crop.circle".to_owned())
+        );
+        assert_eq!(
+            resolve_apple_image(&requested, |_| None, |stem| Some(stem.to_owned())),
+            Some("person_crop_circle".to_owned())
+        );
+        let plain = ImageName::from(GLYPH);
+        assert_eq!(
+            resolve_apple_image(
+                plain.as_str(),
+                |_| panic!("plain vector"),
+                |stem| Some(stem.to_owned())
+            ),
+            Some("person_crop_circle".to_owned())
+        );
+        assert_eq!(
+            resolve_apple_image(
+                &format!("{APP_SYMBOL}day_spec__chevron_forward"),
+                |sf| Some(sf.to_owned()),
+                |_| None
+            ),
+            Some("chevron.forward".to_owned())
+        );
+        assert_eq!(
+            resolve_apple_image(
+                &format!("{APP_SYMBOL}zoom__1_magnifyingglass"),
+                |_| None,
+                |stem| Some(stem.to_owned())
+            ),
+            Some("zoom__1_magnifyingglass".to_owned())
         );
     }
 
@@ -738,6 +770,10 @@ mod tests {
         std::fs::write(svgs.join("tmpl__bold.svg"), b"<svg/>").unwrap();
         // SAFETY: single test owning the env.
         unsafe { std::env::set_var("DAY_VECTOR_SVG_ROOT", &svgs) };
+        assert_eq!(
+            resolve_vector_svg(&format!("{APP_SYMBOL}plain")),
+            Some(svgs.join("plain.svg"))
+        );
         assert_eq!(
             resolve_vector_svg("plain__bold"),
             Some(svgs.join("plain.svg"))

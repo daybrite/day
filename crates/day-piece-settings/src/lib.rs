@@ -88,28 +88,8 @@ day_core::tls_group! {
 // Declaration: Preferences, Group, Section, rows
 // ===========================================================================
 
-/// A group's icon: a bundled vector/image (`res::vectors::prefs_weather`) or a standard glyph.
-#[derive(Clone, Debug, PartialEq)]
-pub enum GroupIcon {
-    Image(day_spec::ImageName),
-    Symbol(day_spec::Symbol),
-}
-
-impl From<day_spec::Symbol> for GroupIcon {
-    fn from(s: day_spec::Symbol) -> Self {
-        GroupIcon::Symbol(s)
-    }
-}
-impl From<day_spec::ImageName> for GroupIcon {
-    fn from(n: day_spec::ImageName) -> Self {
-        GroupIcon::Image(n)
-    }
-}
-impl From<day_spec::VectorName> for GroupIcon {
-    fn from(n: day_spec::VectorName) -> Self {
-        GroupIcon::Image(n.into())
-    }
-}
+/// A group's app-owned vector, image or native symbol with a vector fallback.
+pub type GroupIcon = day_spec::ImageName;
 
 type Build = Rc<dyn Fn() -> AnyPiece>;
 type Avail = Rc<dyn Fn() -> bool>;
@@ -151,7 +131,7 @@ impl Group {
         }
     }
     /// The glyph beside the title: a bundled vector (the same name a `nav` item takes) or a
-    /// standard [`day_spec::Symbol`].
+    /// generated app-defined symbol.
     pub fn icon(mut self, icon: impl Into<GroupIcon>) -> Self {
         self.icon = Some(icon.into());
         self
@@ -377,7 +357,7 @@ impl Row {
         self
     }
     /// A glyph at the row's leading edge, drawn in the list's icon color like a group's icon:
-    /// a bundled vector (`res::vectors::docs`) or a standard [`Symbol`].
+    /// a bundled vector (`res::vectors::docs`) or an app-defined symbol.
     /// For rows that read better with a marker than a face (a link to the docs, a license).
     /// An [`image`](Self::image) takes its place where a row has both.
     pub fn icon(mut self, icon: impl Into<GroupIcon>) -> Self {
@@ -1627,7 +1607,7 @@ pub fn general_group(locales: LocaleTable) -> Group {
         "general",
         day_localization_ui::res::str::day_settings_general(),
     )
-    .icon(day_spec::Symbol::Settings)
+    .icon(day_spec::controls::vectors::gearshape.symbol())
     .row(appearance_row())
     .row(language_row(locales))
 }
@@ -1801,14 +1781,14 @@ pub(crate) fn stepper_buttons(
     let dec = button(day_localization::t(
         day_localization::key::day_stepper_decrement,
     ))
-    .icon(day_spec::Symbol::Remove)
+    .icon(day_spec::controls::vectors::minus.symbol())
     .icon_only()
     .action(move || v.set((v.get_untracked() - st).max(lo)))
     .enabled(move || enabled() && v.get() > lo);
     let inc = button(day_localization::t(
         day_localization::key::day_stepper_increment,
     ))
-    .icon(day_spec::Symbol::Add)
+    .icon(day_spec::controls::vectors::plus.symbol())
     .icon_only()
     .action(move || v.set((v.get_untracked() + st).min(hi)))
     .enabled(move || enabled_inc() && v.get() < hi);
@@ -1895,16 +1875,11 @@ fn composed_window_shell(inst: Rc<Installed>) -> AnyPiece {
             }
         };
         nav = match &g.icon {
-            Some(GroupIcon::Image(name)) => {
-                nav.items(item(id, title).icon(name.clone()).page(build))
-            }
+            Some(name) => nav.items(item(id, title).icon(name.clone()).page(build)),
             _ => nav.item(id, title, build),
         };
     }
-    let nav = nav.any();
-    #[cfg(all(feature = "xaml", target_os = "windows"))]
-    let nav = xaml_impl::sidebar_symbols(nav, &inst.visible_groups());
-    nav
+    nav.any()
 }
 
 /// The key a live group's page is rebuilt under: the group as its sections read at one
@@ -2201,17 +2176,9 @@ fn composed_row(inst: Rc<Installed>, r: &Row, desktop: bool) -> AnyPiece {
     .any()
 }
 
-/// A group's or row's icon as a 24-point template glyph. A standard symbol draws from
-/// day-spec's shared outline (an icon-only button would bring the toolkit's button chrome with
-/// it: on the web a pill that squashed the glyph).
+/// A group's or row's icon as a template glyph.
 fn icon_glyph(icon: &GroupIcon) -> AnyPiece {
-    match icon {
-        GroupIcon::Image(name) => image(name.clone()).template().frame(24.0, 24.0).any(),
-        GroupIcon::Symbol(sym) => match sym.outline_svg() {
-            Some(svg) => image(svg.into_bytes()).template().frame(24.0, 24.0).any(),
-            None => spacer().frame(24.0, 24.0).any(),
-        },
-    }
+    image(icon.clone()).template().frame(24.0, 24.0).any()
 }
 
 /// A composed row without its leading image.
@@ -2401,7 +2368,7 @@ fn composed_row_body(inst: Rc<Installed>, r: &Row, _desktop: bool) -> AnyPiece {
                 row((
                     v,
                     button("")
-                        .icon(day_spec::Symbol::Copy)
+                        .icon(day_spec::controls::vectors::doc_on_doc.symbol())
                         .icon_only()
                         .plain()
                         .action(move || {
@@ -2560,7 +2527,7 @@ pub(crate) fn root_entries(
         id: "about".into(),
         title: TextSource::Static(about.display_name()),
         subtitle: about.version_line().map(TextSource::Static),
-        icon: about.icon_name().cloned().map(GroupIcon::Image),
+        icon: about.icon_name().cloned(),
         image: None,
         open: Rc::new(move || path.update(|p| p.push(SettingsRoute::About))),
     });

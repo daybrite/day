@@ -28,7 +28,7 @@ The UI snippets use generated `res::str` accessors from an app's Fluent catalog;
 
 ```rust
 // Give an icon-only button a localized title and an explicit accessible name.
-button(res::str::close()).icon(Symbol::Close).icon_only()
+button(res::str::close()).icon(res::vectors::xmark.symbol()).icon_only()
     .a11y(|a| a.label(res::str::close()))
     .id(id!(close_button));
 
@@ -155,7 +155,7 @@ pub fn progress_controls(percent: Signal<i64>) -> impl Piece {
             })
             .id(id!(a11y_progress)),
         button(res::str::a11y_reset())
-            .icon(Symbol::Close)
+            .icon(res::vectors::xmark.symbol())
             .icon_only()
             .action(move || percent.set(0))
             .a11y(|a| a.label(res::str::a11y_reset()))

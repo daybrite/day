@@ -1,5 +1,6 @@
 // Standalone emulator fixture. See README.md for generating the throwaway app.
 use day::prelude::*;
+day::resources!();
 day::day_start!(options: window(), root);
 pub fn window() -> day::WindowOptions {
     day::WindowOptions {
@@ -19,7 +20,7 @@ pub fn root() -> AnyPiece {
         })
         .toolbar(
             toolbar_button(day_core::id!(plain_action), "Window action")
-                .icon(Symbol::Add)
+                .icon(res::vectors::plus.symbol())
                 .action(move || clicked.set(true)),
         )
         .any();
@@ -91,7 +92,7 @@ fn stack(name: &'static str, path: Signal<Vec<String>>, other: Signal<Vec<String
     .title(name)
     .toolbar(
         toolbar_button(format!("action-{name}"), format!("{name} action"))
-            .icon(Symbol::Add)
+            .icon(res::vectors::plus.symbol())
             .action(|| {}),
     )
     .on_back(move |_| {

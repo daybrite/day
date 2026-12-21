@@ -619,10 +619,7 @@ fn apply_button_content(
     icon_only: bool,
 ) {
     let (glyph, name, geometry) = match icon {
-        Some(day_spec::Icon::Symbol(s)) => (toolbar::glyph_for(*s), String::new(), String::new()),
-        Some(day_spec::Icon::Image(name)) => {
-            ("", name.clone(), vector_geometry(name).unwrap_or_default())
-        }
+        Some(day_spec::Icon(name)) => ("", name.clone(), vector_geometry(name).unwrap_or_default()),
         None => ("", String::new(), String::new()),
     };
     // SAFETY: live shim handles on the UI thread (crate note "Unsafe calls").
@@ -1740,15 +1737,7 @@ fn serialize_menu_xaml(items: &[day_spec::MenuItem], out: &mut String) {
                 // Preferences item and `MenuRole::NewWindow` arrive exactly this way — routing
                 // them through the role-only path dropped the id, leaving visible-but-DEAD
                 // menu items (the same bug macos-qt had).
-                // An 8th field carries the item's glyph (docs/menus.md). Appended after the
-                // label, so a shim reading only the first seven fields is unaffected — the
-                // parser indexes, and the label's own tabs are already cleaned away. Only
-                // SYMBOLS cross: a MenuFlyoutItem takes a Segoe Fluent glyph, where a bundled
-                // image would need the toolbar's three-field icon channel.
-                let glyph = match icon {
-                    Some(day_spec::Icon::Symbol(s)) => toolbar::glyph_for(*s),
-                    _ => "",
-                };
+                let geometry = encoded_geometry(icon.as_ref());
                 // A 9th field: -1 a plain command, 0/1 a ToggleMenuFlyoutItem sitting off/on.
                 let chk = checked.map_or(-1, i32::from);
                 match role {
@@ -1761,7 +1750,7 @@ fn serialize_menu_xaml(items: &[day_spec::MenuItem], out: &mut String) {
                             mods,
                             en,
                             clean(&text),
-                            glyph,
+                            geometry,
                             chk
                         );
                     }
@@ -1774,7 +1763,7 @@ fn serialize_menu_xaml(items: &[day_spec::MenuItem], out: &mut String) {
                             mods,
                             en,
                             clean(&text),
-                            glyph,
+                            geometry,
                             chk
                         );
                     }
@@ -4312,11 +4301,8 @@ impl Toolkit for Xaml {
     fn set_status_items(&mut self, items: &[day_spec::StatusItemSpec]) {
         for item in items {
             let (glyph, image) = match &item.icon {
-                Some(day_spec::Icon::Symbol(sym)) => {
-                    (toolbar::glyph_for(*sym).to_owned(), String::new())
-                }
                 // A raster file; a vector-only name has no file to load and shows the app icon.
-                Some(day_spec::Icon::Image(name)) => (String::new(), image_uri(name)),
+                Some(day_spec::Icon(name)) => (String::new(), image_uri(name)),
                 None => (String::new(), String::new()),
             };
             let tip = if item.tooltip.is_empty() {
@@ -4743,6 +4729,7 @@ fn role_keys(role: day_spec::SystemColor) -> (&'static [&'static CStr], f64) {
         R::Destructive => (&[c"SystemFillColorCriticalBrush"], 1.0),
         R::Success => (&[c"SystemFillColorSuccessBrush"], 1.0),
         R::Warning => (&[c"SystemFillColorCautionBrush"], 1.0),
+        R::Favorite => (&[], 1.0),
     }
 }
 
@@ -5250,6 +5237,13 @@ fn join_tints(tints: &[Option<day_spec::Ink>]) -> String {
         .map(|t| t.map_or(0, argb).to_string())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+// Menus, commands and segments share a tab-separated wire format. A geometry
+// contains both separators, escaped here and decoded by toolbar_icon in the shim.
+fn encoded_geometry(icon: Option<&day_spec::Icon>) -> String {
+    icon.and_then(|icon| vector_geometry(&icon.0))
+        .map_or_default(|s| s.replace('\n', "\x1f").replace('\t', "\x1e"))
 }
 
 /// A vector NAME's staged XAML geometry (docs/vectors.md), or `None` when the name is not a

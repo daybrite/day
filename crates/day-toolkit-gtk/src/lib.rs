@@ -98,7 +98,7 @@ pub mod ext;
 pub use ext::*;
 /// For external piece renderers that build native chrome of their own (the settings shell's
 /// view switcher): the window's header bar and themed icon names for Day's icon vocabulary.
-pub use toolbar::{header_of, icon_name_for};
+pub use toolbar::header_of;
 
 /// The day-core event sink (node-id keyed).
 type Sink = Rc<dyn Fn(NodeId, Event)>;
@@ -313,14 +313,7 @@ fn apply_button_content(
 ) {
     let ink = BUTTON_INK.with(|m| m.get(btn.as_ptr() as usize));
     let image = match icon {
-        Some(day_spec::Icon::Symbol(sym)) => toolbar::icon_name_for(*sym)
-            .filter(|name| gtk4::IconTheme::for_display(&btn.display()).has_icon(name))
-            .map(gtk4::Image::from_icon_name)
-            .or_else(|| {
-                day_spec::resource::stage_symbol_svg(*sym)
-                    .and_then(|path| tinted_template_icon(&path.to_string_lossy(), ink))
-            }),
-        Some(day_spec::Icon::Image(name)) => tinted_template_icon(name, ink),
+        Some(day_spec::Icon(name)) => tinted_template_icon(name, ink),
         None => None,
     };
     BUTTON_CONTENT.with(|m| {
@@ -2052,9 +2045,7 @@ fn accel_string(s: &day_spec::Shortcut) -> String {
 fn set_menu_icon(mi: &gtk4::gio::MenuItem, icon: Option<&day_spec::Icon>) {
     use gtk4::gio::prelude::*;
     let gicon: Option<gtk4::gio::Icon> = match icon {
-        Some(day_spec::Icon::Symbol(s)) => crate::toolbar::icon_name_for(*s)
-            .map(|n| gtk4::gio::ThemedIcon::new(n).upcast::<gtk4::gio::Icon>()),
-        Some(day_spec::Icon::Image(name)) => day_spec::resource::resolve_vector_svg(name)
+        Some(day_spec::Icon(name)) => day_spec::resource::resolve_vector_svg(name)
             .or_else(|| day_spec::resource::resolve_image_file(name))
             .map(|path| {
                 gtk4::gio::FileIcon::new(&gtk4::gio::File::for_path(path))
@@ -3420,46 +3411,6 @@ fn recolor_pixbuf(pixbuf: &gtk4::gdk_pixbuf::Pixbuf, fr: u8, fg: u8, fb: u8) {
     }
 }
 
-/// Load a bundled template image (black glyph on transparent) and tint it to the current theme's
-/// foreground so it's visible in both light and dark mode — a raw black PNG vanishes on a
-/// dark-mode sidebar or toolbar. Every RGB pixel is recolored to the foreground; the source ALPHA
-/// is kept as the mask, so the glyph's shape and antialiasing survive. Returns a ~20px `GtkImage`
-/// or `None` if the name doesn't resolve / the file can't be decoded. Used by the sidebar rows and
-/// by a toolbar button whose icon is a bundled `Icon::Image` (docs/toolbars.md).
-/// Day's own drawing of a [`Symbol`], tinted to the theme foreground.
-///
-/// The fallback for a symbol the ICON THEME does not have. `view-filter-symbolic` and friends
-/// ship with GNOME and with nothing else, so a GTK app run anywhere but a GNOME desktop drew
-/// toolbar items with no icon at all (docs/toolbars.md). The outline comes from day-spec, so the
-/// shape is the same one every other backend falls back to.
-pub(crate) fn symbol_outline_icon(sym: day_spec::Symbol) -> Option<gtk4::Image> {
-    let svg = sym.outline_svg()?;
-    let stream = gtk4::gio::MemoryInputStream::from_bytes(&gtk4::glib::Bytes::from(svg.as_bytes()));
-    let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_stream_at_scale(
-        &stream,
-        metrics::ICON_PX * 2,
-        metrics::ICON_PX * 2,
-        true,
-        gtk4::gio::Cancellable::NONE,
-    )
-    .ok()?;
-    let pixbuf = if pixbuf.has_alpha() {
-        pixbuf
-    } else {
-        pixbuf.add_alpha(false, 0, 0, 0).ok()?
-    };
-    let (r, g, b) = if adw::StyleManager::default().is_dark() {
-        (0xffu8, 0xffu8, 0xffu8)
-    } else {
-        (0x1au8, 0x1au8, 0x1au8)
-    };
-    recolor_pixbuf(&pixbuf, r, g, b);
-    let texture = gtk4::gdk::Texture::for_pixbuf(&pixbuf);
-    let image = gtk4::Image::from_paintable(Some(&texture));
-    image.set_pixel_size(metrics::ICON_PX);
-    Some(image)
-}
-
 thread_local! {
     /// Each realized list item's current props, by its widget: a patch updates one part and the
     /// item is re-dressed from the whole (docs/list.md "List items").
@@ -3538,12 +3489,9 @@ fn dress_list_item(w: &gtk4::Widget, p: &day_spec::props::ListItemProps) {
         slot.remove(&c);
     }
     let image = match &p.icon {
-        Some(day_spec::Icon::Image(name)) => {
+        Some(day_spec::Icon(name)) => {
             tinted_template_icon(name, p.icon_tint.map(day_spec::Ink::resolved))
         }
-        Some(day_spec::Icon::Symbol(sym)) => symbol_icon_name(*sym)
-            .map(|n| gtk4::Image::from_icon_name(&n))
-            .or_else(|| symbol_outline_icon(*sym)),
         None => None,
     };
     if let Some(img) = &image {
@@ -3959,6 +3907,7 @@ fn role_css(role: day_spec::SystemColor) -> &'static str {
         R::Destructive => pick("var(--destructive-color)", "@destructive_color"),
         R::Success => pick("var(--success-color)", "@success_color"),
         R::Warning => pick("var(--warning-color)", "@warning_color"),
+        R::Favorite => "#ffcc00",
     }
 }
 
@@ -6110,48 +6059,6 @@ fn icon_theme_rescan() {
         let paths: Vec<&std::path::Path> = paths.iter().map(std::path::PathBuf::as_path).collect();
         theme.set_search_path(&paths);
     }
-}
-
-/// A themed icon name for a [`Symbol`]: the running theme's own glyph where it has one, else
-/// Day's outline staged as a symbolic icon (`day-<symbol>-symbolic`) the way
-/// [`vector_icon_name`] stages a bundled vector, so a widget that takes only an icon name (an
-/// `AdwViewStackPage`) draws the same glyph a toolbar button would. `None` where nothing can be
-/// staged (no cache directory, no display).
-#[must_use]
-pub fn symbol_icon_name(sym: day_spec::Symbol) -> Option<String> {
-    if let Some(name) = toolbar::icon_name_for(sym) {
-        return Some(name.to_string());
-    }
-    let svg = sym.outline_svg()?;
-    let dir = symbolic_icon_dir()?;
-    let name = format!("day-{}-symbolic", format!("{sym:?}").to_lowercase());
-    let png = dir.join(format!("{name}.symbolic.png"));
-    if !png.exists() {
-        let px = metrics::ICON_PX * 4;
-        let stream =
-            gtk4::gio::MemoryInputStream::from_bytes(&gtk4::glib::Bytes::from(svg.as_bytes()));
-        let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_stream_at_scale(
-            &stream,
-            px,
-            px,
-            true,
-            gtk4::gio::Cancellable::NONE,
-        )
-        .ok()?;
-        let pixbuf = if pixbuf.has_alpha() {
-            pixbuf
-        } else {
-            pixbuf.add_alpha(false, 0, 0, 0).ok()?
-        };
-        // Black under the alpha, for the same reason `vector_icon_name` recolors.
-        recolor_pixbuf(&pixbuf, 0, 0, 0);
-        pixbuf.savev(&png, "png", &[]).ok()?;
-        icon_theme_rescan();
-    }
-    let display = gtk4::gdk::Display::default()?;
-    gtk4::IconTheme::for_display(&display)
-        .has_icon(&name)
-        .then_some(name)
 }
 
 /// A fully transparent symbolic icon, for a switcher row with no glyph: libadwaita's switcher

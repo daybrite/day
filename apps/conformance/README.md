@@ -90,6 +90,9 @@ return to the original measurements.
 Scheduled and manual CI runs also compare the [same specimen](src/layout_metrics.rs)
 with [SwiftUI](scripts/layout/Reference.swift) on Mac and iPhone and
 [Jetpack Compose](scripts/layout/compose/src/main/java/Reference.kt) on an Android phone.
+On iPhone the fixture also measures a body-size star and the height of a labeled
+switch. SwiftUI measures the distance between the centers of adjacent switches
+so the result includes the row margins. Day measures a section with one switch.
 The runner prints the dimensions and differences in the job log. It reads Day's placed
 frames and the native sample's geometry. It cannot detect paint or clipping errors inside
 those frames.

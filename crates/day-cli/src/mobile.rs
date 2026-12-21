@@ -457,7 +457,7 @@ pub fn xcode_backend_stage_resources() -> Result<(), CliError> {
         .map_err(|e| CliError::usage(format!("day xcode-backend: {e}")))?;
     // Refresh the vector caches (raster + glyph SVGs): cheap and idempotent, and an
     // IDE-initiated build has no earlier `day build` step to have done it.
-    let vectors = crate::resources::prepare_vectors(&project)
+    let vectors = crate::resources::prepare_vectors(&project, "appkit")
         .map_err(|e| CliError::build(format!("day xcode-backend: vectors: {e}")))?;
     // This host builds the appkit bundle, which renders the staged SVGs, so the raster tree it
     // carries is only whatever art could not be reduced to one (docs/vectors.md).

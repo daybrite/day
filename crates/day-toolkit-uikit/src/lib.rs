@@ -1977,7 +1977,7 @@ mod imp {
         action: u64,
         title: Retained<NSString>,
         /// The SF Symbol drawn beside the title.
-        symbol: Option<&'static str>,
+        symbol: Option<day_spec::ImageName>,
     }
 
     define_class!(
@@ -2009,7 +2009,7 @@ mod imp {
             fn activity_image(&self) -> Option<Retained<objc2_ui_kit::UIImage>> {
                 self.ivars()
                     .symbol
-                    .and_then(|name| objc2_ui_kit::UIImage::systemImageNamed(&NSString::from_str(name)))
+                    .as_ref().and_then(|name| load_bundled_uiimage(name.as_str()))
             }
 
             #[unsafe(method(canPerformWithActivityItems:))]
@@ -2049,7 +2049,7 @@ mod imp {
             let this = Self::alloc(mtm()).set_ivars(ShareActivityIvars {
                 action: action.id,
                 title: NSString::from_str(&action.title),
-                symbol: action.symbol.map(day_spec::sf_symbol_name),
+                symbol: action.symbol.clone(),
             });
             // SAFETY: `init` is UIActivity's designated initializer.
             unsafe { msg_send![super(this), init] }
@@ -4195,6 +4195,16 @@ mod imp {
         static NATIVE_ROW: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) };
     }
 
+    fn measured_row() -> (f64, f64) {
+        NATIVE_ROW.with(|r| {
+            r.get().unwrap_or_else(|| {
+                let measured = native_row();
+                r.set(Some(measured));
+                measured
+            })
+        })
+    }
+
     /// A stock `UITableViewCell` with one line of its default content configuration: its top
     /// margin and the height UIKit fits it to, which is the row a native list shows.
     fn native_row() -> (f64, f64) {
@@ -4216,7 +4226,9 @@ mod imp {
             let _: () = msg_send![&*cell, setContentConfiguration: &*config];
             let margins: objc2_ui_kit::NSDirectionalEdgeInsets =
                 msg_send![&*config, directionalLayoutMargins];
+            // Fit the content. Fitting the outer cell also counts the separator.
             let size = cell
+                .contentView()
                 .systemLayoutSizeFittingSize_withHorizontalFittingPriority_verticalFittingPriority(
                     CGSize::new(375.0, 0.0),
                     1000.0,
@@ -5851,30 +5863,11 @@ mod imp {
         }
     }
 
-    /// Build a single `UIAction`; `handler` runs on the main thread when chosen.
-    /// The item's glyph: an SF Symbol for a standard symbol (the shared Apple table), or a
-    /// bundled image for an app's own vocabulary — the staged vector first, exactly as every
-    /// other image channel resolves (docs/vectors.md).
     fn menu_image(icon: Option<&day_spec::Icon>) -> Option<Retained<objc2_ui_kit::UIImage>> {
-        match icon? {
-            day_spec::Icon::Symbol(s) => {
-                let name = day_spec::sf_symbol_name(*s);
-                (!name.is_empty())
-                    .then(|| objc2_ui_kit::UIImage::systemImageNamed(&NSString::from_str(name)))
-                    .flatten()
-            }
-            // The asset catalog first (an app's vectors and images are staged there, and a
-            // file path only exists in a `day launch` tree), then the loose-file fallbacks.
-            day_spec::Icon::Image(name) => load_bundled_uiimage(name).or_else(|| {
-                let path = day_spec::resource::resolve_vector_svg(name)
-                    .or_else(|| day_spec::resource::resolve_image_file(name))?;
-                objc2_ui_kit::UIImage::imageWithContentsOfFile(&NSString::from_str(
-                    &path.to_string_lossy(),
-                ))
-            }),
-        }
+        load_bundled_uiimage(&icon?.0)
     }
 
+    /// Build a single `UIAction`; `handler` runs on the main thread when chosen.
     fn ui_action(
         mtm: MainThreadMarker,
         title: &str,
@@ -10403,17 +10396,17 @@ mod imp {
         objc2_foundation::NSBundle::bundleWithURL(&url)
     }
 
-    /// The SF Symbol a standard symbol's image name (`day_symbol_*`) stands for, or `None` for
-    /// any other name.
-    fn symbol_uiimage(name: &str) -> Option<Retained<objc2_ui_kit::UIImage>> {
-        let sym = day_spec::Symbol::from_image_name(name)?;
-        objc2_ui_kit::UIImage::systemImageNamed(&NSString::from_str(day_spec::sf_symbol_name(sym)))
+    /// Inline images, buttons, menus and tab icons share the same lookup,
+    /// including when a reactive source is replaced.
+    fn load_bundled_uiimage(name: &str) -> Option<Retained<objc2_ui_kit::UIImage>> {
+        day_spec::resource::resolve_apple_image(
+            name,
+            |symbol| objc2_ui_kit::UIImage::systemImageNamed(&NSString::from_str(symbol)),
+            load_uiimage_asset,
+        )
     }
 
-    fn load_bundled_uiimage(name: &str) -> Option<Retained<objc2_ui_kit::UIImage>> {
-        if let Some(img) = symbol_uiimage(name) {
-            return Some(img);
-        }
+    fn load_uiimage_asset(name: &str) -> Option<Retained<objc2_ui_kit::UIImage>> {
         let nsname = NSString::from_str(name);
         if let Some(day_bundle) = day_pieces_bundle()
             && let Some(img) =
@@ -10425,14 +10418,10 @@ mod imp {
         {
             return Some(img);
         }
-        if let Some(path) = day_spec::resource::resolve_image_file(name)
-            && let Some(img) = objc2_ui_kit::UIImage::imageWithContentsOfFile(&NSString::from_str(
-                &path.to_string_lossy(),
-            ))
-        {
-            return Some(img);
-        }
-        None
+        // A loose image or staged vector in a development tree.
+        let path = day_spec::resource::resolve_image_file(name)
+            .or_else(|| day_spec::resource::resolve_vector_svg(name))?;
+        objc2_ui_kit::UIImage::imageWithContentsOfFile(&NSString::from_str(&path.to_string_lossy()))
     }
 
     /// Resolve nav glyph names to template images once per rebuild (docs/navigation.md).
@@ -11609,6 +11598,7 @@ mod imp {
                 vertical: objc2_ui_kit::UILayoutPriority,
             ) -> CGSize {
                 let measured = day_spec::ffi_guard::contain(None, || {
+                    use objc2_ui_kit::UITraitEnvironment as _;
                     let data = self.list_data()?;
                     // A supplementary row sizes to its content in a uniform list too
                     // (docs/list.md "Header, footer and empty state").
@@ -11624,7 +11614,11 @@ mod imp {
                         (source.layout_cell)(cell, width);
                     }
                     let height = (source.cell_height)(cell);
-                    (height > 0.0).then_some(CGSize::new(target.width, height))
+                    // Fractional device pixels blur the separator and accumulate
+                    // down the table. Round the fitted height up to a display pixel.
+                    // SAFETY: the cell is live and UIKit is fitting it on the main thread.
+                    let scale = unsafe { self.traitCollection().displayScale() }.max(1.);
+                    (height > 0.0).then_some(CGSize::new(target.width, (height * scale).ceil() / scale))
                 });
                 match measured {
                     Some(size) => size,
@@ -11656,29 +11650,37 @@ mod imp {
     }
 
     impl DayListCell {
-        /// The list data a cell's table answers to, found by walking up to the table.
-        fn list_data(&self) -> Option<Retained<DayListData>> {
+        fn owning_table(&self) -> Option<Retained<objc2_ui_kit::UITableView>> {
             let mut cur = self.superview();
             while let Some(v) = cur {
                 cur = v.superview();
                 if let Ok(table) = v.downcast::<objc2_ui_kit::UITableView>() {
-                    return LIST_STATE
-                        .with(|m| {
-                            m.borrow()
-                                .get(&(Retained::as_ptr(&table) as usize))
-                                .cloned()
-                        })
-                        .map(|(_, data)| data);
+                    return Some(table);
                 }
             }
             None
         }
 
+        fn list_data(&self) -> Option<Retained<DayListData>> {
+            let table = self.owning_table()?;
+            LIST_STATE
+                .with(|m| {
+                    m.borrow()
+                        .get(&(Retained::as_ptr(&table) as usize))
+                        .cloned()
+                })
+                .map(|(_, data)| data)
+        }
+
         /// Whether this cell holds a supplementary row: those cells are queued under their own
         /// reuse identifier, so a cell never changes kind.
         fn is_supplement(&self) -> bool {
-            self.reuseIdentifier()
-                .is_some_and(|ident| ident.to_string() == LIST_SUPPLEMENT_CELL)
+            self.reuseIdentifier().is_some_and(|ident| {
+                matches!(
+                    ident.to_string().as_str(),
+                    LIST_SUPPLEMENT_CELL | LIST_STATIC_CELL
+                )
+            })
         }
 
         fn new(
@@ -11708,12 +11710,14 @@ mod imp {
                 // way UIKit hides a single row's separator. The separator above belongs to the
                 // row before and stays.
                 this.setSelectionStyle(objc2_ui_kit::UITableViewCellSelectionStyle::None);
-                this.setSeparatorInset(UIEdgeInsets {
-                    top: 0.0,
-                    left: SEPARATOR_OFF,
-                    bottom: 0.0,
-                    right: 0.0,
-                });
+                if ident.to_string() == LIST_SUPPLEMENT_CELL {
+                    this.setSeparatorInset(UIEdgeInsets {
+                        top: 0.0,
+                        left: SEPARATOR_OFF,
+                        bottom: 0.0,
+                        right: 0.0,
+                    });
+                }
             }
             this.ivars()
                 .content
@@ -11871,6 +11875,7 @@ mod imp {
     /// The reuse identifier of a supplementary row's cell (docs/list.md "Header, footer and
     /// empty state"): its own queue, so a cell's chrome is set once, at creation.
     const LIST_SUPPLEMENT_CELL: &str = "day.supplement";
+    const LIST_STATIC_CELL: &str = "day.static";
     /// A separator inset wider than any screen, which hides one cell's separator.
     const SEPARATOR_OFF: CGFloat = 100_000.0;
     /// The most sequential deltas a splice folds into one animated batch; past it the table
@@ -12196,7 +12201,12 @@ mod imp {
                 let source_row = self.source_row(index_path);
                 let row = source_row.unwrap_or_else(|| self.display_of(index_path));
                 let ident = NSString::from_str(if self.is_supplement(row) {
-                    LIST_SUPPLEMENT_CELL
+                    let is_static = self.ivars().source.borrow().as_ref().and_then(|s| s.is_static_row.clone());
+                    if is_static.is_some_and(|f| day_spec::ffi_guard::contain(false, || f(row))) {
+                        LIST_STATIC_CELL
+                    } else {
+                        LIST_SUPPLEMENT_CELL
+                    }
                 } else {
                     LIST_ITEM_CELL
                 });
@@ -13338,10 +13348,10 @@ mod imp {
             // The glyph, where one is declared — UIKit shows it in place of the title on
             // standard-height rows (the title stays the accessibility name), the same
             // wordless idiom the delete affordance uses.
-            if let Some(sym) = a.symbol
-                && let Some(img) = objc2_ui_kit::UIImage::systemImageNamed(&NSString::from_str(
-                    day_spec::sf_symbol_name(sym),
-                ))
+            if let Some(img) = a
+                .symbol
+                .as_ref()
+                .and_then(|s| load_bundled_uiimage(s.as_str()))
             {
                 action.setImage(Some(&img));
             }
@@ -14508,12 +14518,14 @@ mod imp {
         let icon_only = content.icon_only;
         let icon_tint = content.icon_tint;
         let image = menu_image(icon).map(|image| {
-            let image = if matches!(icon, Some(day_spec::Icon::Image(_))) {
+            // Keep SF Symbols scalable even when supplied via a vector's .symbol().
+            // SAFETY: the image was resolved on the main thread and is retained here.
+            let image = if unsafe { image.isSymbolImage() } {
+                image
+            } else {
                 image
                     .imageByPreparingThumbnailOfSize(CGSize::new(20.0, 20.0))
                     .unwrap_or(image)
-            } else {
-                image
             };
             match icon_tint {
                 // A separate glyph ink needs an original image. While disabled,
@@ -14788,6 +14800,7 @@ mod imp {
             R::Destructive => UIColor::systemRedColor(),
             R::Success => UIColor::systemGreenColor(),
             R::Warning => UIColor::systemOrangeColor(),
+            R::Favorite => UIColor::systemYellowColor(),
         }
     }
 
@@ -15747,33 +15760,7 @@ mod imp {
         source: &day_spec::ImageSource,
     ) -> Option<Retained<objc2_ui_kit::UIImage>> {
         match source {
-            day_spec::ImageSource::Named(named) => {
-                if let Some(img) = symbol_uiimage(named) {
-                    return Some(img);
-                }
-                let name = NSString::from_str(named);
-                // Processed image (§18.3): load by name from the DayPieces `Assets.car` — the
-                // SwiftPM `.process` catalog compiled by actool into DayPieces_DayPieces.bundle.
-                let main = objc2_foundation::NSBundle::mainBundle();
-                let bname = NSString::from_str("DayPieces_DayPieces");
-                let bext = NSString::from_str("bundle");
-                if let Some(url) = main.URLForResource_withExtension(Some(&bname), Some(&bext))
-                    && let Some(day_bundle) = objc2_foundation::NSBundle::bundleWithURL(&url)
-                    && let Some(img) =
-                        objc2_ui_kit::UIImage::imageNamed_inBundle_compatibleWithTraitCollection(
-                            &name,
-                            Some(&day_bundle),
-                            None,
-                        )
-                {
-                    return Some(img);
-                }
-                // Fallback: a loose file staged in the bundle (assets/ or images/), or dev.
-                let path = day_spec::resource::resolve_image_file(named)?;
-                objc2_ui_kit::UIImage::imageWithContentsOfFile(&NSString::from_str(
-                    &path.to_string_lossy(),
-                ))
-            }
+            day_spec::ImageSource::Named(named) => load_bundled_uiimage(named),
             // Bytes the app already holds — a download, a picked file, a paste — with no staged
             // resource behind them.
             day_spec::ImageSource::Bytes(bytes) => {
@@ -18534,6 +18521,13 @@ mod imp {
                         return placeholder_view(kind);
                     };
                     let iv = objc2_ui_kit::UIImageView::new(mtm);
+                    if let Some(style) = p.symbol_font.and_then(crate::metrics::text_style) {
+                        let config =
+                            objc2_ui_kit::UIImageSymbolConfiguration::configurationWithTextStyle(
+                                style,
+                            );
+                        iv.setPreferredSymbolConfiguration(Some(&config));
+                    }
                     // Scaling (§18.3): AspectFit / AspectFill (crop, clipped) / ScaleToFill.
                     let mode = match p.content_mode {
                         ContentMode::Fit => objc2_ui_kit::UIViewContentMode::ScaleAspectFit,
@@ -20193,6 +20187,10 @@ mod imp {
                     let s = h.sizeThatFits(CGSize::new(w, 1.0e6));
                     Size::new(s.width.min(w), s.height)
                 }
+                kinds::TOGGLE if h.downcast_ref::<UISwitch>().is_some() => {
+                    let size = h.intrinsicContentSize();
+                    Size::new(size.width, size.height)
+                }
                 kinds::BUTTON | kinds::TOGGLE => {
                     let size = fit(1.0e6, 1.0e6);
                     if kind == kinds::BUTTON
@@ -20313,6 +20311,13 @@ mod imp {
                 CGPoint::new(frame.origin.x, frame.origin.y),
                 CGSize::new(frame.size.width, frame.size.height),
             );
+            // UISwitch's alignment rect excludes the visual overhang. Its
+            // intrinsic size describes that rect, not the rendered frame.
+            let f = if h.downcast_ref::<UISwitch>().is_some() {
+                h.frameForAlignmentRect(f)
+            } else {
+                f
+            };
             let v = h;
             animate_channel(h, Channel::Frame, anim, || {
                 // `frame` is undefined under a transform (`set_transform`): setting it fits the
@@ -20427,21 +20432,38 @@ mod imp {
                 }
                 .max(0.);
             }
+            if target.is_some() && os_at_least(26) {
+                // Modern plain lists retain the system margin at the far edge.
+                // Inset-grouped cells already end at the card's edge.
+                if let Some(table) = cell.owning_table()
+                    && table.style() == objc2_ui_kit::UITableViewStyle::Plain
+                {
+                    let sides = table.layoutMargins();
+                    insets.right = if rtl { sides.left } else { sides.right };
+                }
+            }
             if cell.separatorInset() != insets {
                 cell.setSeparatorInset(insets);
             }
         }
 
-        fn set_section_separators(&mut self, card: &Handle, left: f64, width: f64, ys: &[f64]) {
+        fn set_section_separators(&mut self, card: &Handle, lines: &[Rect]) {
+            use objc2_ui_kit::UITraitEnvironment as _;
             // Reuse the card's decoration views across layout passes. Never change
             // the Day tree or a row's scope while placing a dynamic group.
             let key = ptr_of(card);
             let mut rules = SECTION_RULES.with(|m| m.take(key)).unwrap_or_default();
-            for stale in rules.drain(ys.len().min(rules.len())..) {
+            for stale in rules.drain(lines.len().min(rules.len())..) {
                 stale.removeFromSuperview();
             }
-            let scale = card.contentScaleFactor().max(1.);
-            for (index, &y) in ys.iter().enumerate() {
+            // SAFETY: query the active display of the live card on the main thread.
+            let scale = unsafe { card.traitCollection().displayScale() }.max(1.);
+            let thickness = if os_at_least(26) {
+                1.
+            } else {
+                divider_thickness(card)
+            };
+            for (index, line) in lines.iter().enumerate() {
                 if index == rules.len() {
                     let rule = UIView::new(mtm());
                     rule.setBackgroundColor(Some(&UIColor::separatorColor()));
@@ -20450,8 +20472,11 @@ mod imp {
                     rules.push(rule);
                 }
                 rules[index].setFrame(CGRect::new(
-                    CGPoint::new(left, (y * scale).round() / scale),
-                    CGSize::new(width, 1. / scale),
+                    CGPoint::new(
+                        line.origin.x,
+                        (line.origin.y * scale).round() / scale - thickness,
+                    ),
+                    CGSize::new(line.size.width, thickness),
                 ));
             }
             if !rules.is_empty() {
@@ -20460,16 +20485,12 @@ mod imp {
         }
 
         fn grouped_row_metrics(&mut self) -> day_spec::RowMetrics {
-            let (vertical, height) = NATIVE_ROW.with(|r| {
-                r.get().unwrap_or_else(|| {
-                    let measured = native_row();
-                    r.set(Some(measured));
-                    measured
-                })
-            });
             let mut row = self.metrics().form.grouped_row;
-            row.insets.top = vertical;
-            row.insets.bottom = vertical;
+            let (vertical, height) = measured_row();
+            if os_at_least(26) {
+                row.insets.top = vertical;
+                row.insets.bottom = vertical;
+            }
             row.min_height = height;
             row
         }
@@ -20487,7 +20508,11 @@ mod imp {
                 return self.metrics().list_row;
             };
             let sides = table.layoutMargins();
-            let mut row = self.grouped_row_metrics();
+            let mut row = self.metrics().list_row;
+            let (vertical, height) = measured_row();
+            row.insets.top = vertical;
+            row.insets.bottom = vertical;
+            row.min_height = height;
             // An inset-grouped table can report zero side margins inside a
             // navigation page. Its own default separator still tracks the
             // width-dependent content inset. Individual cell anchors never

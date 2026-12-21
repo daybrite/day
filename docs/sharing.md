@@ -18,8 +18,8 @@ permissions belong to the operating system.
 ```rust
 Share::url(page.url())
     .title(page.title())
-    .action(share_action(res::str::add_bookmark()).symbol(Symbol::Bookmark).action(add_bookmark))
-    .action(share_action(res::str::find_on_page()).symbol(Symbol::Search).action(open_find))
+    .action(share_action(res::str::add_bookmark()).symbol(res::vectors::bookmark.symbol()).action(add_bookmark))
+    .action(share_action(res::str::find_on_page()).symbol(res::vectors::magnifyingglass.symbol()).action(open_find))
     .anchor(id!(share))
     .present();
 ```

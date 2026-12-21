@@ -91,7 +91,7 @@ pub(crate) fn item_list() -> impl Piece {
         let id = scene.key_at(row);
         id.map(|id| {
             swipe_action(done_label(id))
-                .symbol(Symbol::Check)
+                .symbol(res::vectors::checkmark.symbol())
                 .action(move || scene.toggle_done(id))
         })
         .into_iter()
@@ -112,7 +112,7 @@ pub(crate) fn item_list() -> impl Piece {
     .searchable(Search::new(scene.query).prompt(res::str::search_items()))
     .toolbar(
         toolbar_button(day::id!(tb_add), res::str::cmd_add())
-            .icon(Symbol::Add)
+            .icon(res::vectors::plus.symbol())
             .tooltip(res::str::cmd_add())
             .placement(ToolbarPlacement::Primary)
             .action(move || scene.new_item()),
@@ -162,7 +162,7 @@ pub(crate) fn editor() -> impl Piece {
     .grow(Dimension::Both)
     .toolbar(
         toolbar_button(day::id!(tb_delete), res::str::cmd_delete())
-            .icon(Symbol::Delete)
+            .icon(res::vectors::trash.symbol())
             .tooltip(res::str::cmd_delete())
             .enabled(move || scene.selected.get().is_some())
             .action(move || scene.delete_selected()),

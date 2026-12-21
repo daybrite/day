@@ -6,7 +6,7 @@ use crate::prelude::*;
 use day_core::{BuildCx, Flex, RNode, with_tree};
 use day_reactive::{AnyBinding, bind_seeded};
 use day_spec::controls::disclosure::{DisclosurePatch, DisclosureProps, GROUP_KIND, KIND};
-use day_spec::{Cap, Event, Support, Symbol};
+use day_spec::{Cap, Event, Support};
 
 /// A titled group whose body is built on expansion and disposed on collapse.
 /// Keep values needed across collapses in the enclosing scope.
@@ -110,9 +110,9 @@ impl<P: Piece, F: Fn() -> P + 'static> Piece for DisclosureGroup<F> {
                     .plain()
                     .icon(move || {
                         if expanded.get() {
-                            Symbol::Down
+                            day_spec::controls::vectors::chevron_down.symbol()
                         } else {
-                            Symbol::Forward
+                            day_spec::controls::vectors::chevron_forward.symbol()
                         }
                     })
                     .action(move || expanded.write_commit(!expanded.get_untracked()))

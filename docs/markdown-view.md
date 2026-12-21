@@ -26,7 +26,7 @@ markdown(reply)
     .selectable_text()
     .code_accessory(move |code| {
         button(res::str::copy())
-            .icon(Symbol::Copy)
+            .icon(res::vectors::doc_on_doc.symbol())
             .icon_only()
             .plain()
             .action(move || {
@@ -105,7 +105,7 @@ to link:
 ```rust
 markdown(reply).code_accessory(|code| {
     button(res::str::copy())
-        .icon(Symbol::Copy)
+        .icon(res::vectors::doc_on_doc.symbol())
         .icon_only()
         .plain()
         .action(move || {

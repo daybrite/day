@@ -79,24 +79,43 @@ impl RowLabel {
 /// ))
 /// ```
 pub fn form<C: PieceSeq + 'static>(sections: C) -> Form<C> {
-    Form { sections }
+    Form {
+        sections,
+        inset: false,
+    }
 }
 
 /// A whole form, created by [`form`]: the shared label column wrapped around a vertical run
 /// of [`section`]s.
+#[must_use]
 pub struct Form<C: PieceSeq> {
     sections: C,
+    inset: bool,
+}
+
+impl<C: PieceSeq> Form<C> {
+    /// Use the platform's page margins around this form. Use this once at
+    /// the scroll-content edge, with no additional outer padding.
+    pub fn inset(mut self) -> Self {
+        self.inset = true;
+        self
+    }
 }
 
 impl<C: PieceSeq + 'static> Piece for Form<C> {
     fn build(self, cx: &mut BuildCx) -> RNode {
         // The shared column is created here, per form, so two forms on one page align
         // independently and a form rebuilt by a `when` arm starts from a fresh column.
-        let gap = cx.metrics().form.section_gap;
-        with_environment(FormLabelColumn(Rc::new(Cell::new(0.0))), move || {
+        let metrics = cx.metrics().form;
+        let gap = metrics.section_gap;
+        let form = with_environment(FormLabelColumn(Rc::new(Cell::new(0.0))), move || {
             column(self.sections).spacing(gap).align(HAlign::Leading)
-        })
-        .build(cx)
+        });
+        if self.inset {
+            form.padding(metrics.page_insets).build(cx)
+        } else {
+            form.build(cx)
+        }
     }
 }
 
@@ -124,7 +143,7 @@ pub fn section<C: PieceSeq + 'static>(children: C) -> FormSection<C> {
 
 #[day_macros::builder(FormSectionBuilder)]
 impl<C: PieceSeq + 'static> FormSection<C> {
-    /// The section header, shown above the card in the footnote style.
+    /// The section header, using the toolkit’s grouped heading style.
     pub fn title<M>(mut self, t: impl IntoText<M>) -> Self {
         self.title = Some(t.into_text());
         self
@@ -159,6 +178,7 @@ impl<C: PieceSeq + 'static> Piece for FormSection<C> {
                 },
                 layout,
                 Flex {
+                    form_section: grouped,
                     grow_w: true,
                     ..Default::default()
                 },
@@ -166,7 +186,7 @@ impl<C: PieceSeq + 'static> Piece for FormSection<C> {
             );
             if grouped {
                 cx.under(node, |cx| {
-                    with_environment(InListRows, move || {
+                    with_environment(InListRows::Section, move || {
                         day_core::piece_fn(move |cx| {
                             children.build_each(cx);
                             cx.parent()
@@ -198,13 +218,20 @@ impl<C: PieceSeq + 'static> Piece for FormSection<C> {
         } else {
             day_spec::Insets::horizontal(metrics.footer_inset)
         };
-        let header = |t| {
-            let title = note(t);
-            if grouped {
-                title.secondary().padding(note_insets).any()
-            } else {
-                title.any()
+        let header = |t: TextSource| {
+            if !grouped {
+                return note(t).any();
             }
+            let title = match metrics.heading {
+                day_spec::SectionHeading::Footnote => note(t),
+                day_spec::SectionHeading::UppercaseFootnote => {
+                    label(move || t.resolve().to_uppercase()).font(Font::Footnote)
+                }
+                day_spec::SectionHeading::Headline => Label::from_source(t)
+                    .font(Font::Headline)
+                    .weight(day_spec::FontWeight::Semibold),
+            };
+            title.secondary().padding(note_insets).any()
         };
         match (self.title, self.footer) {
             (None, None) => card.build(cx),
@@ -237,7 +264,10 @@ fn list_rows() -> bool {
 /// Marks the rows of a grouped list ([`list_rows`]): the list gives each row its height and
 /// its insets, so a [`labeled`] row inside keeps to its content.
 #[derive(Clone)]
-struct InListRows;
+pub(crate) enum InListRows {
+    Section,
+    List,
+}
 
 /// Transparent groups can add, reorder or remove rows after the section was built.
 /// The card draws the rules at layout time so no editor has to be rebuilt.
@@ -263,7 +293,7 @@ impl day_core::Layout for SectionRowsLayout {
         for row in visible {
             let s = cx.measure_child(row, Proposal::new(inner, None));
             width = width.max(s.width + (inset.leading + inset.trailing));
-            height += section_height(metrics, s.height);
+            height += section_height(CellMetrics(metrics).for_child(cx, row), s.height);
         }
         Size::new(p.width.unwrap_or(width).max(width), height)
     }
@@ -276,11 +306,16 @@ impl day_core::Layout for SectionRowsLayout {
         let mut visible = Vec::new();
         StackLayout::flatten(cx, children, &mut visible);
         let mut rules = Vec::with_capacity(visible.len().saturating_sub(1));
+        let mut previous = None;
         for row in visible {
             let s = cx.measure_child(row, Proposal::new(Some(inner), None));
-            let h = section_height(metrics, s.height);
-            if y > 0. && h > 0. {
-                rules.push(y);
+            let m = CellMetrics(metrics).for_child(cx, row);
+            let inset = m.insets;
+            let h = section_height(m, s.height);
+            if h > 0.
+                && let Some(above) = previous.replace(row)
+            {
+                rules.push((above, y));
             }
             let cw = if cx.flex_of(row).grow_w {
                 inner
@@ -321,6 +356,82 @@ impl day_core::Layout for SectionCardLayout {
     }
 }
 
+/// A leading symbol and a label or labeled control. The symbol occupies
+/// the toolkit's accessory column and separators follow the content.
+pub fn symbol_label(name: impl Into<day_spec::ImageName>, content: impl Piece) -> impl Piece {
+    let name = name.into();
+    piece_fn(move |cx| {
+        let metrics = cx.metrics().form;
+        let style = if list_rows() {
+            Font::Title2
+        } else {
+            Font::Body
+        };
+        let glyph = image(name)
+            .symbol_font(style)
+            .tint(day_spec::SystemColor::Accent)
+            .decorative();
+        let grouped = matches!(environment::<InListRows>(), Some(InListRows::Section));
+        let icon = piece_fn(move |cx| {
+            let node = cx.layout_only(
+                Rc::new(SymbolSlot {
+                    width: (metrics.symbol_indent - metrics.symbol_gap).max(0.),
+                    max_width: metrics.symbol_indent,
+                    grouped,
+                }),
+                Flex::default(),
+                Boundary::No,
+            );
+            cx.under(node, |cx| {
+                glyph.build(cx);
+            });
+            node
+        });
+        row((icon, content.separator_anchor()))
+            .spacing(metrics.symbol_gap)
+            .grow(Dimension::Width)
+            .build(cx)
+    })
+}
+
+// An accessory is centered in the entire row. It can use the vertical
+// margins beside a single line of text. Outside a section it must reserve
+// its full height. A layout-only slot keeps the native image's real bounds.
+struct SymbolSlot {
+    width: f64,
+    max_width: f64,
+    grouped: bool,
+}
+
+impl day_core::Layout for SymbolSlot {
+    fn measure(&self, cx: &mut dyn LayoutOps, children: &[RNode], _: Proposal) -> Size {
+        let size = cx.measure_child(children[0], Proposal::UNCONSTRAINED);
+        let allowance = if self.grouped {
+            let inset = cx.grouped_row_metrics().insets;
+            2. * inset.top.min(inset.bottom)
+        } else {
+            0.
+        };
+        Size::new(self.width, (size.height - allowance).max(0.))
+    }
+    fn place(&self, cx: &mut dyn LayoutOps, children: &[RNode], bounds: Rect) {
+        let glyph = children[0];
+        let size = cx.measure_child(glyph, Proposal::UNCONSTRAINED);
+        // Wider glyphs (e.g. a palette) can extend into the adjacent gap
+        // without moving the caption or losing their optical center.
+        let w = size.width.min(self.max_width);
+        cx.place_child(
+            glyph,
+            Rect::new(
+                (bounds.size.width - w) * 0.5,
+                (bounds.size.height - size.height) * 0.5,
+                w,
+                size.height,
+            ),
+        );
+    }
+}
+
 /// A form row: `label` sits in the form-wide aligned label column (right-aligned, vertically
 /// centered), `control` beside it. Outside a [`form`] the label column is just this row's own
 /// label width. A control with `.grow(Dimension::Both)` stretches to the row's remaining width.
@@ -349,11 +460,12 @@ impl<P: Piece> Piece for Labeled<P> {
         let native = |cap| day_core::capability(cap) == day_spec::Support::Native;
         let field_label = native(day_spec::Cap::FieldLabel);
         let metrics = &cx.metrics().form;
+        let group = environment::<InListRows>();
         let arrangement = if native(day_spec::Cap::FormTrailing) {
             RowArrangement::Trailing {
                 stack_growing: field_label,
                 // Only the enclosing grouped section applies a native row minimum.
-                min_height: if environment::<InListRows>().is_some() {
+                min_height: if matches!(group, Some(InListRows::Section)) {
                     0.0
                 } else {
                     metrics.trailing_min_height
@@ -397,6 +509,17 @@ impl<P: Piece> Piece for Labeled<P> {
             } else {
                 let _ = Label::from_source(text).build(cx);
                 let ctl = control.build(cx);
+                if group.is_some()
+                    && metrics.switch_row != day_spec::SwitchRowHeight::Content
+                    && matches!(arrangement, RowArrangement::Trailing { .. })
+                {
+                    with_tree(|tree| {
+                        if tree.node_kind(tree.element_target(ctl)) == Some(kinds::TOGGLE) {
+                            shape.set(RowShape::Switch);
+                            tree.set_whole_row(node);
+                        }
+                    });
+                }
                 name_control(ctl, &a11y_text);
             }
         });
@@ -449,6 +572,8 @@ enum RowArrangement {
 #[derive(Clone, Copy, PartialEq)]
 enum RowShape {
     LabelThenControl,
+    /// A trailing switch shares the row's margins with the label.
+    Switch,
     /// Built control first, on a toolkit whose fields may take the label (`Cap::FieldLabel`).
     ControlThenLabel,
     /// The control took the label as its own: it is the row.
@@ -466,7 +591,9 @@ impl LabeledLayout {
     /// The row's label, when it draws one, and its control.
     fn parts(&self, children: &[RNode]) -> Option<(Option<RNode>, RNode)> {
         match self.shape.get() {
-            RowShape::LabelThenControl => Some((Some(*children.first()?), *children.get(1)?)),
+            RowShape::LabelThenControl | RowShape::Switch => {
+                Some((Some(*children.first()?), *children.get(1)?))
+            }
             RowShape::ControlThenLabel => Some((Some(*children.get(1)?), *children.first()?)),
             RowShape::ControlAlone => Some((None, *children.first()?)),
         }
@@ -501,7 +628,28 @@ impl LabeledLayout {
         } else {
             natural
         };
-        Some((ls, cs, ls.height.max(cs.height).max(min_height)))
+        let height = if self.shape.get() == RowShape::Switch {
+            let row = cx.grouped_row_metrics();
+            let floor = self.metrics.trailing_min_height;
+            // A switch is an accessory. The text takes the vertical insets, and
+            // the control sits centered in the space the text and minimum leave.
+            match self.metrics.switch_row {
+                day_spec::SwitchRowHeight::TouchTarget
+                    if ls.height <= natural.height && ls.height <= floor =>
+                {
+                    floor.max(cs.height)
+                }
+                day_spec::SwitchRowHeight::Native => {
+                    section_height(row, ls.height).max(floor).max(cs.height)
+                }
+                _ => (ls.height + row.insets.top + row.insets.bottom)
+                    .max(floor)
+                    .max(cs.height),
+            }
+        } else {
+            ls.height.max(cs.height).max(min_height)
+        };
+        Some((ls, cs, height))
     }
 
     /// Whether a control that stretches goes under its label whatever the width.

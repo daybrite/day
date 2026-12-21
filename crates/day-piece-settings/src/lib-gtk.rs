@@ -2196,8 +2196,7 @@ impl Piece for Shell {
                 .as_ref()
                 .map(|build| b.slot(SlotKind::Fill, Some(build()), None, None));
             let icon = match &g.icon {
-                Some(GroupIcon::Symbol(s)) => day_toolkit_gtk::symbol_icon_name(*s),
-                Some(GroupIcon::Image(n)) => day_toolkit_gtk::vector_icon_name(n.as_str()),
+                Some(n) => day_toolkit_gtk::vector_icon_name(n.as_str()),
                 None => None,
             };
             b.text(&g.title, DynText::PageTitle(g.id.to_string()));

@@ -372,9 +372,8 @@ impl PanelView {
         let label = NSString::from_str(&title);
         let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), &id);
         let image = match &icon {
-            Some(GroupIcon::Symbol(s)) => day_toolkit_appkit::toolbar_image(&Icon::Symbol(*s), &title, mtm),
-            Some(GroupIcon::Image(name)) => {
-                day_toolkit_appkit::toolbar_image(&Icon::Image(name.as_str().to_owned()), &title, mtm)
+            Some(name) => {
+                day_toolkit_appkit::toolbar_image(&Icon(name.as_str().to_owned()), &title, mtm)
             }
             None => None,
         };

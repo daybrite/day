@@ -1466,23 +1466,11 @@ fn entry_row(e: &RootEntry, card: CardPos, about: bool) -> AnyPiece {
     row.card = Some(card);
     let open = e.open.clone();
     row.activate = Some(Rc::new(move || open()));
-    row.leading = e.icon.as_ref().map(|icon| match icon {
-        // The app icon as authored, a group's vector in the label color; a standard glyph
-        // draws through the one piece that renders a `Symbol` on every toolkit.
-        GroupIcon::Image(name) if about => image(name.clone())
-            .frame(ABOUT_ICON, ABOUT_ICON)
-            .corner_radius(ABOUT_ICON / 5.0)
-            .any(),
-        GroupIcon::Image(name) => image(name.clone()).template().frame(ICON, ICON).any(),
-        GroupIcon::Symbol(sym) => {
-            let open = e.open.clone();
-            button("")
-                .icon(*sym)
-                .icon_only()
-                .plain()
-                .action(move || open())
-                .frame(ICON, ICON)
-                .any()
+    row.leading = e.icon.as_ref().map(|icon| {
+        if about {
+            image(icon.clone()).frame(ABOUT_ICON, ABOUT_ICON).corner_radius(ABOUT_ICON / 5.0).any()
+        } else {
+            image(icon.clone()).template().frame(ICON, ICON).any()
         }
     });
     let id = if about {

@@ -39,6 +39,7 @@
   --day-destructive: #ff3b30;
   --day-success: #34c759;
   --day-warning: #ff9500;
+  --day-favorite: #ffcc00;
 
   /* Appearance toggles for an ink's light/dark pair on engines without `light-dark()`
      (day-toolkit-dom `pair_css`): `var(--day-if-light, L) var(--day-if-dark, D)` takes the
@@ -56,6 +57,7 @@ html.dark {
   --day-destructive: #ff453a;
   --day-success: #30d158;
   --day-warning: #ff9f0a;
+  --day-favorite: #ffd60a;
   --day-if-light: ;
   --day-if-dark: initial;
 

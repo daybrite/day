@@ -107,14 +107,38 @@ fn layout_metrics_round_trip() -> Case {
 
 #[cfg(any(target_os = "ios", target_os = "android", target_os = "macos"))]
 pub fn record() -> impl Piece {
-    let task = day::task(async {
+    // These fixtures use synthetic labels. Keep the measured text column's proposal
+    // independent of the system symbol and the switch section.
+    #[cfg(target_os = "ios")]
+    fn reading() -> Option<[f64; 10]> {
+        let m = metrics()?;
+        day_core::try_with_tree(|tree| {
+            let height = |id| Some(tree.node_frame(tree.find_by_id(id)?)?.size.height);
+            Some([
+                m[0],
+                m[1],
+                m[2],
+                m[3],
+                m[4],
+                m[5],
+                m[6],
+                m[7],
+                height("metric_symbol")?,
+                height("metric_switch")?,
+            ])
+        })?
+    }
+    #[cfg(not(target_os = "ios"))]
+    let reading = metrics;
+
+    let task = day::task(async move {
         // A running simulator can deliver several layout passes per settings change.
         // Publish each distinct result atomically so the driver can wait for it to settle.
         let dir = day::app_temp_dir();
         let mut last = None;
         loop {
             day::sleep(200).await;
-            if let Some(values) = metrics()
+            if let Some(values) = reading()
                 && last != Some(values)
             {
                 let path = dir.join("day-layout.tmp");
@@ -125,5 +149,13 @@ pub fn record() -> impl Piece {
         }
     });
     Scope::current().on_cleanup(move || task.abort());
-    specimen(Signal::new(1.0))
+    let text = specimen(Signal::new(1.0));
+    #[cfg(target_os = "ios")]
+    let text = text.overlay(column((
+        image(crate::res::vectors::star_fill.symbol())
+            .symbol_font(Font::Body)
+            .id(day::id!(metric_symbol)),
+        section((labeled("Ag", toggle(Signal::new(false))),)).wrapper_id(day::id!(metric_switch)),
+    )));
+    text
 }

@@ -22,8 +22,8 @@
 //!
 //! ```ignore
 //! reader_page(article).toolbar([
-//!     toolbar_button(day_core::id!(refresh), tr("refresh")).icon(Symbol::Refresh).action(refresh_all),
-//!     toolbar_toggle(day_core::id!(star), tr("star"), starred).icon(Symbol::Star),
+//!     toolbar_button(day_core::id!(refresh), tr("refresh")).icon(res::vectors::arrow_clockwise.symbol()).action(refresh_all),
+//!     toolbar_toggle(day_core::id!(star), tr("star"), starred).icon(res::vectors::star.symbol()),
 //! ])
 //! ```
 
@@ -31,7 +31,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use day_reactive::{AnyBinding, Binding, Scope, bind, bind_seeded};
-use day_spec::{Icon, Symbol, ToolbarItem, ToolbarItemKind, ToolbarPatch, ToolbarValue};
+use day_spec::{Icon, ToolbarItem, ToolbarItemKind, ToolbarPatch, ToolbarValue};
 
 use crate::{IntoReactive, IntoText, MenuEntry, Reactive, TextSource};
 
@@ -88,7 +88,7 @@ fn entry(id: day_core::ElementId, kind: Kind) -> ToolbarEntry {
     }
 }
 
-/// A push button: `toolbar_button(day_core::id!(refresh), tr("refresh")).icon(Symbol::Refresh).action(…)`.
+/// A push button: `toolbar_button(day_core::id!(refresh), tr("refresh")).icon(res::vectors::arrow_clockwise.symbol()).action(…)`.
 pub fn toolbar_button<M>(id: day_core::ElementId, label: impl IntoText<M>) -> ToolbarEntry {
     ToolbarEntry {
         label: Some(label.into_text()),
@@ -105,9 +105,9 @@ pub fn toolbar_button<M>(id: day_core::ElementId, label: impl IntoText<M>) -> To
 ///
 /// ```ignore
 /// toolbar_segmented(day_core::id!(theme), vec![
-///     segment(tr("light")).icon(Symbol::Light),
-///     segment(tr("system")).icon(Symbol::Auto),
-///     segment(tr("dark")).icon(Symbol::Dark),
+///     segment(tr("light")).icon(res::vectors::sun_max.symbol()),
+///     segment(tr("system")).icon(res::vectors::circle_lefthalf_filled.symbol()),
+///     segment(tr("dark")).icon(res::vectors::moon.symbol()),
 /// ], mode)
 /// ```
 pub fn toolbar_segmented(
@@ -138,15 +138,14 @@ pub fn segment<M>(label: impl IntoText<M>) -> Segment {
 }
 
 impl Segment {
-    /// A standard [`Symbol`](day_spec::Symbol), drawn with the platform's own glyph.
-    pub fn icon(mut self, s: day_spec::Symbol) -> Segment {
-        self.icon = Some(day_spec::Icon::Symbol(s));
+    /// An app-defined symbol for the segment.
+    pub fn icon(mut self, s: day_spec::ImageName) -> Segment {
+        self.icon = Some(s.into());
         self
     }
-    /// A bundled image from `resource/images`, for a segment the standard set has no glyph for.
-    pub fn image(mut self, name: impl Into<String>) -> Segment {
-        self.icon = Some(day_spec::Icon::Image(name.into()));
-        self
+    /// A bundled image or vector.
+    pub fn image(self, name: impl Into<day_spec::ImageName>) -> Segment {
+        self.icon(name.into())
     }
 }
 
@@ -212,18 +211,15 @@ impl ToolbarEntry {
         self
     }
 
-    /// Draw a standard [`Symbol`], using the platform's icon set: an SF Symbol on macOS, a
-    /// freedesktop icon name on GTK and Qt, a Fluent glyph on Windows.
-    pub fn icon(mut self, symbol: Symbol) -> ToolbarEntry {
-        self.icon = Some(Icon::Symbol(symbol));
+    /// Draw an app-defined symbol, preferring SF Symbols on UIKit and AppKit.
+    pub fn icon(mut self, symbol: day_spec::ImageName) -> ToolbarEntry {
+        self.icon = Some(symbol.into());
         self
     }
 
-    /// Draw a bundled image from `resource/images`, for an icon only this app has. Prefer
-    /// [`ToolbarEntry::icon`] for anything standard: one PNG cannot look native on four desktops.
-    pub fn image(mut self, name: impl Into<day_spec::ImageName>) -> ToolbarEntry {
-        self.icon = Some(Icon::Image(name.into().as_str().to_string()));
-        self
+    /// Draw a bundled image or vector.
+    pub fn image(self, name: impl Into<day_spec::ImageName>) -> ToolbarEntry {
+        self.icon(name.into())
     }
 
     /// Hover help. Defaults to the item's label.
@@ -320,7 +316,7 @@ pub fn sidebar_toggle_item(host: day_core::RNode) -> ToolbarEntry {
         day_core::id!(day::sidebar_toggle),
         day_localization::t(day_localization::key::day_toggle_sidebar),
     )
-    .icon(Symbol::Sidebar)
+    .icon(day_spec::controls::vectors::sidebar_leading.symbol())
     .placement(day_spec::ToolbarPlacement::Navigation)
     // The host rides in the closure: a second window's button toggles that window's own
     // sidebar, never the first host the toolkit happens to find.

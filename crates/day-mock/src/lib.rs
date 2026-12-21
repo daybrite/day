@@ -517,6 +517,8 @@ pub struct MockWidget {
     pub separator_target: Option<MockHandle>,
     /// Native rules between the currently visible grouped rows.
     pub section_separators: Vec<f64>,
+    /// Physical separator positions and widths within the card.
+    pub section_rules: Vec<day_spec::Rect>,
     /// A toggle's style (`ToggleProps::style`), probe-visible for tests.
     pub toggle_style: day_spec::props::ToggleStyle,
     /// A text field's last requested selection (`TextFieldPatch::Select`), in characters,
@@ -3105,9 +3107,10 @@ impl Toolkit for MockToolkit {
         s.log(format!("attach_list #{}", host.0));
     }
 
-    fn set_section_separators(&mut self, section: &MockHandle, _: f64, _: f64, ys: &[f64]) {
+    fn set_section_separators(&mut self, section: &MockHandle, rules: &[day_spec::Rect]) {
         if let Some(card) = self.state.borrow_mut().widgets.get_mut(&section.0) {
-            card.section_separators = ys.to_vec();
+            card.section_rules = rules.to_vec();
+            card.section_separators = rules.iter().map(|rule| rule.origin.y).collect();
         }
     }
 

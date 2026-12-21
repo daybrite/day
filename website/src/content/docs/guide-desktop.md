@@ -122,9 +122,9 @@ the [toolbar reference](/docs/reference/toolbars) describes each toolkit’s beh
 
 ```rust
 item_list(scene).grow(Dimension::Both).toolbar([
-    toolbar_toggle(id!(show_done), res::str::show_done(), scene.show_done).icon(Symbol::Filter),
+    toolbar_toggle(id!(show_done), res::str::show_done(), scene.show_done).icon(res::vectors::line_3_horizontal_decrease.symbol()),
     toolbar_button(id!(add), res::str::add())
-        .icon(Symbol::Add)
+        .icon(res::vectors::plus.symbol())
         .placement(ToolbarPlacement::Primary)
         .action(move || scene.new_item()),
 ])
@@ -146,9 +146,10 @@ changing. A sidebar supplies its own toggle button, so an app declares nothing f
 Alignment comes from [`.placement(…)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.placement), which names the item's role rather than a position in the
 list, and each backend lays that role out its own way: `Navigation` sits at the leading edge of its
 column, `Principal` is centered, `Primary` and `Secondary` go trailing, with secondaries folding
-into an overflow menu first, and `Bottom` asks for a phone's bottom bar. [`.icon(Symbol::Refresh)`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.icon)
-names what the icon means; each backend draws its platform's glyph (an SF Symbol on macOS, a
-freedesktop name on GTK and Qt, a Segoe Fluent glyph on Windows).
+into an overflow menu first, and `Bottom` asks for a phone's bottom bar. [`.icon(res::vectors::arrow_clockwise.symbol())`](https://docs.rs/day-pieces/latest/day_pieces/struct.ToolbarEntry.html#method.icon)
+requests an SF Symbol on UIKit and AppKit. Bundle the corresponding SVG under
+`resource/vectors/` for other platforms and older OS versions. See
+[app-defined symbols](/docs/reference/vectors#app-defined-symbols).
 
 Per desktop, the bar is an `NSToolbar` in the unified title-bar style on macOS, where each
 column's items sit over that column; on GTK the items pack into the window's `AdwHeaderBar`,

@@ -19,95 +19,10 @@ use std::ffi::CStr;
 use std::fmt::Write as _;
 use std::os::raw::{c_char, c_int};
 
-use day_spec::{Event, Icon, Symbol, ToolbarItem, ToolbarItemKind, ToolbarPatch, ToolbarValue};
+use day_spec::{Event, ToolbarItem, ToolbarItemKind, ToolbarPatch, ToolbarValue};
 use day_toolkit_xaml_sys as ffi;
 
 use crate::{WinHandle, Xaml, cstr, emit, icon_file_name, serialize_menu_xaml};
-
-/// The Segoe Fluent Icons code point each standard symbol draws as, as hex — the shim turns it
-/// into the `FontIcon` glyph. Windows 10 ships this font's predecessor, Segoe MDL2 Assets, under
-/// the same code points for every glyph here, so one table serves both releases (the shim picks
-/// the family that is installed).
-/// The Segoe Fluent glyph for a symbol — shared with the menu builder (docs/menus.md).
-pub(crate) fn glyph_for(s: Symbol) -> &'static str {
-    glyph(s)
-}
-
-#[expect(
-    clippy::match_same_arms,
-    reason = "symbols with no stock glyph are listed so the gap reads as deliberate"
-)]
-pub(super) fn glyph(s: Symbol) -> &'static str {
-    match s {
-        Symbol::Add => "E710",
-        Symbol::Remove => "E738",
-        Symbol::Delete => "E74D",
-        Symbol::Edit => "E70F",
-        Symbol::New => "E7C3",
-        Symbol::Open => "E8E5",
-        Symbol::Save => "E74E",
-        Symbol::Print => "E749",
-        Symbol::Refresh => "E72C",
-        Symbol::Search => "E721",
-        Symbol::Share => "E72D",
-        Symbol::Settings => "E713",
-        Symbol::Info => "E946",
-        Symbol::Star => "E734",
-        Symbol::Bookmark => "E8A4",
-        Symbol::Back => "E72B",
-        Symbol::Forward => "E72A",
-        // Chevrons rather than arrows, matching the AppKit mapping — Up/Down are the "move
-        // through this list" commands, not a file transfer.
-        Symbol::Up => "E70E",
-        Symbol::Down => "E70D",
-        Symbol::Home => "E80F",
-        // The hamburger: on Windows the pane toggle is what shows and hides a sidebar.
-        Symbol::Sidebar => "E700",
-        Symbol::Filter => "E71C",
-        Symbol::Sort => "E8CB",
-        Symbol::More => "E712",
-        Symbol::Play => "E768",
-        Symbol::Pause => "E769",
-        Symbol::Stop => "E71A",
-        Symbol::Camera => "E722",
-        Symbol::Code => "E943",
-        Symbol::Light => "E706",
-        Symbol::Dark => "E708",
-        Symbol::Auto => "E793",
-        Symbol::ZoomIn => "E8A3",
-        Symbol::ZoomOut => "E71F",
-        // No stock "actual size" glyph in Segoe MDL2 — the label fallback below.
-        Symbol::ZoomReset => "",
-        Symbol::Undo => "E7A7",
-        Symbol::Redo => "E7A6",
-        Symbol::Copy => "E8C8",
-        Symbol::Cut => "E8C6",
-        Symbol::Paste => "E77F",
-        Symbol::Mail => "E715",
-        Symbol::Folder => "E8B7",
-        Symbol::Document => "E8A5",
-        Symbol::Check => "E73E",
-        Symbol::Close => "E711",
-        Symbol::Warning => "E7BA",
-        // Segoe Fluent's own shape glyphs (the Paint/Whiteboard shape vocabulary).
-        Symbol::Rectangle => "E739",
-        Symbol::Oval => "E91F",
-        Symbol::Line => "E93B",
-        Symbol::Group => "E8FD",
-        // No stock ungroup glyph — the label fallback below.
-        Symbol::Ungroup => "",
-        Symbol::Location => "E81D",
-        // TaskView, Library, History (Segoe Fluent Icons).
-        Symbol::Tabs => "E7C4",
-        Symbol::Book => "E8F1",
-        Symbol::History => "E81C",
-        // OpenInNewWindow.
-        Symbol::OpenExternal => "E8A7",
-        // The vocabulary is `#[non_exhaustive]`: an unmapped symbol gets no glyph rather than an
-        // arbitrary wrong one — the item still shows its label.
-        _ => "",
-    }
-}
 
 /// Values from the shim: kind 0 = a toggle's new state, kind 1 = a search field's text, kind 2
 /// = a segmented item's index, kind 3 = a search field's text submitted (docs/search.md).
@@ -186,28 +101,12 @@ fn serialize_toolbar(items: &[ToolbarItem]) -> String {
             ToolbarItemKind::Label => ("L", 0, "", ""),
             ToolbarItemKind::Separator => ("-", 0, "", ""),
         };
-        // A bundled image crosses as the staged file's name, the same way nav icons do; only one
-        // of the two icon fields is ever set.
-        let (glyph_hex, image) = match &item.icon {
-            Some(Icon::Symbol(s)) => (glyph(*s), String::new()),
-            Some(Icon::Image(name)) => ("", icon_file_name(name)),
-            None => ("", String::new()),
-        };
-        // …and its VECTOR form rides a 13th field, exactly as a nav row's does: the shim prefers
-        // geometry and keeps `image` as the fallback for art that would not convert. Without this
-        // a vector-only icon had nothing to draw at all — the raster is deliberately not staged
-        // for a toolkit that renders vectors (docs/vectors.md), so the slot came out empty.
-        //
-        // Both of this line format's separators have to be escaped, because a `.xamlgeom` spec
-        // contains both: newlines between shapes, and a TAB between a shape's paint attributes
-        // and its path data. Passing it through `clean` instead (which turns them into spaces)
-        // silently destroys the path data and the geometry parses to nothing at all — a blank
-        // icon slot, which is not distinguishable from "this glyph did not convert".
-        let geom = match &item.icon {
-            Some(Icon::Image(name)) => crate::vector_geometry(name)
-                .map_or_default(|s| s.replace('\n', "\x1f").replace('\t', "\x1e")),
-            _ => String::new(),
-        };
+        // The shim prefers geometry and uses the staged bitmap as a fallback.
+        let image = item
+            .icon
+            .as_ref()
+            .map_or_default(|icon| icon_file_name(&icon.0));
+        let geom = crate::encoded_geometry(item.icon.as_ref());
         // A 14th field: where the item sits on the bar (docs/toolbars.md). A `CommandBar` splits
         // into `Content` (left) and `PrimaryCommands` (right) with `SecondaryCommands` in the
         // overflow "…", which is exactly the three roles Day's placements reduce to here. The
@@ -240,7 +139,7 @@ fn serialize_toolbar(items: &[ToolbarItem]) -> String {
             item.action,
             i32::from(item.enabled),
             on,
-            glyph_hex,
+            "", // reserved for native commands
             image,
             clean(&item.label),
             clean(item.tooltip.as_deref().unwrap_or(&item.label)),
@@ -257,11 +156,11 @@ fn serialize_toolbar(items: &[ToolbarItem]) -> String {
         }
         if let ToolbarItemKind::Segmented { segments, .. } = &item.kind {
             for seg in segments {
-                let (g, img) = match &seg.icon {
-                    Some(Icon::Symbol(s)) => (glyph(*s), String::new()),
-                    Some(Icon::Image(name)) => ("", icon_file_name(name)),
-                    None => ("", String::new()),
-                };
+                let g = crate::encoded_geometry(seg.icon.as_ref());
+                let img = seg
+                    .icon
+                    .as_ref()
+                    .map_or_default(|icon| icon_file_name(&icon.0));
                 let _ = writeln!(out, "g\t{}\t{}\t{}", g, img, clean(&seg.title));
             }
             out.push_str("X\t\n");

@@ -935,9 +935,12 @@ pub struct List<S: RowSource> {
     follow_end: Option<f64>,
     end_reached: Option<(f64, Rc<dyn Fn()>)>,
     header: Option<SlotBuild>,
+    leading: Option<SlotBuild>,
+    trailing: Option<SlotBuild>,
     footer: Option<SlotBuild>,
     empty: Option<SlotBuild>,
     content_padding: day_spec::Insets,
+    row_insets: Option<day_spec::Insets>,
     reorder: Option<Reorder>,
     delete: Option<Delete>,
     swipe_leading: Option<SwipeProvider>,
@@ -1033,11 +1036,11 @@ struct ListSelection<R> {
 // List items (docs/list.md "List items")
 // ---------------------------------------------------------------------------
 
-/// A list item's leading glyph: an app vector, which may follow a signal, or a standard symbol.
+/// A list item's leading glyph: an app vector, which may follow a signal, or an app-defined symbol.
 #[derive(Clone)]
 enum ItemIcon {
     Vector(Reactive<day_spec::VectorName>),
-    Symbol(day_spec::Symbol),
+    Symbol(day_spec::ImageName),
 }
 
 impl ItemIcon {
@@ -1046,9 +1049,9 @@ impl ItemIcon {
         match self {
             ItemIcon::Vector(r) => {
                 let name = if tracked { r.get() } else { r.get_untracked() };
-                day_spec::Icon::Image(name.as_str().to_owned())
+                day_spec::Icon(name.as_str().to_owned())
             }
-            ItemIcon::Symbol(s) => day_spec::Icon::Symbol(*s),
+            ItemIcon::Symbol(s) => s.clone().into(),
         }
     }
 }
@@ -1109,8 +1112,8 @@ impl ListItem {
         self.icon = Some(ItemIcon::Vector(name.into_reactive()));
         self
     }
-    /// The leading glyph as a standard symbol.
-    pub fn symbol(mut self, symbol: day_spec::Symbol) -> Self {
+    /// The leading glyph as an app-defined symbol.
+    pub fn symbol(mut self, symbol: day_spec::ImageName) -> Self {
         self.icon = Some(ItemIcon::Symbol(symbol));
         self
     }
@@ -1215,10 +1218,12 @@ impl ListItem {
                     None => glyph.decorative().frame(20.0, 20.0).any(),
                 }
             }
-            ItemIcon::Symbol(sym) => match sym.outline_svg() {
-                Some(svg) => image(svg.into_bytes()).template().frame(20.0, 20.0).any(),
-                None => crate::spacer().frame(20.0, 20.0).any(),
-            },
+            ItemIcon::Symbol(sym) => image(sym)
+                .template()
+                .reactive_tint(tint)
+                .decorative()
+                .frame(20.0, 20.0)
+                .any(),
         });
         let titles = column((
             label(self.title),
@@ -1234,8 +1239,7 @@ impl ListItem {
             when(
                 move || on.get(),
                 || {
-                    let svg = day_spec::Symbol::Check.outline_svg().unwrap_or_default();
-                    image(svg.into_bytes())
+                    image(day_spec::controls::vectors::checkmark.symbol())
                         .template()
                         .decorative()
                         .frame(16.0, 16.0)
@@ -1266,7 +1270,7 @@ pub struct SwipeAction {
     label: TextSource,
     destructive: bool,
     tint: Option<day_spec::Ink>,
-    symbol: Option<day_spec::Symbol>,
+    symbol: Option<day_spec::ImageName>,
     handler: Rc<dyn Fn()>,
 }
 
@@ -1301,7 +1305,7 @@ impl SwipeAction {
     /// A glyph for the button where the platform draws one: above the label on macOS, in
     /// place of it on iOS (docs/list.md). The label still matters: it is the accessibility
     /// name, and the platforms without a glyph slot show it alone.
-    pub fn symbol(mut self, symbol: day_spec::Symbol) -> Self {
+    pub fn symbol(mut self, symbol: day_spec::ImageName) -> Self {
         self.symbol = Some(symbol);
         self
     }
@@ -1453,9 +1457,12 @@ where
         follow_end: None,
         end_reached: None,
         header: None,
+        leading: None,
+        trailing: None,
         footer: None,
         empty: None,
         content_padding: day_spec::Insets::ZERO,
+        row_insets: None,
         reorder: None,
         delete: None,
         swipe_leading: None,
@@ -1645,6 +1652,21 @@ impl<S: RowSource + 'static> List<S> {
         self
     }
 
+    /// Insert a static row after the header, before the items or empty state.
+    /// It has the list's row margins and may contain controls. Selection, navigation,
+    /// swipe actions and item indices still apply only to the data source.
+    pub fn leading_row<P: Piece>(mut self, build: impl Fn() -> P + 'static) -> Self {
+        self.leading = Some(Rc::new(move || AnyPiece::new(build())));
+        self
+    }
+
+    /// Insert a static row after the items or empty state, before the footer.
+    /// It has the same sizing and interaction rules as [`Self::leading_row`].
+    pub fn trailing_row<P: Piece>(mut self, build: impl Fn() -> P + 'static) -> Self {
+        self.trailing = Some(Rc::new(move || AnyPiece::new(build())));
+        self
+    }
+
     /// Content below the last row that scrolls with the rows: a "loading more" spinner, a
     /// count, a sign-off. The same contract as [`Self::header`].
     pub fn footer<P: Piece>(mut self, build: impl Fn() -> P + 'static) -> Self {
@@ -1664,6 +1686,14 @@ impl<S: RowSource + 'static> List<S> {
         self.empty = Some(Rc::new(move || {
             AnyPiece::new(build().aligned(Alignment::Center).grow(Dimension::Both))
         }));
+        self
+    }
+
+    /// Replace the toolkit's row margins for ordinary items. Use `Insets::ZERO`
+    /// for full-width artwork. The minimum row height, supplementary views and
+    /// [`Self::content_padding`] are independent.
+    pub fn row_insets(mut self, insets: impl Into<day_spec::Insets>) -> Self {
+        self.row_insets = Some(insets.into());
         self
     }
 
@@ -1799,6 +1829,16 @@ impl<S: RowSource + 'static> List<S> {
     }
 }
 
+fn slot_builder_row(build: SlotBuild) -> day_core::SupplementBuild {
+    slot_builder_plain(Rc::new(move || {
+        let piece = build();
+        AnyPiece::new(day_core::with_environment(
+            crate::forms::InListRows::List,
+            move || piece,
+        ))
+    }))
+}
+
 /// The driver's build closure for a supplementary row (the list's header, footer or empty
 /// state): build the piece in a scope of its own, with no item to bind.
 fn slot_builder_plain(build: SlotBuild) -> day_core::SupplementBuild {
@@ -1849,7 +1889,11 @@ fn slot_builder<C: RowConn>(
                 with_tree(|tree| tree.style_list_cell(anchor, true, None));
             }
             let mut rowcx = BuildCx::new(anchor);
-            in_row_scope(|| builder(slot).build(&mut rowcx));
+            in_row_scope(|| {
+                let row = builder(slot);
+                day_core::with_environment(crate::forms::InListRows::List, move || row)
+                    .build(&mut rowcx)
+            });
             // Rebind on recycle: point the slot at the cell's new row.
             Rc::new(move |i: usize| conn.rebind(&slot, i)) as Rc<dyn Fn(usize)>
         });
@@ -2119,9 +2163,12 @@ impl<S: RowSource + 'static> Piece for List<S> {
             track_reader: self.follow_end.is_some() || track_restore,
             supplements: day_core::ListSupplements {
                 header: self.header.take().map(slot_builder_plain),
+                leading: self.leading.take().map(slot_builder_row),
+                trailing: self.trailing.take().map(slot_builder_row),
                 footer: self.footer.take().map(slot_builder_plain),
                 empty: self.empty.take().map(slot_builder_plain),
                 padding: self.content_padding,
+                row_insets: self.row_insets,
             },
             row_height: self.row_height,
             len: {
@@ -2229,7 +2276,7 @@ impl<S: RowSource + 'static> Piece for List<S> {
                                         label: a.label.resolve(),
                                         destructive: a.destructive,
                                         tint: a.tint,
-                                        symbol: a.symbol,
+                                        symbol: a.symbol.clone(),
                                     })
                                     .collect()
                             })

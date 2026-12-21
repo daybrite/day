@@ -23,7 +23,10 @@ pub mod applications;
 pub mod capture;
 pub mod ink;
 mod metrics;
-pub use metrics::{ExpanderMetrics, FormMetrics, SearchBarMetrics, StepperMetrics, ToolkitMetrics};
+pub use metrics::{
+    ExpanderMetrics, FormMetrics, SearchBarMetrics, SectionHeading, StepperMetrics,
+    SwitchRowHeight, ToolkitMetrics,
+};
 /// Markdown: inline text to styled runs (docs/text-runs.md) and documents to blocks
 /// (docs/markdown-view.md). Lives here rather than in day-pieces because it produces
 /// `TextRun`s, and every format codec beside it reads the same model.
@@ -2031,191 +2034,20 @@ pub enum MenuBarRole {
 // Window toolbars (docs/toolbars.md)
 // ---------------------------------------------------------------------------
 
-/// A standard icon, named by what it means rather than by how it looks, so each backend can
-/// draw the platform's own glyph for it: an SF Symbol on macOS, a freedesktop icon name on
-/// GTK and Qt, a Fluent glyph on Windows. This is the only way an icon looks native on every
-/// desktop at once; a bundled PNG cannot, because it is one artist's take on all four.
-///
-/// The set is kept small: the commands that recur across toolbars. Anything
-/// app-specific is an [`Icon::Image`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Symbol {
-    Add,
-    Remove,
-    Delete,
-    Edit,
-    New,
-    Open,
-    Save,
-    Print,
-    Refresh,
-    Search,
-    Share,
-    Settings,
-    Info,
-    Star,
-    Bookmark,
-    Back,
-    Forward,
-    Up,
-    Down,
-    Home,
-    /// Show/hide the sidebar, the leading item of most desktop toolbars.
-    Sidebar,
-    Filter,
-    Sort,
-    /// An overflow affordance (macOS `ellipsis`, Android's vertical `more_vert`, GNOME's hamburger,
-    /// Fluent `More`).
-    More,
-    Play,
-    Pause,
-    Stop,
-    /// A photo capture: a screenshot command, a camera control.
-    Camera,
-    /// Source code.
-    Code,
-    /// Light appearance (a sun). The three below are the vocabulary of a theme chooser, which
-    /// every platform draws with the same three ideas.
-    Light,
-    /// Dark appearance (a moon).
-    Dark,
-    /// Follow the system: the half-filled circle every platform uses for "automatic".
-    Auto,
-    ZoomIn,
-    ZoomOut,
-    /// Back to actual size: the 100% zoom command between [`Symbol::ZoomIn`] and
-    /// [`Symbol::ZoomOut`].
-    ZoomReset,
-    Undo,
-    Redo,
-    Copy,
-    Cut,
-    Paste,
-    Mail,
-    Folder,
-    Document,
-    Check,
-    Close,
-    Warning,
-    /// A rectangle: the shape vocabulary a drawing surface needs (docs/shapes.md), and the
-    /// glyphs every drawing, diagram and annotation tool puts in the same place.
-    Rectangle,
-    /// An ellipse.
-    Oval,
-    /// An outlined circle: the read/unread vocabulary (a read row, its dot removed), and the
-    /// generic ring glyph.
-    Circle,
-    /// A filled circle: the unread dot itself.
-    CircleFilled,
-    /// A straight line segment.
-    Line,
-    /// Combine the selection into a group: the drawing-tool command (two stacked squares).
-    Group,
-    /// Dissolve a group back into its members (two separated squares).
-    Ungroup,
-    /// Text: a line of type as a drawing element (the drawing-tool "T").
-    Text,
-    /// The device's own position: a map's "show my location" button (Apple's arrow, the
-    /// crosshair elsewhere).
-    Location,
-    /// The open tabs or windows: a browser's tab switcher (two overlapping squares).
-    Tabs,
-    /// A book: a library of bookmarks or saved reading (Safari's bookmarks button).
-    Book,
-    /// Past activity: a history list (a clock with a turning arrow).
-    History,
-    /// Leave for another app or window: "open in browser" (an arrow leaving a square).
-    OpenExternal,
-}
+/// The wire name of an app or control icon. The toolkit resolves it exactly as
+/// it resolves the same name in an inline image or a navigation item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Icon(pub String);
 
-/// The SF Symbol each standard symbol draws as. The system's own glyphs match the user's
-/// device: weight, optical size, accent color and all. Shared by both Apple backends
-/// (toolbars on macOS, menus on both).
-///
-/// The match is exhaustive so that a new [`Symbol`] must name its glyph here rather than
-/// silently drawing nothing on Apple. A name this OS release does not know still resolves to
-/// no image, and the item falls back to its label.
-#[must_use]
-pub fn sf_symbol_name(s: Symbol) -> &'static str {
-    match s {
-        Symbol::Add => "plus",
-        Symbol::Remove => "minus",
-        Symbol::Delete => "trash",
-        Symbol::Edit => "pencil",
-        Symbol::New => "square.and.pencil",
-        Symbol::Open | Symbol::Folder => "folder",
-        Symbol::Save => "square.and.arrow.down",
-        Symbol::Print => "printer",
-        Symbol::Refresh => "arrow.clockwise",
-        Symbol::Search => "magnifyingglass",
-        Symbol::Share => "square.and.arrow.up",
-        Symbol::Settings => "gearshape",
-        Symbol::Info => "info.circle",
-        Symbol::Star => "star",
-        Symbol::Bookmark => "bookmark",
-        Symbol::Back => "chevron.backward",
-        Symbol::Forward => "chevron.forward",
-        Symbol::Up => "chevron.up",
-        Symbol::Down => "chevron.down",
-        Symbol::Home => "house",
-        Symbol::Sidebar => "sidebar.leading",
-        Symbol::Filter => "line.3.horizontal.decrease",
-        Symbol::Sort => "arrow.up.arrow.down",
-        Symbol::More => "ellipsis",
-        Symbol::Play => "play.fill",
-        Symbol::Pause => "pause.fill",
-        Symbol::Stop => "stop.fill",
-        Symbol::Camera => "camera",
-        Symbol::Code => "chevron.left.forwardslash.chevron.right",
-        Symbol::Light => "sun.max",
-        Symbol::Dark => "moon",
-        Symbol::Auto => "circle.lefthalf.filled",
-        Symbol::ZoomIn => "plus.magnifyingglass",
-        Symbol::ZoomReset => "1.magnifyingglass",
-        Symbol::ZoomOut => "minus.magnifyingglass",
-        Symbol::Undo => "arrow.uturn.backward",
-        Symbol::Redo => "arrow.uturn.forward",
-        Symbol::Copy => "doc.on.doc",
-        Symbol::Cut => "scissors",
-        Symbol::Paste => "doc.on.clipboard",
-        Symbol::Mail => "envelope",
-        Symbol::Document => "doc",
-        Symbol::Check => "checkmark",
-        Symbol::Close => "xmark",
-        Symbol::Warning => "exclamationmark.triangle",
-        Symbol::Rectangle => "rectangle",
-        Symbol::Oval => "oval",
-        Symbol::Circle => "circle",
-        Symbol::CircleFilled => "circle.fill",
-        Symbol::Line => "line.diagonal",
-        Symbol::Group | Symbol::Tabs => "square.on.square",
-        Symbol::Ungroup => "square.on.square.dashed",
-        Symbol::Text => "textformat",
-        Symbol::Location => "location",
-        Symbol::Book => "book",
-        Symbol::History => "clock.arrow.circlepath",
-        Symbol::OpenExternal => "arrow.up.forward.square",
+impl From<ImageName> for Icon {
+    fn from(name: ImageName) -> Self {
+        Self(name.as_str().to_owned())
     }
 }
 
-/// A button or toolbar item's picture: a standard [`Symbol`] (drawn with the platform's own icon set) or
-/// a bundled image from `resource/images` for something only this app has.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Icon {
-    Symbol(Symbol),
-    /// A bundled image name, resolved the same way [`ImageName`] is elsewhere.
-    Image(String),
-}
-
-impl From<Symbol> for Icon {
-    fn from(symbol: Symbol) -> Self {
-        Self::Symbol(symbol)
-    }
-}
 impl From<VectorName> for Icon {
     fn from(name: VectorName) -> Self {
-        Self::Image(name.as_str().to_owned())
+        ImageName::from(name).into()
     }
 }
 
@@ -3321,6 +3153,8 @@ pub struct ListSource {
     /// it, and gives it no group-header styling: it is plain content that scrolls with the
     /// rows. `is_header` answers `false` for it.
     pub is_supplement: Option<std::rc::Rc<dyn Fn(usize) -> bool>>,
+    /// A nonselectable supplementary row that uses the same separators as data rows.
+    pub is_static_row: Option<std::rc::Rc<dyn Fn(usize) -> bool>>,
     /// Current row count.
     pub len: std::rc::Rc<dyn Fn() -> usize>,
     /// Present on a sectioned list (`ListProps::sections`, docs/list.md "Sections"): whether
@@ -3428,7 +3262,7 @@ pub struct ListSwipeAction {
     pub tint: Option<Ink>,
     /// A glyph for the button where the platform draws one: above the label on macOS, in
     /// place of it on iOS (docs/list.md).
-    pub symbol: Option<Symbol>,
+    pub symbol: Option<ImageName>,
 }
 
 /// The synchronous swipe-actions half of [`ListSource`] (docs/list.md), the generalized
@@ -7693,240 +7527,6 @@ pub fn runs_to_markup(
     out
 }
 
-impl Symbol {
-    /// Every standard symbol, in declaration order.
-    pub const ALL: &'static [Symbol] = {
-        use Symbol as S;
-        &[
-            S::Add,
-            S::Remove,
-            S::Delete,
-            S::Edit,
-            S::New,
-            S::Open,
-            S::Save,
-            S::Print,
-            S::Refresh,
-            S::Search,
-            S::Share,
-            S::Settings,
-            S::Info,
-            S::Star,
-            S::Bookmark,
-            S::Back,
-            S::Forward,
-            S::Up,
-            S::Down,
-            S::Home,
-            S::Sidebar,
-            S::Filter,
-            S::Sort,
-            S::More,
-            S::Play,
-            S::Pause,
-            S::Stop,
-            S::Camera,
-            S::Code,
-            S::Light,
-            S::Dark,
-            S::Auto,
-            S::ZoomIn,
-            S::ZoomOut,
-            S::ZoomReset,
-            S::Undo,
-            S::Redo,
-            S::Copy,
-            S::Cut,
-            S::Paste,
-            S::Mail,
-            S::Folder,
-            S::Document,
-            S::Check,
-            S::Close,
-            S::Warning,
-            S::Rectangle,
-            S::Oval,
-            S::Circle,
-            S::CircleFilled,
-            S::Line,
-            S::Group,
-            S::Ungroup,
-            S::Text,
-            S::Location,
-            S::Tabs,
-            S::Book,
-            S::History,
-            S::OpenExternal,
-        ]
-    };
-
-    /// The image name that stands for this symbol wherever an image name is taken (a navigation
-    /// row's icon, a list item's, an [`ImageSource::Named`]): `Symbol::ZoomIn` is
-    /// `day_symbol_zoom_in`. Each toolkit draws the platform's own glyph for it: an SF Symbol on
-    /// Apple platforms, the Material Symbol Android ships under that drawable name, and Day's
-    /// own outline ([`Self::outline_svg`]) on the toolkits that load icons from files
-    /// (docs/navigation.md "Standard symbols as icons").
-    #[must_use]
-    pub fn image_name(self) -> String {
-        let mut out = String::from(Self::IMAGE_PREFIX.trim_end_matches('_'));
-        for c in format!("{self:?}").chars() {
-            if c.is_ascii_uppercase() {
-                out.push('_');
-                out.push(c.to_ascii_lowercase());
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    }
-
-    /// The symbol an image name stands for, when it is one of [`Self::image_name`]'s.
-    #[must_use]
-    pub fn from_image_name(name: &str) -> Option<Symbol> {
-        if !name.starts_with(Self::IMAGE_PREFIX) {
-            return None;
-        }
-        Self::ALL.iter().copied().find(|s| s.image_name() == name)
-    }
-
-    /// What every symbol's image name starts with.
-    const IMAGE_PREFIX: &'static str = "day_symbol_";
-
-    /// A 24×24 outline path for this symbol, Day's own drawing of it.
-    ///
-    /// The platform's icon comes first on every backend that has one (SF Symbols, the freedesktop
-    /// icon theme, Fluent's glyph font). This is the fallback for when that lookup finds nothing,
-    /// which is not an edge case: `view-filter-symbolic` exists on a GNOME desktop and nowhere
-    /// else, so a GTK or Qt app run off that desktop drew a toolbar item with no icon at all.
-    /// One table here means the same fallback shape everywhere instead of a gap per platform.
-    ///
-    /// `None` for a variant with no drawing yet: `Symbol` is `#[non_exhaustive]`, so a new one
-    /// degrades to a label rather than failing to compile.
-    #[must_use]
-    pub fn outline_path(self) -> Option<&'static str> {
-        use Symbol as S;
-        // The wildcard is unreachable today (every variant is drawn below) and it is here for
-        // the next one, which should degrade to a label rather than fail to compile.
-        #[allow(unreachable_patterns)]
-        Some(match self {
-            S::Add => "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z",
-            S::Remove => "M5 11h14v2H5z",
-            S::Delete => "M9 3h6l1 2h4v2H4V5h4zM6 8h12l-1 13H7z",
-            S::Edit => {
-                "M3 17.3V21h3.7L17.8 9.9l-3.7-3.7zM20.7 7a1 1 0 0 0 0-1.4l-2.3-2.3a1 1 0 0 0-1.4 0l-1.8 1.8 3.7 3.7z"
-            }
-            S::New => "M13 2H6v20h12V7h-5zm2 .5L19.5 7H15z",
-            S::Open | S::Folder => "M2 5h7l2 2h11v12H2z",
-            S::Save => "M3 3h13l5 5v13H3zm5 0h7v6H8zm-1 11h10v7H7z",
-            S::Print => "M7 3h10v4H7zM4 8h16v8h-3v6H7v-6H4z",
-            S::Refresh => "M12 4V1L8 5l4 4V6a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z",
-            S::Search => {
-                "M10 4a6 6 0 1 0 3.5 10.9l4.8 4.8 1.4-1.4-4.8-4.8A6 6 0 0 0 10 4m0 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8"
-            }
-            S::Share => "M12 3l5 5h-3v7h-4V8H7zM5 17h14v4H5z",
-            // An eight-tooth gear, round about the center (radius 10 at the teeth, 7.6 at the
-            // roots) with a 3.2 hole: square in its box, so it sits in a row's 24-point icon
-            // slot at the same size as its neighbors.
-            S::Settings => {
-                "M9.9 4.7L10.2 2.2L13.8 2.2L14.1 4.7A7.6 7.6 0 0 1 15.7 5.4L17.7 3.8L20.2 6.3L18.6 8.3A7.6 7.6 0 0 1 19.3 9.9L21.8 10.2L21.8 13.8L19.3 14.1A7.6 7.6 0 0 1 18.6 15.7L20.2 17.7L17.7 20.2L15.7 18.6A7.6 7.6 0 0 1 14.1 19.3L13.8 21.8L10.2 21.8L9.9 19.3A7.6 7.6 0 0 1 8.3 18.6L6.3 20.2L3.8 17.7L5.4 15.7A7.6 7.6 0 0 1 4.7 14.1L2.2 13.8L2.2 10.2L4.7 9.9A7.6 7.6 0 0 1 5.4 8.3L3.8 6.3L6.3 3.8L8.3 5.4A7.6 7.6 0 0 1 9.9 4.7zM12 8.8a3.2 3.2 0 1 0 0 6.4a3.2 3.2 0 1 0 0-6.4z"
-            }
-            S::Info => "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20m-1 5h2v2h-2zm0 4h2v6h-2z",
-            S::Star => {
-                "M12 2l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8L12 17.3 5.9 20.6l1.4-6.8L2.2 9.1l6.9-.8z"
-            }
-            S::Bookmark => "M6 2h12v20l-6-4-6 4z",
-            S::Back => "M15.4 5.4L14 4l-8 8 8 8 1.4-1.4L8.8 12z",
-            S::Forward => "M8.6 5.4L10 4l8 8-8 8-1.4-1.4L15.2 12z",
-            S::Up => "M5.4 15.4L4 14l8-8 8 8-1.4 1.4L12 8.8z",
-            S::Down => "M5.4 8.6L4 10l8 8 8-8-1.4-1.4L12 15.2z",
-            S::Home => "M12 3l9 8h-3v10h-5v-6h-2v6H6V11H3z",
-            S::Sidebar => "M3 4h18v16H3zm2 2v12h4V6zm6 0v12h8V6z",
-            S::Filter => "M3 5h18l-7 8v6l-4 2v-8z",
-            S::Sort => "M8 4v12H4l4 4 4-4H10V4zM14 6h7v2h-7zm0 4h5v2h-5zm0 4h3v2h-3z",
-            S::More => {
-                "M6 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4m6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4m6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4"
-            }
-            S::Play => "M8 5l11 7-11 7z",
-            S::Pause => "M7 5h3v14H7zm7 0h3v14h-3z",
-            S::Stop => "M6 6h12v12H6z",
-            S::Camera => {
-                "M9 3h6l1.5 2H20a2 2 0 0 1 2 2v12H2V7a2 2 0 0 1 2-2h3.5zm3 6a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9m0 1.6a2.9 2.9 0 1 1 0 5.8 2.9 2.9 0 0 1 0-5.8"
-            }
-            S::Code => {
-                "M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6zm5.2 0l4.6-4.6L14.6 7.4 16 6l6 6-6 6z"
-            }
-            S::Light => {
-                "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10M11 1h2v3h-2zm0 19h2v3h-2zM1 11h3v2H1zm19 0h3v2h-3zM3.5 4.9l1.4-1.4 2.1 2.1-1.4 1.4zm13.5 13.5l1.4-1.4 2.1 2.1-1.4 1.4zM4.9 20.5l-1.4-1.4 2.1-2.1 1.4 1.4zm13.5-13.5l-1.4-1.4 2.1-2.1 1.4 1.4z"
-            }
-            S::Dark => "M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9",
-            // "Automatic": the half-filled circle every platform uses: the left half solid, the
-            // right half an outline, which `evenodd` below turns into the ring it should be.
-            S::Auto => "M12 2a10 10 0 0 0 0 20zM12 4a8 8 0 0 1 0 16v-1.6a6.4 6.4 0 0 0 0-12.8z",
-            S::ZoomIn => {
-                "M10 4a6 6 0 1 0 3.5 10.9l4.8 4.8 1.4-1.4-4.8-4.8A6 6 0 0 0 10 4M9 7h2v2h2v2h-2v2H9v-2H7V9h2z"
-            }
-            S::ZoomOut => {
-                "M10 4a6 6 0 1 0 3.5 10.9l4.8 4.8 1.4-1.4-4.8-4.8A6 6 0 0 0 10 4M7 9h6v2H7z"
-            }
-            // The ZoomIn lens with a numeral 1 in it, "back to actual size".
-            S::ZoomReset => {
-                "M10 4a6 6 0 1 0 3.5 10.9l4.8 4.8 1.4-1.4-4.8-4.8A6 6 0 0 0 10 4M12 13h-1.7V9.3l-1.2.8-.9-1.3 2.4-1.8H12z"
-            }
-            S::Undo => "M12 5V2L7 7l5 5V9a5 5 0 1 1 0 10H8v2h4a7 7 0 0 0 0-14z",
-            S::Redo => "M12 5V2l5 5-5 5V9a5 5 0 1 0 0 10h4v2h-4a7 7 0 0 1 0-14z",
-            S::Copy => "M8 2h10v14H8zM4 6h2v14h12v2H4z",
-            S::Cut => {
-                "M9 4l5.5 9.5-1.2 2L7.8 6zM15 4L9.5 13.5l1.2 2L16.2 6zM6 16a3 3 0 1 0 0 6 3 3 0 0 0 0-6m12 0a3 3 0 1 0 0 6 3 3 0 0 0 0-6"
-            }
-            S::Paste => "M9 2h6v2h3v18H6V4h3zm0 2v2h6V4z",
-            S::Mail => "M2 5h20v14H2zm2 3.2V17h16V8.2l-8 5z",
-            S::Document => "M14 2H6v20h12V6zm.5.8L17.2 6H14.5z",
-            S::Check => "M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z",
-            S::Close => {
-                "M19 6.4L17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"
-            }
-            S::Warning => "M12 2l10 19H2zm-1 7h2v6h-2zm0 8h2v2h-2z",
-            // Shape outlines, stroked as a 2-unit band (an even-odd ring), so they read as
-            // outlines at any size rather than filled blocks.
-            S::Rectangle => "M3 5h18v14H3zm2 2v10h14V7z",
-            S::Oval => {
-                "M12 5c5 0 9 3.1 9 7s-4 7-9 7-9-3.1-9-7 4-7 9-7zm0 2c-3.9 0-7 2.2-7 5s3.1 5 7 5 7-2.2 7-5-3.1-5-7-5z"
-            }
-            // A circular ring (even-odd: outer disc minus inner) and its filled twin.
-            S::Circle => "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12z",
-            S::CircleFilled => "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z",
-            S::Line => "M4.7 17.9l13.2-13.2 1.4 1.4L6.1 19.3z",
-            // Group: a solid square stacked on another (the visible L of the back one);
-            // Ungroup: the same two squares pulled apart.
-            S::Group => "M8 4h12v12h-4V8H8zM4 8h12v12H4z",
-            S::Ungroup => "M3 3h8v8H3zM13 13h8v8h-8z",
-            // A crosshair: a dot in a ring with four ticks, the even-odd fill leaving the gap
-            // between dot and ring empty.
-            S::Location => {
-                "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8m8.9 3A9 9 0 0 0 13 3.1V1h-2v2.1A9 9 0 0 0 3.1 11H1v2h2.1a9 9 0 0 0 7.9 7.9V23h2v-2.1a9 9 0 0 0 7.9-7.9H23v-2zM12 19a7 7 0 1 1 0-14 7 7 0 0 1 0 14"
-            }
-            // A square open at its upper right corner, and an arrow leaving through the gap.
-            S::OpenExternal => {
-                "M4 6h6v2H6v10h10v-4h2v6H4zM13 4h7v7h-2V7.4l-7.3 7.3-1.4-1.4L16.6 6H13z"
-            }
-            // `Symbol` is `#[non_exhaustive]`: a variant added upstream draws nothing here rather
-            // than failing to compile, and its item keeps its label.
-            _ => return None,
-        })
-    }
-
-    /// [`Self::outline_path`] wrapped as a standalone SVG document.
-    #[must_use]
-    pub fn outline_svg(self) -> Option<String> {
-        self.outline_path().map(|d| {
-            format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
-                 <path fill-rule=\"evenodd\" d=\"{d}\"/></svg>"
-            )
-        })
-    }
-}
-
 /// Which markup dialect [`runs_to_markup`] should emit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkupDialect {
@@ -8936,6 +8536,8 @@ pub mod props {
         /// pipeline (§18.2); bytes and decoded ids need [`Cap::ImageDecode`], and a backend
         /// without it draws nothing rather than guessing.
         pub source: ImageSource,
+        /// Text style for an inline system symbol. Raster and bundled images keep their own sizes.
+        pub symbol_font: Option<Font>,
         pub decorative: bool,
         /// How the image scales within its frame (default [`ContentMode::Fit`], no stretching).
         pub content_mode: ContentMode,
@@ -9780,7 +9382,7 @@ pub mod props {
 
 /// Sharing (docs/sharing.md): what [`Toolkit::share`] presents.
 pub mod share {
-    use crate::Symbol;
+    use crate::ImageName;
 
     /// A share request: the page or link to share, and the app's own actions to offer beside
     /// the system's targets.
@@ -9802,7 +9404,7 @@ pub mod share {
         /// The action's name, already localized.
         pub title: String,
         /// Its glyph, where the chooser draws one.
-        pub symbol: Option<Symbol>,
+        pub symbol: Option<ImageName>,
     }
 }
 
@@ -10312,17 +9914,9 @@ pub trait Toolkit: Sized + 'static {
         self.metrics().form.grouped_row
     }
 
-    /// Draw horizontal hairlines at the section-local Y offsets between visible rows.
-    /// The engine resolves the physical X range, including right-to-left placement.
-    /// An empty slice clears all previous rules. Used only by grouped form hosts.
-    fn set_section_separators(
-        &mut self,
-        _section: &Self::Handle,
-        _left: f64,
-        _width: f64,
-        _ys: &[f64],
-    ) {
-    }
+    /// Draw a rule at each section-local rectangle's top edge. The toolkit
+    /// determines thickness. An empty slice clears the previous decorations.
+    fn set_section_separators(&mut self, _section: &Self::Handle, _rules: &[Rect]) {}
 
     /// Apply to an adopted item cell, never a header. The list owns activation.
     fn style_list_cell(&mut self, _cell: &Self::Handle, _navigate: bool, _background: Option<Ink>) {

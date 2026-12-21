@@ -27,9 +27,37 @@ pub struct ToolkitMetrics {
     pub expander: ExpanderMetrics,
 }
 
+/// Height of a labeled switch in a list or grouped section.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SwitchRowHeight {
+    /// The enclosing row supplies its usual vertical padding around both views.
+    #[default]
+    Content,
+    /// A single line and its switch share the minimum touch height.
+    TouchTarget,
+    /// Use the native one-line content height, including its text margins.
+    Native,
+}
+
+/// Typography of a grouped section's title. Footers keep the footnote style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionHeading {
+    Footnote,
+    UppercaseFootnote,
+    Headline,
+}
+
 /// Geometry shared by the form, its sections and standalone labeled rows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FormMetrics {
+    /// Title treatment for grouped cards.
+    pub heading: SectionHeading,
+    /// Page margins of an inset form, independent of row padding.
+    pub page_insets: Insets,
+    /// Minimum space for a leading symbol, including the gap to the text.
+    pub symbol_indent: f64,
+    /// Minimum gap between a leading symbol and its text.
+    pub symbol_gap: f64,
     /// Vertical gap between sections.
     pub section_gap: f64,
     /// Radius of a rounded section surface.
@@ -46,6 +74,8 @@ pub struct FormMetrics {
     pub grouped_row: RowMetrics,
     /// Minimum standalone height of a trailing control row.
     pub trailing_min_height: f64,
+    /// Whether a labeled switch occupies the row or sits inside its padding.
+    pub switch_row: SwitchRowHeight,
     /// Horizontal separation of a label and its control.
     pub label_gap: f64,
     /// Vertical separation when the control wraps below its label.
@@ -93,6 +123,10 @@ impl ToolkitMetrics {
             min_height: 0.0,
         },
         form: FormMetrics {
+            heading: SectionHeading::Footnote,
+            page_insets: Insets::all(16.0),
+            symbol_indent: 32.0,
+            symbol_gap: 8.0,
             section_gap: 16.0,
             card_radius: 10.0,
             panel_insets: Insets::all(14.0),
@@ -104,6 +138,7 @@ impl ToolkitMetrics {
                 min_height: 44.0,
             },
             trailing_min_height: 44.0,
+            switch_row: SwitchRowHeight::Content,
             label_gap: 12.0,
             stacked_gap: 6.0,
         },

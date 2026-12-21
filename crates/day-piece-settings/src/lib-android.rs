@@ -802,13 +802,8 @@ fn tracked(t: &TextSource) -> String {
     }
 }
 
-/// The drawable name of a group's icon: a bundled vector by its own name, a standard glyph by
-/// the Material Symbol day-toolkit-material ships for it.
 fn icon_drawable(icon: &GroupIcon) -> String {
-    match icon {
-        GroupIcon::Image(name) => name.as_str().to_owned(),
-        GroupIcon::Symbol(sym) => day_toolkit_material::symbol_drawable(*sym),
-    }
+    icon.to_string()
 }
 
 // ---------------------------------------------------------------------------

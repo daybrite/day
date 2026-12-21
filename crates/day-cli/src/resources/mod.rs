@@ -332,7 +332,7 @@ pub fn stage(project: &Project, target: &Target) -> Result<(), String> {
     // Vectors first (docs/vectors.md): every glyph gets its raster-cache PNG, then the cache is
     // filtered to what this toolkit needs one for, which `ResourceSet::scan` below picks up
     // for its image pipeline, and which `day launch`/`day pack` ship.
-    let vectors = prepare_vectors(project)?;
+    let vectors = prepare_vectors(project, target.toolkit)?;
     write_vector_fallbacks(project, target.toolkit, &vectors)?;
     // Android reads `resource/assets/` in place (the Gradle plugin's first assets directory), so
     // the assets pieces ship go to a second one of their own, regenerated every build so a piece
@@ -486,7 +486,7 @@ const VECTOR_RASTER_PX: u32 = 256;
 
 /// Scan `resource/vectors/` (plain `.svg`, SF-template `.svg`, `.symbolset/` bundles), reduce
 /// each to a standalone glyph, and (re)write the raster cache. Returns the prepared glyphs.
-pub fn prepare_vectors(project: &Project) -> Result<Vec<VectorAsset>, String> {
+pub fn prepare_vectors(project: &Project, toolkit: &str) -> Result<Vec<VectorAsset>, String> {
     let src = project.resource_root().join("vectors");
     let cache = vector_raster_dir(project);
     let svgs = vector_svg_dir(project);
@@ -495,17 +495,20 @@ pub fn prepare_vectors(project: &Project) -> Result<Vec<VectorAsset>, String> {
     let _ = std::fs::remove_dir_all(&cache);
     let _ = std::fs::remove_dir_all(&svgs);
     let _ = std::fs::remove_dir_all(&geom);
-    if !src.is_dir() {
-        return Ok(Vec::new());
+    let mut sources = crate::pieces::contributed_vectors(project, toolkit)?;
+    if src.is_dir() {
+        sources.push((String::new(), src));
     }
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(&src)
-        .map_err(|e| format!("resource/vectors: {e}"))?
-        .flatten()
-        .map(|e| e.path())
-        .collect();
+    let mut entries = Vec::new();
+    for (package, dir) in sources {
+        for entry in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            entries.push((package.clone(), entry.map_err(|e| e.to_string())?.path()));
+        }
+    }
     entries.sort();
+    let mut names = std::collections::BTreeSet::new();
     let mut out = Vec::new();
-    for path in entries {
+    for (package, path) in entries {
         let fname = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -529,6 +532,11 @@ pub fn prepare_vectors(project: &Project) -> Result<Vec<VectorAsset>, String> {
             (fname[..fname.len() - ".symbolset".len()].to_string(), inner)
         } else {
             continue;
+        };
+        let name = if package.is_empty() {
+            name
+        } else {
+            day_build::piece_vector_name(&package, &name)
         };
         let text = std::fs::read_to_string(&svg_path).map_err(|e| format!("vector {name}: {e}"))?;
         // SF Symbol templates reduce to the canonical Regular variant, and their Light/Bold
@@ -554,6 +562,12 @@ pub fn prepare_vectors(project: &Project) -> Result<Vec<VectorAsset>, String> {
                 text.clone()
             };
             let staged = format!("{name}{suffix}");
+            if !names.insert(staged.clone()) {
+                return Err(format!(
+                    "duplicate staged vector {staged} at {}",
+                    path.display()
+                ));
+            }
             // Post-extraction check: a template's Notes/Guides carry documentation <text> that
             // never ships; only text in the glyph itself is unrenderable (shaping is not
             // compiled in, so outline it).
@@ -733,10 +747,52 @@ mod tests {
     }
 
     #[test]
+    fn piece_vectors_are_namespaced_and_cannot_shadow_app_vectors() {
+        // Synthetic dependency graph and artwork. Both owners choose the same stem.
+        let root = std::env::temp_dir().join(format!("day-vector-piece-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cargo = "[package]\nname = 'fixture'\nversion = '0.1.0'\n[features]\nmaterial = []\n[dependencies]\nmy-picker = { path = 'picker' }\n";
+        let project = crate::meta::Project {
+            root: root.clone(),
+            manifest: crate::meta::parse_manifest(
+                "schema = 1\n[app]\nid = 'dev.test.piece'\n",
+                cargo,
+                None,
+            )
+            .unwrap(),
+        };
+        for dir in [root.clone(), root.join("picker")] {
+            std::fs::create_dir_all(dir.join("resource/vectors")).unwrap();
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+            std::fs::write(dir.join("resource/vectors/star.svg"),
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M2 2H22V22H2Z"/></svg>"#,
+            ).unwrap();
+        }
+        std::fs::write(root.join("Cargo.toml"), cargo).unwrap();
+        std::fs::write(root.join("picker/Cargo.toml"),
+            "[package]\nname = 'my-picker'\nversion = '0.1.0'\n[package.metadata.day.piece]\nvectors = true\n"
+        ).unwrap();
+        let vectors = super::prepare_vectors(&project, "material").unwrap();
+        assert_eq!(
+            vectors.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+            ["star", "my_picker__star"]
+        );
+        std::fs::rename(
+            root.join("resource/vectors/star.svg"),
+            root.join("resource/vectors/my_picker__star.svg"),
+        )
+        .unwrap();
+        assert!(super::prepare_vectors(&project, "material").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn vector_only_android_app_stages_native_drawables() {
         let root = std::env::temp_dir().join(format!("day-vector-only-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let cargo = "[package]\nname = 'vector-fixture'\nversion = '0.1.0'\n[features]\nmdc = []\n";
+        let cargo =
+            "[package]\nname = 'vector-fixture'\nversion = '0.1.0'\n[features]\nmaterial = []\n";
         let project = crate::meta::Project {
             root: root.clone(),
             manifest: crate::meta::parse_manifest(

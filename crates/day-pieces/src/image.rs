@@ -23,6 +23,7 @@ use day_spec::props::*;
 #[must_use]
 pub struct Image {
     source: crate::Reactive<day_spec::ImageSource>,
+    symbol_font: Option<day_spec::Font>,
     content_mode: ContentMode,
     aspect_ratio: Option<f64>,
     resizable: bool,
@@ -31,7 +32,7 @@ pub struct Image {
     /// The tint the view is REALIZED with (`sidebar_image`'s rows): a patch sent before the node
     /// has a native view is dropped, so a row built in a not-yet-realized cell would otherwise
     /// come up in the template default until its tint next changed.
-    tint: Option<day_spec::Ink>,
+    tint: Option<crate::Reactive<day_spec::Ink>>,
 }
 
 /// Draw an image from any [`ImageSource`](day_spec::ImageSource): a staged asset name, encoded
@@ -55,6 +56,7 @@ pub fn image<M>(source: impl IntoImageSource<M>) -> Image {
         resizable: false,
         decorative: false,
         template: false,
+        symbol_font: None,
         tint: None,
     }
 }
@@ -130,6 +132,13 @@ impl<F: Fn() -> day_spec::ImageSource + 'static> IntoImageSource<ImageFnMark> fo
 
 #[day_macros::builder(ImageBuilder)]
 impl Image {
+    /// Match a system symbol to a text style. UIKit follows Dynamic Type for semantic
+    /// styles. Toolkits without typographic symbols keep their standard icon size.
+    pub fn symbol_font(mut self, font: day_spec::Font) -> Self {
+        self.symbol_font = Some(font);
+        self
+    }
+
     /// How the image scales within its frame (default [`ContentMode::Fit`]).
     pub fn content_mode(mut self, m: ContentMode) -> Self {
         self.content_mode = m;
@@ -178,12 +187,16 @@ impl Image {
     /// logo or a scanned signature into the theme's ink; on a photo with no transparency it is
     /// a flat block of color.
     pub fn tint(mut self, color: impl Into<day_spec::Ink>) -> Self {
-        self.tint = Some(color.into());
+        self.tint = Some(crate::Reactive::Const(color.into()));
+        self
+    }
+    pub(crate) fn reactive_tint(mut self, tint: Option<crate::Reactive<day_spec::Ink>>) -> Self {
+        self.tint = tint;
         self
     }
     /// The tint to realize with; later changes go through `ImagePatch::Tint` (docs/vectors.md).
     pub(crate) fn initial_tint(mut self, tint: Option<day_spec::Ink>) -> Self {
-        self.tint = tint;
+        self.tint = tint.map(crate::Reactive::Const);
         self
     }
 }
@@ -203,10 +216,11 @@ impl Piece for Image {
         let seed = source.get_untracked();
         let props = ImageProps {
             source: seed.clone(),
+            symbol_font: self.symbol_font,
             decorative: self.decorative,
             content_mode: self.content_mode,
             aspect_ratio: self.aspect_ratio,
-            tint: self.tint,
+            tint: self.tint.as_ref().map(crate::Reactive::get_untracked),
             template: self.template,
         };
         let node = match self.aspect_ratio {
@@ -228,6 +242,7 @@ impl Piece for Image {
             ),
             None => cx.leaf(kinds::IMAGE, &props, Flex::default()),
         };
+        bind_tint(node, self.tint, props.tint);
         // A constant source reads the same value forever, so this seeds once and never patches;
         // a signal or closure replaces the pixels in the view that is already on screen rather
         // than realizing a second one, which would flash (docs/images.md).
@@ -334,6 +349,7 @@ impl Piece for Vector {
         let seed = tint.as_ref().map(super::canvas::Reactive::get_untracked);
         let props = ImageProps {
             source: source_seed.clone(),
+            symbol_font: None,
             decorative: self.decorative,
             content_mode: ContentMode::Fit,
             aspect_ratio: None,
@@ -354,25 +370,7 @@ impl Piece for Vector {
                 },
             );
         }
-        // A constant tint reads the same value forever, so this seeds once and never patches; a
-        // signal or closure re-runs and repaints the realized glyph.
-        if let Some(tint) = tint
-            && let Some(seed) = seed
-        {
-            day_reactive::bind_seeded(
-                seed,
-                move || tint.get(),
-                move |c: &day_spec::Ink| {
-                    day_core::with_tree(|t| {
-                        t.patch(
-                            node,
-                            Box::new(day_spec::props::ImagePatch::Tint(Some(*c))),
-                            false,
-                        );
-                    });
-                },
-            );
-        }
+        bind_tint(node, tint, seed);
         node
     }
 }
@@ -474,5 +472,31 @@ pub(crate) mod conformance {
                     .frame(40.0, 20.0)
             })
             .drive(|d: Drive| async move { d.a11y_audit(Some("image")).await })
+    }
+}
+
+fn bind_tint(
+    node: RNode,
+    tint: Option<crate::Reactive<day_spec::Ink>>,
+    seed: Option<day_spec::Ink>,
+) {
+    // A constant tint reads the same value forever, so this seeds once and never patches; a
+    // signal or closure re-runs and repaints the realized glyph.
+    if let Some(tint @ crate::Reactive::Dyn(_)) = tint
+        && let Some(seed) = seed
+    {
+        day_reactive::bind_seeded(
+            seed,
+            move || tint.get(),
+            move |c: &day_spec::Ink| {
+                day_core::with_tree(|t| {
+                    t.patch(
+                        node,
+                        Box::new(day_spec::props::ImagePatch::Tint(Some(*c))),
+                        false,
+                    );
+                });
+            },
+        );
     }
 }

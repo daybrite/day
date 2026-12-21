@@ -362,7 +362,7 @@ fn build_composed<V: Binding<f64>>(stepper: Stepper<V>, cx: &mut BuildCx) -> RNo
         button(day_localization::t(
             day_localization::key::day_stepper_decrement,
         ))
-        .icon(day_spec::Symbol::Remove)
+        .icon(day_spec::controls::vectors::minus.symbol())
         .icon_only()
         .compact()
         .action(dec)
@@ -371,7 +371,7 @@ fn build_composed<V: Binding<f64>>(stepper: Stepper<V>, cx: &mut BuildCx) -> RNo
         button(day_localization::t(
             day_localization::key::day_stepper_increment,
         ))
-        .icon(day_spec::Symbol::Add)
+        .icon(day_spec::controls::vectors::plus.symbol())
         .icon_only()
         .compact()
         .action(inc)

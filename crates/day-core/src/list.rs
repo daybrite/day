@@ -63,6 +63,10 @@ pub type SupplementBuild = Box<dyn Fn(RNode) -> BuiltRow>;
 pub struct ListSupplements {
     /// Content above the first row, scrolling with the rows.
     pub header: Option<SupplementBuild>,
+    /// An unindexed row with the list's ordinary margins, after the header.
+    pub leading: Option<SupplementBuild>,
+    /// An unindexed row with the list's ordinary margins, before the footer.
+    pub trailing: Option<SupplementBuild>,
     /// Content below the last row.
     pub footer: Option<SupplementBuild>,
     /// Content shown in place of the rows while the list has none; it fills the viewport.
@@ -70,6 +74,8 @@ pub struct ListSupplements {
     /// Space around the list's content, inside the scrolling area: the top and bottom scroll
     /// with the rows, the sides inset every row.
     pub padding: day_spec::Insets,
+    /// Optional replacement for the platform insets of ordinary items.
+    pub row_insets: Option<day_spec::Insets>,
 }
 
 impl ListSupplements {
@@ -78,6 +84,8 @@ impl ListSupplements {
         SupplementShape {
             pad_top: self.padding.top > 0.0,
             header: self.header.is_some(),
+            leading: self.leading.is_some(),
+            trailing: self.trailing.is_some(),
             empty: self.empty.is_some(),
             footer: self.footer.is_some(),
             pad_bottom: self.padding.bottom > 0.0,
@@ -87,13 +95,15 @@ impl ListSupplements {
     /// Whether the list has any supplementary row at all.
     pub(crate) fn any(&self) -> bool {
         let shape = self.shape();
-        shape.pad_top || shape.header || shape.empty || shape.footer || shape.pad_bottom
+        shape != SupplementShape::default()
     }
 
     /// Build supplementary row `which` into `anchor`. A padding row has no content.
     fn build(&self, which: Supplement, anchor: RNode) -> BuiltRow {
         let build = match which {
             Supplement::Header => self.header.as_ref(),
+            Supplement::Leading => self.leading.as_ref(),
+            Supplement::Trailing => self.trailing.as_ref(),
             Supplement::Footer => self.footer.as_ref(),
             Supplement::Empty => self.empty.as_ref(),
             Supplement::PadTop | Supplement::PadBottom => None,
@@ -113,6 +123,10 @@ impl ListSupplements {
 pub enum Supplement {
     /// The content padding above everything.
     PadTop,
+    /// A static row preceding the items.
+    Leading,
+    /// A static row following the items.
+    Trailing,
     /// The list's header.
     Header,
     /// The empty state, present only while the list has no items.
@@ -133,6 +147,8 @@ impl Supplement {
                 Supplement::Empty => 3,
                 Supplement::Footer => 4,
                 Supplement::PadBottom => 5,
+                Supplement::Leading => 6,
+                Supplement::Trailing => 7,
             }
     }
 }
@@ -142,6 +158,8 @@ impl Supplement {
 struct SupplementShape {
     pad_top: bool,
     header: bool,
+    leading: bool,
+    trailing: bool,
     empty: bool,
     footer: bool,
     pad_bottom: bool,
@@ -288,6 +306,9 @@ impl DisplayLayout {
         if shape.header {
             rows.push(DisplayRow::Extra(Supplement::Header));
         }
+        if shape.leading {
+            rows.push(DisplayRow::Extra(Supplement::Leading));
+        }
         if n == 0 && shape.empty {
             rows.push(DisplayRow::Extra(Supplement::Empty));
         }
@@ -308,6 +329,9 @@ impl DisplayLayout {
             }
             display.push(rows.len());
             rows.push(DisplayRow::Item(i));
+        }
+        if shape.trailing {
+            rows.push(DisplayRow::Extra(Supplement::Trailing));
         }
         if shape.footer {
             rows.push(DisplayRow::Extra(Supplement::Footer));
@@ -564,7 +588,9 @@ impl SectionMap {
                 .take_while(|row| {
                     !matches!(
                         row,
-                        DisplayRow::Extra(Supplement::Footer | Supplement::PadBottom)
+                        DisplayRow::Extra(
+                            Supplement::Trailing | Supplement::Footer | Supplement::PadBottom
+                        )
                     )
                 })
                 .count()
@@ -1157,6 +1183,21 @@ pub(crate) fn make_source(
         first_visible,
         viewport,
         reader_scroll,
+        is_static_row: sections
+            .filter(|_| {
+                driver.supplements.leading.is_some() || driver.supplements.trailing.is_some()
+            })
+            .map(|map| {
+                let map = map.clone();
+                Rc::new(move |i| {
+                    matches!(
+                        map.row(i),
+                        Some(DisplayRow::Extra(
+                            Supplement::Leading | Supplement::Trailing
+                        ))
+                    )
+                }) as Rc<dyn Fn(usize) -> bool>
+            }),
         is_supplement: sections.filter(|_| driver.supplements.any()).map(|map| {
             let map = map.clone();
             Rc::new(move |i| map.is_supplement(i)) as Rc<dyn Fn(usize) -> bool>
@@ -1557,6 +1598,32 @@ mod tests {
         assert_eq!(layout.display, vec![1, 2, 4, 6]);
         // The key that recurs opens a header of its own identity.
         assert_ne!(layout.heads[0].1, layout.heads[2].1);
+    }
+
+    #[test]
+    fn static_rows_surround_items_and_empty_content_without_indices() {
+        let shape = SupplementShape {
+            leading: true,
+            trailing: true,
+            ..shape(true, true, true)
+        };
+        let full = DisplayLayout::solve(2, None, shape);
+        assert_eq!(full.display, [2, 3]);
+        let empty = DisplayLayout::solve(0, None, shape);
+        assert_eq!(
+            empty.rows,
+            [
+                Supplement::Header,
+                Supplement::Leading,
+                Supplement::Empty,
+                Supplement::Trailing,
+                Supplement::Footer
+            ]
+            .map(DisplayRow::Extra)
+        );
+        assert_eq!(full.rows[..2], empty.rows[..2]);
+        assert_eq!(full.rows[4..], empty.rows[3..]);
+        assert_ne!(Supplement::Trailing.token(), Supplement::Leading.token());
     }
 
     #[test]

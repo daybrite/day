@@ -159,9 +159,9 @@ pub mod prelude {
         polygon, progress, prompt, rectangle, rounded_rectangle, route, route_param, route_params,
         row, save_file, scroll, section, secure_field, segment, shape, shape_group, shape_group_fn,
         share_action, share_support, slider, spacer, spinner, split, status_item, sub_menu,
-        swipe_action, switch, text_area, text_field, toggle, toolbar_button, toolbar_label,
-        toolbar_menu, toolbar_segmented, toolbar_separator, toolbar_toggle, vector, when,
-        with_environment, zstack,
+        swipe_action, switch, symbol_label, text_area, text_field, toggle, toolbar_button,
+        toolbar_label, toolbar_menu, toolbar_segmented, toolbar_separator, toolbar_toggle, vector,
+        when, with_environment, zstack,
     };
     pub use crate::{DropTarget, InteractionState};
     pub use crate::{Radius, Space, TextPreset};
@@ -237,9 +237,7 @@ pub mod prelude {
         Decoration, DecorationStyle, ListStyle, ParagraphRun, ParagraphStyle, RunStyle, StyledText,
         TextRun,
     };
-    pub use day_spec::{
-        LabelStyle, Symbol, ToolbarItem, ToolbarItemKind, ToolbarPlacement, ToolbarValue,
-    };
+    pub use day_spec::{LabelStyle, ToolbarItem, ToolbarItemKind, ToolbarPlacement, ToolbarValue};
     pub use day_spec::{MenuBarRole, MenuItem, MenuRole, Shortcut};
     pub use std::time::Duration;
 }

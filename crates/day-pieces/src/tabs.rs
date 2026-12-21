@@ -353,7 +353,7 @@ impl<K: Route> Piece for DocumentTabs<K> {
                                     })
                                 }),
                             crate::button(close_label.clone())
-                                .icon(day_spec::Symbol::Close)
+                                .icon(day_spec::controls::vectors::xmark.symbol())
                                 .icon_only()
                                 .action(move || {
                                     if let Some(f) = &close {

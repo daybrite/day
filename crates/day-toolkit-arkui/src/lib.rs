@@ -1309,24 +1309,10 @@ mod imp {
         }
     }
 
-    /// An icon as an image URI ArkUI loads: a standard symbol staged into the app's sandbox
-    /// cache (a file URI, since `NODE_IMAGE_SRC` reads a bare path as the name of a bundled asset:
-    /// "`GetAsset` failed"), or a bundled image from the app's rawfiles.
+    /// Resolve an icon through the same staged vector or raster as inline images.
     fn icon_source(icon: &day_spec::Icon) -> Option<String> {
-        match icon {
-            day_spec::Icon::Symbol(s) => day_spec::resource::stage_symbol_svg(*s)
-                .map(|p| format!("file://{}", p.to_string_lossy())),
-            day_spec::Icon::Image(name) => {
-                let vector = crate::resources::rawfile_exists(&format!("day/{name}.svg"));
-                let raster = crate::resources::rawfile_exists(&format!("day/{name}.png"));
-                (vector || raster).then(|| {
-                    format!(
-                        "resource://RAWFILE/day/{name}.{}",
-                        if vector { "svg" } else { "png" }
-                    )
-                })
-            }
-        }
+        let (uri, vector) = named_image(&icon.0);
+        (vector || crate::resources::rawfile_exists(&format!("day/{}.png", icon.0))).then_some(uri)
     }
 
     fn apply_button_content(

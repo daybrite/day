@@ -85,7 +85,7 @@ the architecture-level view and the rationale.
 | Dayscript recorder coverage — the step the recorder writes for every `Event` (generated, CI-gated) | [docs/recorder-matrix.md](docs/recorder-matrix.md) | [§14.6](#146-recording) |
 | menus — app menu, context menus, menu buttons (`menu_button`), roles, shortcuts | [docs/menus.md](docs/menus.md) | [§8.1](#81-the-toolkit-trait) |
 | deep links — scheme registration, cold/warm delivery, per-platform intake, desktop single-instance forwarding, `[[shortcuts]]` and run-time launcher shortcuts (iOS, Android, HarmonyOS, web, macOS Dock menu, Windows jump list, Linux `.desktop` actions) | [docs/deep-links.md](docs/deep-links.md) | [§10.5](#105-navigation-and-presentation) |
-| toolbars — `Decorate::toolbar`, placement and column, the item vocabulary, `Symbol` icons, per-backend realization | [docs/toolbars.md](docs/toolbars.md) | [§8.1](#81-the-toolkit-trait) |
+| toolbars — `Decorate::toolbar`, placement and column, the item vocabulary, app-defined symbols, per-backend realization | [docs/toolbars.md](docs/toolbars.md) | [§8.1](#81-the-toolkit-trait) |
 | search — `.searchable(Search)` on a navigation surface or a `nav_stack` page, placement as a preference, scopes, completions and submission | [docs/search.md](docs/search.md) | [§8.1](#81-the-toolkit-trait) |
 | cursor — `.cursor()`, the CSS vocabulary as `Cursor`, per-toolkit realization and `Cap::Cursor`, the `day::cursor::<toolkit>` extras | [docs/cursor.md](docs/cursor.md) | [§5.3](#53-built-in-pieces-mvp-set), [§8.1](#81-the-toolkit-trait) |
 | size classes — window width/height buckets, per-window signal, re-presenting a nav host on a breakpoint; resizable windows on ios-uikit and android-material and what each platform requires; the `RowFit` row fit policies and the debug overflow diagnostic | [docs/size-classes.md](docs/size-classes.md) | [§5.3](#53-built-in-pieces-mvp-set), [§10.5](#105-navigation-and-presentation) |
@@ -1008,14 +1008,14 @@ open_link(target)                  // shared default for link(), markdown and Te
 button(text).action(f)             // .bordered() / .prominent() / .tint(color) / .selected(on)
                                    //   (docs/buttons.md)
     .destructive()                 //   the platform's destructive colors within the style
-    .icon(Symbol::Play)            // native symbol; reactive symbol sources are supported
+    .icon(res::vectors::play_fill.symbol())            // native symbol; reactive symbol sources are supported
     .icon_only()                   // hide the visible title, retain its accessible name
 button(name).image(asset).icon_only().plain().icon_tint(ink).selected(saved) // asset can be reactive
                                    // reactive template, one native control and accessible title
 button(name).content(artwork)      // Button::content measures the artwork, one native action
 button(text).image(res::vectors::mark) // bundled image/vector instead of a symbol
 menu_button(text, entries | || entries) // a native pull-down: the press opens the MenuEntry
-    .icon(Symbol::More).icon_only()    //   list, built when it opens; button looks (.plain(),
+    .icon(res::vectors::ellipsis.symbol()).icon_only()    //   list, built when it opens; button looks (.plain(),
                                        //   .enabled(e), …); docs/menus.md "Menu buttons"
 toggle(on)                         // two-way bool; .enabled(e) on toggle, slider, text_field and
                                    //   picker too, constant or reactive (as on button)
@@ -1044,6 +1044,9 @@ picker(value, [(v, title), …])     // one-of-N typed by value (T: Clone + Part
 picker_optional(opt_value, opts)   // Option<T>: None = nothing chosen
 progress(fraction)   spinner()     // docs/progress.md
 image(res::images::logo)           // typed resource constants (§18.5)
+image(res::vectors::star_fill.symbol()).symbol_font(Font::Body).tint(SystemColor::Favorite)
+                                   // inline system symbol, UIKit follows the semantic text style
+image(res::vectors::person_crop_circle.symbol()) // prefer person.crop.circle on UIKit and AppKit
 image(source).resizable().fill()   // Image::resizable takes proposed bounds, fill crops inside
 image(bytes)   image(&bitmap)      // encoded bytes / a `day::decode_image` handle (docs/images.md);
                                    // a canvas draws the handle with `d.image(&bitmap, rect)`
@@ -1079,7 +1082,8 @@ scroll(child)                      // the platform's scroll view (docs/scroll.md
     .scroll_target(binding)        //   a consumed command, animated
 adaptive((label, control, result)) // a row that stacks on a compact width without rebuilding
     .spacing(Space::S).stack_at(c) //   its children (docs/size-classes.md)
-form((section((…)).title(t), …))   // grouped platform forms (docs/forms.md)
+form((section((…)).title(t), …)).inset() // platform page margins (docs/forms.md)
+symbol_label(res::vectors::clock.symbol(), label(duration)) // aligned accessory and title
                                    //   UIKit separates the visible rows, including each keyed item
 labeled(caption, control)          //   a settings row per platform (Cap::FormTrailing /
                                    //   Cap::FieldLabel); a field claims the label through
@@ -1106,6 +1110,7 @@ each(items_fn, key_fn, build_fn)   // reactive keyed collection (§5.4)
 test_host(content_fn)              // a test build's root: the content, or the case `day test`
                                    //   drives shown alone, built fresh (docs/testing.md)
 list(items(items_fn, key_fn), row_fn) // native recycling list (§10, docs/list.md)
+    .row_insets(Insets::ZERO)      // edge-to-edge item content, native minimum height
     .on_navigate(open)             // activation with native push affordance when available
     .row_background(color_for_slot) // reactive item fill, behind the native selection
                                    // label(title).separator_anchor() inside the custom body
@@ -1116,7 +1121,8 @@ list(items(items_fn, key_fn), row_fn) // native recycling list (§10, docs/list.
     .follow_end(40.0)              // follow new rows while the end is within 40 pt
     .on_end_reached(400.0, f)      // once per approach: the moment to load more
     .visible_rows(binding)         // the visible items, a Range<usize> (Cap::ListViewport)
-    .header(f).footer(f).empty(f)  // rows of their own around the items, on every toolkit
+    .header(f).footer(f).empty(f)  // edge-to-edge content around or in place of the items
+    .leading_row(f).trailing_row(f) // static controls with row margins, outside the item indices
     .content_padding(insets)
     .scroll_to_row(binding)        // a consumed command: an index, or a RowTarget with
                                    //   .align(RowAlign::…) and .instant()
@@ -1913,10 +1919,10 @@ pub trait Layout: 'static {
   between ordinary views. A flexible spacer supplies its own 8-point minimum in place
   of both adjacent gaps. A column reads the label's current font for the gap
   above and below it, with tighter leading between labels. The layout protocol's
-  `forwards_label_spacing` defaults to false. A wrapper with a single child can
-  opt in when it preserves both vertical text edges. A background or width
-  constraint passes the request through. Vertical padding or a height constraint
-  ends the search. These approximate SwiftUI
+  `forwards_label_spacing` receives the adjacent edge. A width constraint
+  passes both edges through. Padding masks only the padded edge, so top
+  padding on a heading preserves its font-dependent gap below. A height
+  constraint masks both. These approximate SwiftUI
   defaults on either side of the Liquid Glass transition. Other toolkits default to zero.
   Stacks resolve gaps after expanding transparent groups, before distributing space,
   and use the same calculation for measurement, baseline offsets and placement.
@@ -2280,10 +2286,26 @@ List and form row heights are separate minima.
 `Toolkit::metrics()` selects an immutable profile for a mount. The tree forwards
 the reference to piece builders. No global mutable theme, string lookup or
 per-node copy of the table is needed. Keep dynamic quantities out of this profile.
+A grouped form takes its heading typography, note gap, section spacing,
+optional outer insets and symbol column from `FormMetrics`. UIKit uses uppercase
+footnotes on classic systems and mixed-case headlines on Liquid Glass.
+`symbol_label` marks its text as a separator anchor. The section maps each
+anchor to its row after placement, including logical leading edges in RTL.
+Rules lie inside the preceding row and the toolkit chooses their thickness.
+A list's `row_insets` replaces just the item margins, before content padding.
+Supplementary views and the platform's minimum height keep their own rules.
+
 `label_spacing` reads the current font. `grouped_row_metrics` and `list_row_metrics`
-start with the profile and can read native controls. UIKit measures a real cell,
-refreshes its measurements on Dynamic Type changes, and reads table margins at the
-available width. Desktop scrollbars and safe areas also remain live queries.
+start with the profile and can read native controls. UIKit measures a stock cell's
+content view so the table's separator never inflates the minimum. It refreshes that
+measurement on Dynamic Type changes and reads table margins at the available width.
+Classic inset sections keep their own vertical insets around taller content.
+From iOS 26 grouped sections use the measured vertical margins too.
+In a list or grouped form a labeled switch can own its row's vertical sizing.
+`FormMetrics::switch_row` selects ordinary content insets by default. UIKit uses
+the touch minimum for a short label before iOS 26 and the native row minimum
+from iOS 26. Text can wrap and grow the row in either case. The switch shares
+the vertical margins and sits at the trailing edge by its alignment rectangle. Desktop scrollbars and safe areas also remain live queries.
 
 - [UIKit](crates/day-toolkit-uikit/src/metrics.rs) selects the grouped section shape
   at runtime, with a 10 pt radius before iOS 26 and 26 pt from iOS 26. Weighted
@@ -2472,7 +2494,7 @@ pub trait Toolkit: Sized + 'static {
     fn metrics(&self) -> &'static ToolkitMetrics // defaults for this toolkit and OS generation
     fn label_spacing(&self, label: &Handle) -> Option<LabelSpacing> // text edges in a column
     fn grouped_row_metrics(&mut self) -> RowMetrics // eager grouped sections, no table required
-    fn set_section_separators(&mut self, card, left, width, ys) // current row boundaries, empty clears
+    fn set_section_separators(&mut self, card, rules) // current row boundaries, empty clears
 
     // native recycling lists (§10, docs/list.md)
     fn attach_list(&mut self, host, source: ListSource) {}
@@ -3559,9 +3581,11 @@ process is not supported.
 > replaced `.stick_to_bottom()`) and `.on_end_reached` are derived from it in day-pieces.
 > `ListSource::reader_scroll` (`Cap::ListReaderScroll`) tells a scroll the reader starts from
 > one the app asked for, so `.follow_end` stops the moment the reader takes the list.
-> `.header`, `.footer`, `.empty` and `.content_padding` are display rows day-core adds around
-> the items through the same map that serves section headers; `ListSource::is_supplement`
-> tells a host which rows to size to their content and leave unselected. A row scroll is the
+> Day-core maps `.header`, `.leading_row`, the items or `.empty`, `.trailing_row` and
+> `.footer` between the two ends of `.content_padding`. `ListSource::is_supplement` keeps
+> all these additions outside data selection, navigation, swipe and item indices.
+> `is_static_row` identifies the two rows that retain list margins. UIKit reuses
+> separate cells for those controls, with a separator and no disclosure accessory. A row scroll is the
 > duty `Toolkit::list_scroll(ListScroll { row, align, animated })`, and `.scroll_to_row` is a
 > consumed command like `scroll_target`. The `first_visible` report and the plain scroll
 > patches remain in day-spec until every toolkit answers the new report and duty.
@@ -7072,8 +7096,36 @@ Assets ship platform-idiomatically, with the per-target mechanics specified now:
 
 [Parent-sized images](docs/images.md#size-from-the-parent) take both proposed lengths
 without consulting the bitmap. `Image::resizable` uses zero for an unbounded length.
+
+`image(res::vectors::star.symbol())` opts into system lookup. `.symbol_font` sets a semantic
+text style on the UIKit image view so the same symbol tracks Dynamic Type across
+source changes. Other toolkits use their regular icon sizes. A bundled image keeps
+its own dimensions. `SystemColor::Favorite` uses system yellow on UIKit and AppKit,
+with a fallback palette for other platforms. New role IDs append to the wire table.
 A specified aspect ratio takes precedence. The rendering mode still controls cropping,
 letterboxing or stretching. Intrinsic measurement remains the default.
+
+An [app-defined symbol](docs/vectors.md#app-defined-symbols) starts with a generated
+vector constant. `VectorName::symbol` returns an `ImageName` for inline images, buttons,
+toolbars and navigation. On Apple targets the image name carries a reserved `day-sf:`
+prefix, outside the portable filename alphabet. At realization and on each source
+change, UIKit and AppKit use `day_spec::resource::resolve_apple_image` to try the
+SF Symbol with underscores replaced by dots. If lookup fails, the loader receives
+the original vector stem. This also lets older systems display newer symbols.
+The file resolvers strip the prefix for GTK and Qt on macOS. Other targets receive
+the plain stem directly. Unmarked vectors always load the bundled artwork.
+The [AppKit test](crates/day-toolkit-appkit/tests/native_symbols.rs) checks both
+paths against a real system lookup.
+
+Applications own their symbol vocabulary and SVGs. The same generated constant
+can be used for plain vectors and system-backed symbols. Reusable controls
+declare `vectors = true` under `[package.metadata.day.piece]`. Their build script
+calls `day_build::generate_piece_vectors`. The CLI walks the selected dependency
+graph and stages the SVGs under the same package prefix as the generated
+accessors. Duplicate output names fail the build. Only the portion after the last
+`__` participates in system lookup. The full name identifies the fallback.
+The framework's private control artwork uses this pipeline, including Android
+drawables and HarmonyOS raw files. There is no shared app icon catalog.
 
 App icons are generated by `day prepare` through `day-vector` (resvg/usvg/tiny-skia),
 including PNG renditions, Apple asset catalogs, `.icns`, and `.ico` containers. Generated

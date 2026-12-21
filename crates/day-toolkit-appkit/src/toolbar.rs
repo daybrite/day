@@ -15,9 +15,7 @@ use std::time::{Duration, Instant};
 
 use day_spec::ffi_guard;
 use day_spec::sidetable::SideTable;
-use day_spec::{
-    Event, Icon, NodeId, Symbol, ToolbarItem, ToolbarItemKind, ToolbarPatch, ToolbarValue,
-};
+use day_spec::{Event, Icon, NodeId, ToolbarItem, ToolbarItemKind, ToolbarPatch, ToolbarValue};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -56,50 +54,10 @@ pub(crate) fn cover_dismissed(cover: usize) {
     });
 }
 
-/// The SF Symbol each standard symbol draws as: the shared Apple table (day-spec), so the
-/// menu items in day-toolkit-uikit and the toolbar items here never drift apart.
-fn sf_symbol(s: Symbol) -> &'static str {
-    day_spec::sf_symbol_name(s)
-}
-
-/// The `NSImage` a toolbar item draws for `icon`: the SF Symbol for a standard symbol, the
-/// staged vector (as a template image) for a bundled one. Public as [`crate::toolbar_image`]
-/// for the piece renderers that build their own `NSToolbar` on a Day window (the settings
-/// panel's preference tabs), so their items resolve icons exactly as Day's toolbar does.
+/// Resolve a toolbar or preference icon through the shared Apple image loader.
 #[must_use]
-pub fn image_for(icon: &Icon, label: &str, mtm: MainThreadMarker) -> Option<Retained<NSImage>> {
-    match icon {
-        Icon::Symbol(s) => {
-            let name = sf_symbol(*s);
-            if name.is_empty() {
-                return None;
-            }
-            NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &NSString::from_str(name),
-                Some(&NSString::from_str(label)),
-            )
-        }
-        // A bundled image, as a template so the system tints it for the title bar the way it
-        // tints its own symbols.
-        //
-        // The glyph SVG comes first, exactly as the sidebar's `resolve_nav_icons` does it: on this
-        // backend a `resource/vectors/` asset stages as an SVG and nothing else, so looking only
-        // for a raster found nothing and the item silently fell back to drawing its label, a
-        // toolbar button reading "Star" where a star belonged. NSImage renders the SVG at whatever
-        // size the bar asks for, which is the better result anyway.
-        Icon::Image(name) => {
-            use objc2::AllocAnyThread as _;
-            let _ = mtm;
-            let path = day_spec::resource::resolve_vector_svg(name)
-                .or_else(|| day_spec::resource::resolve_image_file(name))?;
-            let img = NSImage::initWithContentsOfFile(
-                NSImage::alloc(),
-                &NSString::from_str(&path.to_string_lossy()),
-            )?;
-            img.setTemplate(true);
-            Some(img)
-        }
-    }
+pub fn image_for(icon: &Icon, _label: &str, _mtm: MainThreadMarker) -> Option<Retained<NSImage>> {
+    crate::named_nsimage(&icon.0, true)
 }
 
 // --- the per-item target -----------------------------------------------------------------

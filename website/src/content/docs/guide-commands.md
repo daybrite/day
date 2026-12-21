@@ -28,7 +28,7 @@ let star = Command::new(
     move || starred.update(|on| *on = !*on),
 )
 .checked(starred)
-.icon(Symbol::Star)
+.icon(res::vectors::star.symbol())
 .shortcut(Shortcut::primary("d"));
 
 let menu = star.clone();

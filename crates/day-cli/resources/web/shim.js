@@ -3321,7 +3321,7 @@ function ownFill(el) {
 const SYSTEM_COLOR_VARS = [
   '--day-accent', '--day-fg', '--day-fg-2', '--day-bg', '--day-surface', '--day-fg-3',
   '--day-placeholder', '--day-link', '--day-separator', '--day-control', '--day-grouped',
-  '--day-elevated', '--day-selection', '--day-destructive', '--day-success', '--day-warning',
+  '--day-elevated', '--day-selection', '--day-destructive', '--day-success', '--day-warning', '--day-favorite',
 ];
 // Any CSS color as "r,g,b,a" in 0..1, as it resolves on the page now: the computed value
 // where the engine reports it numerically, else through a canvas, which parses any syntax.

@@ -61,7 +61,7 @@ type CodeAccessory = Rc<dyn Fn(MarkdownCode) -> AnyPiece>;
 /// markdown(move || reply.get())          // a streamed reply: only the last block re-parses
 ///     .code_accessory(|code| {
 ///         button(res::str::copy())
-///             .icon(Symbol::Copy)
+///             .icon(res::vectors::doc_on_doc.symbol())
 ///             .icon_only()
 ///             .plain()
 ///             .action(move || copy_text(code.text()))

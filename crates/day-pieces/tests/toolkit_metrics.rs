@@ -100,6 +100,49 @@ fn the_form_owns_grouped_rows_and_the_control_owns_standalone_rows() {
 }
 
 #[test]
+fn symbol_rows_share_a_text_edge_and_move_the_rule_with_it() {
+    // Synthetic artwork and text. Deliberately mix a symbol and a plain row.
+    let probe = mount(
+        form((section((
+            each(
+                items(|| vec![1_u32], |key| *key),
+                |_: ItemSlot<u32, u32>| {
+                    symbol_label(
+                        day_spec::VectorName::from_static("fixture").symbol(),
+                        label("First").id(day_core::id!(first_text)),
+                    )
+                },
+            ),
+            label("Second").id(day_core::id!(second_text)),
+            label("Last"),
+        )),))
+        .inset()
+        .any(),
+    );
+    let rules = probe
+        .find_by_kind(day_spec::kinds::CONTAINER)
+        .into_iter()
+        .find_map(|(_, widget)| (widget.section_rules.len() == 2).then_some(widget.section_rules))
+        .expect("two separators");
+    // The first label is local to its symbol row, the second to the card.
+    assert_eq!(
+        rules[0].origin.x,
+        FIXTURE.form.grouped_row.insets.leading + frame("first_text").origin.x
+    );
+    assert_eq!(rules[1].origin.x, frame("second_text").origin.x);
+    assert_eq!(
+        rules[0].origin.x - rules[1].origin.x,
+        FIXTURE.form.symbol_indent
+    );
+    assert_eq!(
+        rules[1].size.width - rules[0].size.width,
+        FIXTURE.form.symbol_indent
+    );
+    let (icon, _) = probe.find_by_kind(day_spec::kinds::IMAGE).remove(0);
+    assert!(probe.widget(icon).frame.size.height > 0.);
+}
+
+#[test]
 fn the_search_field_stays_put_when_the_leading_action_changes() {
     let active = Signal::new(false);
     let probe = mount(
@@ -237,5 +280,40 @@ fn reports_inside_a_native_callback_reflow_without_remounting_or_resizing() {
     assert_eq!(
         day_core::with_tree(|tree| tree.find_by_id("adaptive")),
         Some(node)
+    );
+}
+
+#[test]
+fn a_switch_shares_the_row_height_but_a_standalone_control_keeps_its_minimum() {
+    const SWITCHES: ToolkitMetrics = ToolkitMetrics {
+        form: FormMetrics {
+            switch_row: day_spec::SwitchRowHeight::TouchTarget,
+            ..FIXTURE.form
+        },
+        ..FIXTURE
+    };
+    day_core::uninstall_tree();
+    let (mut toolkit, probe) = MockToolkit::new_with_manual_clock();
+    toolkit.metrics = &SWITCHES;
+    probe.set_form_trailing(true);
+    day_core::launch_with(toolkit, WindowOptions::default(), || {
+        let state = Signal::new(false);
+        column((
+            labeled("Switch", toggle(state)).wrapper_id(day_core::id!(standalone_switch)),
+            form((section((
+                labeled("Setting", toggle(state)),
+                labeled("Other", rectangle().frame(20., 10.)),
+            ))
+            .wrapper_id(day_core::id!(settings)),)),
+        ))
+        .any()
+    });
+    assert_eq!(frame("standalone_switch").size.height, 53.);
+    assert_eq!(frame("settings").size.height, 53. + 64.);
+    assert!(
+        probe
+            .find_by_kind(day_spec::kinds::CONTAINER)
+            .iter()
+            .any(|(_, widget)| widget.section_separators == [53.])
     );
 }

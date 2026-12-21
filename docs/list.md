@@ -210,6 +210,18 @@ list(rows, row_view)
 
 - [`.header(build)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ListBuilder.html#tymethod.header) and [`.footer(build)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ListBuilder.html#tymethod.footer) put content above the first
   row and below the last. Both scroll with the rows.
+- [`.leading_row(build)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ListBuilder.html#tymethod.leading_row)
+  puts a control such as a filter between the header and the first item.
+  [`.trailing_row(build)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ListBuilder.html#tymethod.trailing_row)
+  puts one after the items and before the footer. Both keep the list's margins and
+  stay visible around the empty state. UIKit gives them the same separator as an item.
+
+  ```rust
+  list(places, place_row)
+      .leading_row(move || labeled(res::str::favorites_only(), toggle(only)))
+      .on_navigate(open_place)
+  ```
+
 - [`.empty(build)`](https://docs.rs/day-pieces/latest/day_pieces/trait.ListBuilder.html#tymethod.empty) shows content in place of the rows while the list has none,
   centered in the viewport (between the header and the footer when the list has them). It goes
   when the first row arrives and returns when the last one leaves. When it returns, the list
@@ -219,13 +231,12 @@ list(rows, row_view)
   scrolling area. The top and bottom scroll with the rows, so the last row can clear a
   floating composer or tab bar. The sides inset every row.
 
-None of these is a row. Nothing selects, activates, swipes or drags them, and every row index
-(selection, swipe offers, `selected_rows`, `scroll_to_row`, `visible_rows`) counts rows only.
+Only items in the data source participate in selection, activation, swipes, moves
+and item indices. A switch inside a static row still handles its own taps.
 
-They work the same on every toolkit, because day-core adds them as rows of their own around
-the items: the host binds them like any row. `ListSource::is_supplement` tells the host which
-rows they are, so that it sizes them to their content in a `Uniform` list and draws no
-separator, selection or swipe affordance on them.
+Day adds these views to the host's display rows. `ListSource::is_supplement`
+identifies them for sizing and interaction. `ListSource::is_static_row` distinguishes
+the leading and trailing controls from banners and padding, which need no separator.
 
 ### Sections
 
@@ -430,6 +441,11 @@ list(items(move || places.get(), |p| p.id), move |slot| {
 })
 .on_navigate(move |id| selected.set(Some(id)))
 ```
+
+For full-width artwork, [`.row_insets(Insets::ZERO)`](https://docs.rs/day-pieces/latest/day_pieces/struct.List.html#method.row_insets)
+removes the platform's item margins. It leaves the minimum height, content
+padding and supplementary views intact. A horizontal photo strip can fill
+the row while a heading above it supplies the separator's leading edge.
 
 Apply [`.separator_anchor()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.separator_anchor) directly to a label to align the UIKit separator
 with its leading edge after layout. A recycled cell tracks its current label.
@@ -793,7 +809,7 @@ list(source, row)
         let read = is_read(i);
         vec![
             swipe_action(if read { str::mark_unread() } else { str::mark_read() })
-                .symbol(if read { Symbol::CircleFilled } else { Symbol::Circle })
+                .symbol(if read { res::vectors::circle_fill.symbol() } else { res::vectors::circle.symbol() })
                 .tint(palette().accent)
                 .action(move || set_read(i, !read)),
         ]

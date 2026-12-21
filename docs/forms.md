@@ -42,10 +42,10 @@ form((
 ))
 ```
 
-- [`form(sections)`](https://docs.rs/day-pieces/latest/day_pieces/fn.form.html) — a vertical run (spacing 16) that provides the shared label column to every
+- [`form(sections)`](https://docs.rs/day-pieces/latest/day_pieces/fn.form.html) — a vertical run of sections that provides the shared label column to every
   [`labeled`](https://docs.rs/day-pieces/latest/day_pieces/fn.labeled.html) row underneath it, via the scoped environment ([docs/environment](environment.md)).
-- [`section`](https://docs.rs/day-pieces/latest/day_pieces/fn.section.html)`(children)`[`.title`](https://docs.rs/day-pieces/latest/day_pieces/trait.FormSectionBuilder.html#tymethod.title)`(t)` — one grouped card: an optional footnote-style header above a
-  rounded card (radius 10, content padded 14, spacing 10). Children are arbitrary pieces;
+- [`section`](https://docs.rs/day-pieces/latest/day_pieces/fn.section.html)`(children)`[`.title`](https://docs.rs/day-pieces/latest/day_pieces/trait.FormSectionBuilder.html#tymethod.title)`(t)` — one grouped card: an optional header above a
+  rounded card with platform-specific spacing. Children are arbitrary pieces;
   [`labeled`](https://docs.rs/day-pieces/latest/day_pieces/fn.labeled.html) rows are just the ones that participate in alignment. A [`section`](https://docs.rs/day-pieces/latest/day_pieces/fn.section.html) also works
   standalone, outside any [`form`](https://docs.rs/day-pieces/latest/day_pieces/fn.form.html).
 - [`labeled(text, control)`](https://docs.rs/day-pieces/latest/day_pieces/fn.labeled.html) — one form row: the label sits right-aligned in the form-wide column,
@@ -74,10 +74,34 @@ of a settings row on the platform it runs on. Two capabilities decide it:
 
 Everywhere else the row keeps the aligned label column of a desktop form, described above.
 
+Use [`.inset()`](https://docs.rs/day-pieces/latest/day_pieces/struct.Form.html#method.inset)
+on a form directly inside a scroll view to apply the platform’s page margins once.
+On iOS 18 and earlier, grouped titles use uppercase footnotes. On iOS 26 and
+later, they use the headline style and preserve the localized text’s case.
+Both follow Dynamic Type. Footers keep the footnote style.
+
+[`symbol_label`](https://docs.rs/day-pieces/latest/day_pieces/fn.symbol_label.html)
+aligns the text of rows with different [symbols](/docs/reference/vectors#app-defined-symbols).
+The separator starts at the content edge on UIKit.
+
+```rust
+scroll(form((
+    section((
+        symbol_label(res::vectors::clock.symbol(), labeled(res::str::length(), label(duration))),
+        symbol_label(res::vectors::person.symbol(), label(name)),
+    )).title(res::str::meeting_info()),
+)).inset())
+```
+
 On iOS a [`section`](https://docs.rs/day-pieces/latest/day_pieces/fn.section.html) is a grouped
 list. A control or layout occupies one row. A keyed [`each`](https://docs.rs/day-pieces/latest/day_pieces/fn.each.html)
-contributes one row per visible item. UIKit measures a stock cell for the vertical
-insets and minimum height shared with [lists](/docs/reference/list). The card
+contributes one row per visible item. UIKit measures the same minimum height as
+[lists](/docs/reference/list). Classic grouped rows allow six points above and
+below taller content. From iOS 26 the stock cell supplies those margins too. A labeled
+[toggle](/docs/reference/toggle) shares those vertical margins with its text.
+Before iOS 26 a short switch row fits the standard touch target. On newer
+systems the native cell sets the minimum. A longer label wraps and grows
+the row as the text size increases. The card
 uses a 16-point side inset. The section title and footer align with the row
 content and use the secondary text color. A taller control grows the row, and an empty
 conditional child takes no space. When Dynamic Type changes, Day remeasures

@@ -12,9 +12,7 @@
 use std::collections::HashMap;
 
 use day_spec::sidetable::SideTable;
-use day_spec::{
-    Event, Icon, Symbol, ToolbarItem, ToolbarItemKind, ToolbarPatch, ToolbarValue, ffi_guard,
-};
+use day_spec::{Event, Icon, ToolbarItem, ToolbarItemKind, ToolbarPatch, ToolbarValue, ffi_guard};
 use libadwaita as adw;
 
 // AdwHeaderBar's packing methods and every GTK widget trait this file uses come through the
@@ -23,122 +21,17 @@ use adw::prelude::*;
 
 use crate::{Gtk, Handle, emit};
 
-/// The freedesktop icon names a standard symbol can draw as, best first. Symbolic variants,
-/// because that is what a header bar wants: they recolor with the theme, in dark mode and on
-/// selection. More than one name per symbol because icon themes vary in how complete they are —
-/// a bare Adwaita install on a non-Linux host is missing a good number of these.
-fn icon_candidates(s: Symbol) -> &'static [&'static str] {
-    match s {
-        Symbol::Add => &["list-add-symbolic"],
-        Symbol::Remove => &["list-remove-symbolic"],
-        Symbol::Delete => &["user-trash-symbolic", "edit-delete-symbolic"],
-        Symbol::Edit => &["document-edit-symbolic", "edit-symbolic"],
-        Symbol::New => &["document-new-symbolic", "list-add-symbolic"],
-        Symbol::Open => &["document-open-symbolic", "folder-open-symbolic"],
-        Symbol::Save => &["document-save-symbolic"],
-        Symbol::Print => &["document-print-symbolic", "printer-symbolic"],
-        Symbol::Refresh => &["view-refresh-symbolic"],
-        Symbol::Search => &["system-search-symbolic", "edit-find-symbolic"],
-        Symbol::Share => &["emblem-shared-symbolic", "send-to-symbolic"],
-        Symbol::Settings => &["preferences-system-symbolic", "emblem-system-symbolic"],
-        Symbol::Info => &["dialog-information-symbolic", "help-about-symbolic"],
-        Symbol::Star => &["starred-symbolic", "non-starred-symbolic", "star-symbolic"],
-        Symbol::Bookmark => &["user-bookmarks-symbolic", "bookmark-new-symbolic"],
-        Symbol::Back => &["go-previous-symbolic"],
-        Symbol::Forward => &["go-next-symbolic"],
-        Symbol::Up => &["go-up-symbolic", "pan-up-symbolic"],
-        Symbol::Down => &["go-down-symbolic", "pan-down-symbolic"],
-        Symbol::Home => &["go-home-symbolic", "user-home-symbolic"],
-        Symbol::Sidebar => &["sidebar-show-symbolic", "view-dual-symbolic"],
-        Symbol::Filter => &["view-filter-symbolic", "funnel-symbolic"],
-        Symbol::Sort => &["view-sort-ascending-symbolic"],
-        Symbol::More => &["view-more-symbolic", "open-menu-symbolic"],
-        Symbol::Play => &["media-playback-start-symbolic"],
-        Symbol::Pause => &["media-playback-pause-symbolic"],
-        Symbol::Stop => &["media-playback-stop-symbolic"],
-        Symbol::Camera => &["camera-photo-symbolic", "camera-symbolic"],
-        Symbol::Code => &["text-x-script-symbolic", "utilities-terminal-symbolic"],
-        Symbol::Light => &["weather-clear-symbolic", "display-brightness-symbolic"],
-        Symbol::Dark => &["weather-clear-night-symbolic", "night-light-symbolic"],
-        Symbol::Auto => &[
-            "preferences-desktop-theme-symbolic",
-            "emblem-system-symbolic",
-        ],
-        Symbol::ZoomIn => &["zoom-in-symbolic"],
-        Symbol::ZoomOut => &["zoom-out-symbolic"],
-        Symbol::ZoomReset => &["zoom-original-symbolic", "zoom-original"],
-        Symbol::Undo => &["edit-undo-symbolic"],
-        Symbol::Redo => &["edit-redo-symbolic"],
-        Symbol::Copy => &["edit-copy-symbolic"],
-        Symbol::Cut => &["edit-cut-symbolic"],
-        Symbol::Paste => &["edit-paste-symbolic"],
-        Symbol::Mail => &["mail-send-symbolic", "mail-unread-symbolic"],
-        Symbol::Folder => &["folder-symbolic"],
-        Symbol::Document => &["text-x-generic-symbolic", "document-symbolic"],
-        Symbol::Check => &["object-select-symbolic", "emblem-ok-symbolic"],
-        Symbol::Close => &["window-close-symbolic"],
-        Symbol::Warning => &["dialog-warning-symbolic"],
-        // Inkscape/LibreOffice ship these under the standard drawing names; a theme without
-        // them falls through to Day's own outline (see `dress_button`).
-        Symbol::Rectangle => &["draw-rectangle-symbolic", "draw-rectangle"],
-        Symbol::Oval => &["draw-ellipse-symbolic", "draw-ellipse"],
-        Symbol::Line => &["draw-line-symbolic", "draw-line"],
-        Symbol::Group => &["object-group-symbolic", "object-group"],
-        Symbol::Ungroup => &["object-ungroup-symbolic", "object-ungroup"],
-        Symbol::Location => &["find-location-symbolic", "find-location"],
-        Symbol::Tabs => &["view-paged-symbolic", "tab-new"],
-        Symbol::Book => &["user-bookmarks-symbolic", "bookmarks"],
-        Symbol::History => &["document-open-recent-symbolic", "document-open-recent"],
-        Symbol::OpenExternal => &["external-link-symbolic", "adw-external-link-symbolic"],
-        // The vocabulary is `#[non_exhaustive]`: an unmapped symbol falls back to the item's
-        // label rather than to GTK's broken-image icon.
-        _ => &[],
-    }
-}
-
-/// The first candidate the running icon theme actually has. Setting a name the theme lacks
-/// paints GTK's broken-image glyph, which is worse than the item's own text.
-#[must_use]
-pub fn icon_name_for(s: Symbol) -> Option<&'static str> {
-    icon_name(s)
-}
-
-fn icon_name(s: Symbol) -> Option<&'static str> {
-    let theme = gtk4::gdk::Display::default().map(|d| gtk4::IconTheme::for_display(&d));
-    icon_candidates(s)
-        .iter()
-        .copied()
-        .find(|name| theme.as_ref().is_some_and(|t| t.has_icon(name)))
-}
-
 /// Apply an item's icon to a button, falling back to its label when there is no icon (a header
 /// bar button with neither would be an invisible click target).
 fn dress_button(button: &impl IsA<gtk4::Button>, item: &ToolbarItem) {
     let button = button.as_ref();
-    let mut dressed = false;
-    match &item.icon {
-        Some(Icon::Symbol(s)) => {
-            if let Some(name) = icon_name(*s) {
-                button.set_icon_name(name);
-                dressed = true;
-            } else if let Some(img) = crate::symbol_outline_icon(*s) {
-                // The theme does not carry this one — draw Day's own (see symbol_outline_icon).
-                button.set_child(Some(&img));
-                dressed = true;
-            }
-        }
-        // A bundled image: tint it to the theme foreground like the sidebar icons, so a black
-        // template glyph stays visible on a dark-mode toolbar instead of rendering dark-on-dark.
-        Some(Icon::Image(name)) => {
-            if let Some(img) = crate::tinted_template_icon(name, None) {
-                button.set_child(Some(&img));
-                dressed = true;
-            }
-        }
-        _ => {}
-    }
-    // A header-bar button with neither an icon nor a label is an invisible click target.
-    if !dressed {
+    if let Some(img) = item
+        .icon
+        .as_ref()
+        .and_then(|icon| crate::tinted_template_icon(&icon.0, None))
+    {
+        button.set_child(Some(&img));
+    } else {
         button.set_label(&item.label);
     }
     // GNOME HIG: header-bar buttons are flat until hovered.
@@ -422,14 +315,7 @@ fn build_item(item: &ToolbarItem, suppress: &std::rc::Rc<std::cell::Cell<bool>>)
             for (i, seg) in segments.iter().enumerate() {
                 let b = gtk4::ToggleButton::new();
                 match seg.icon.as_ref() {
-                    Some(Icon::Symbol(sym)) if icon_name(*sym).is_some() => {
-                        // `icon_name` is checked above, so this cannot paint the
-                        // broken-image glyph.
-                        if let Some(n) = icon_name(*sym) {
-                            b.set_icon_name(n);
-                        }
-                    }
-                    Some(Icon::Image(name)) => match crate::tinted_template_icon(name, None) {
+                    Some(Icon(name)) => match crate::tinted_template_icon(name, None) {
                         Some(img) => b.set_child(Some(&img)),
                         None => b.set_label(&seg.title),
                     },
@@ -511,11 +397,7 @@ fn build_item(item: &ToolbarItem, suppress: &std::rc::Rc<std::cell::Cell<bool>>)
             // image, so an app that dressed its menu button with its own artwork got a
             // word instead — on this backend alone.
             match item.icon.as_ref() {
-                Some(Icon::Symbol(s)) => match icon_name(*s) {
-                    Some(name) => b.set_icon_name(name),
-                    None => b.set_label(&item.label),
-                },
-                Some(Icon::Image(name)) => match crate::tinted_template_icon(name, None) {
+                Some(Icon(name)) => match crate::tinted_template_icon(name, None) {
                     Some(img) => b.set_child(Some(&img)),
                     None => b.set_label(&item.label),
                 },

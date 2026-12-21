@@ -104,7 +104,7 @@ impl<S: Binding<String>> SearchBar<S> {
 impl<S: Binding<String>> Piece for SearchBar<S> {
     fn build(self, cx: &mut BuildCx) -> RNode {
         use crate::{Decorate, Dimension, VAlign, button, image, row, switch, text_field};
-        use day_spec::{ImageName, SubmitLabel, Symbol};
+        use day_spec::SubmitLabel;
         let Self {
             field: SearchField { query, placeholder },
             active,
@@ -132,7 +132,7 @@ impl<S: Binding<String>> Piece for SearchBar<S> {
                     let action = action.clone();
                     return day_core::AnyPiece::new(
                         button(title.clone())
-                            .icon(Symbol::Back)
+                            .icon(day_spec::controls::vectors::chevron_backward.symbol())
                             .icon_only()
                             .plain()
                             .action(move || action())
@@ -140,7 +140,7 @@ impl<S: Binding<String>> Piece for SearchBar<S> {
                     );
                 }
                 day_core::AnyPiece::new(
-                    image(ImageName::from(Symbol::Search))
+                    image(day_spec::controls::vectors::magnifyingglass.symbol())
                         .tint(day_spec::SystemColor::SecondaryText)
                         .decorative()
                         .frame(metrics.icon_size, metrics.icon_size)

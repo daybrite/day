@@ -36,7 +36,7 @@ fn counter() -> impl Piece {
         count.update(|n| *n += 1)
     })
     .enabled(move || count.get() < 3)
-    .icon(Symbol::Add)
+    .icon(res::vectors::plus.symbol())
     .shortcut(Shortcut::primary("+"));
     let menu = add.clone();
     let toolbar = add.clone();
@@ -60,7 +60,7 @@ state that supplies [`.checked`](https://docs.rs/day-pieces/latest/day_pieces/st
 | [`Command::new(id, label, action)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.new) | The three required inputs, type-distinct so they cannot be swapped; captures the current reactive scope as the command's owner. |
 | [`.enabled(value)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.enabled) | Availability, default true; checked again before **every** invocation. |
 | [`.checked(value)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.checked) | Optional check state; the handler decides whether and how to change it. |
-| [`.icon(Symbol)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.icon) / [`.image(name)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.image) | Default icon for all presentations that can draw it. |
+| [`.icon(symbol)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.icon) / [`.image(name)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.image) | Default icon for all presentations that can draw it. |
 | [`.shortcut(Shortcut)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.shortcut) | Menu accelerator metadata; creating a command alone installs no shortcut. |
 | [`.id()`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.id), [`.label()`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.label), [`.is_enabled()`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.is_enabled), [`.is_checked()`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.is_checked) | Read metadata/current state for custom presentations; check state is `Option<bool>`. |
 | [`.invoke()`](https://docs.rs/day-pieces/latest/day_pieces/struct.Command.html#method.invoke) | Return true if the handler ran, false if unavailable or its owner scope was disposed. This is not an operation-success result. |
@@ -75,7 +75,7 @@ factories return `Command`, so callers need not name closure types:
 
 ```rust
 fn refresh_command() -> Command {
-    Command::new(id!(refresh), res::str::refresh(), refresh_document).icon(Symbol::Refresh)
+    Command::new(id!(refresh), res::str::refresh(), refresh_document).icon(res::vectors::arrow_clockwise.symbol())
 }
 ```
 

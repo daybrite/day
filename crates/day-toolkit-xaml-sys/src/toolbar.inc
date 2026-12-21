@@ -220,7 +220,7 @@ void SegmentMenu::show(size_t n) {
     // A segmented control has no label of its own, so the command is titled by the choice in
     // force, the way the phones title the same fold (docs/toolbars.md).
     button.Label(hs(titles[n].c_str()));
-    button.Icon(toolbar_icon(icons[n].first, icons[n].second));
+    button.Icon(toolbar_icon("", icons[n].second, icons[n].first));
     WUX::Automation::AutomationProperties::SetName(button, hs(titles[n].c_str()));
 }
 
@@ -429,7 +429,7 @@ static void insert_toolbar_item(void* win, ToolbarState& st, size_t index, const
             // WinUI has no segmented control in the SDK day targets, so this is what a Fluent app
             // builds: a tight row of toggle buttons kept exclusive here. One AppBarElementContainer
             // holds them, so the CommandBar still treats the group as one item.
-            std::vector<std::tuple<std::string, std::string, std::string>> segs; // glyph, image, title
+            std::vector<std::tuple<std::string, std::string, std::string>> segs; // geometry, image, title
             size_t j = i + 1;
             for (; j < lines.size(); ++j) {
                 auto ff = split_tabs(lines[j]);
@@ -450,7 +450,7 @@ static void insert_toolbar_item(void* win, ToolbarState& st, size_t index, const
                     const auto& [g, img, title] = segs[n];
                     WUXC::ToggleMenuFlyoutItem row;
                     row.Text(hs(title.c_str()));
-                    if (auto ic = toolbar_icon(g, img, "")) row.Icon(ic);
+                    if (auto ic = toolbar_icon("", img, g)) row.Icon(ic);
                     row.Click([weak, action, n](WF::IInspectable const&, WUX::RoutedEventArgs const&) {
                         auto m = weak.lock();
                         if (!m) return;
@@ -474,7 +474,7 @@ static void insert_toolbar_item(void* win, ToolbarState& st, size_t index, const
             auto buttons = std::make_shared<std::vector<WUXCP::ToggleButton>>();
             for (size_t n = 0; n < segs.size(); ++n) {
                 const auto& [g, img, title] = segs[n];
-                auto ic = toolbar_icon(g, img, "");
+                auto ic = toolbar_icon("", img, g);
                 WUXCP::ToggleButton b{ nullptr };
                 if (ic) {
                     // A glyph segment is a compact AppBarToggleButton: flat at rest and accent

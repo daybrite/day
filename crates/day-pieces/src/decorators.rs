@@ -588,8 +588,8 @@ impl ReactiveFrameLayout {
     }
 }
 impl Layout for ReactiveFrameLayout {
-    fn forwards_label_spacing(&self) -> bool {
-        self.frame().forwards_label_spacing()
+    fn forwards_label_spacing(&self, edge: day_spec::Edges) -> bool {
+        self.frame().forwards_label_spacing(edge)
     }
     fn measure(
         &self,
@@ -2398,7 +2398,7 @@ pub trait Decorate: Piece + Sized {
     /// its reactive reads change:
     ///
     /// ```ignore
-    /// page.toolbar(toolbar_button(day_core::id!(share), tr("share")).icon(Symbol::Share).action(share))
+    /// page.toolbar(toolbar_button(day_core::id!(share), tr("share")).icon(res::vectors::square_and_arrow_up.symbol()).action(share))
     /// page.toolbar([reply, forward, archive])
     /// page.toolbar(move || vec![toolbar_button(day_core::id!(undo), tr("undo")).enabled(can_undo)])
     /// ```

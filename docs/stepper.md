@@ -99,9 +99,9 @@ use the stored units (`0.01` is one percentage point here).
 Formatted steppers use Day's composed −/field/+ control on every toolkit, overriding
 [`.native()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.native), [`.idiom()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.idiom), and [`.decimals()`](https://docs.rs/day-pieces/latest/day_pieces/stepper/struct.Stepper.html#method.decimals). The field and buttons remain native controls.
 
-The composed control's buttons are compact icon buttons showing the platform's minus and plus
-symbols (`Symbol::Remove`, `Symbol::Add`). Each keeps a localized label, "Decrease" and
-"Increase" from Day's own catalog, for screen readers and tooltips. The number is centered in
+The stepper supplies its own minus and plus [symbols](/docs/reference/vectors#vectors-supplied-by-a-piece).
+Each button keeps a localized label from Day's catalog, “Decrease” or “Increase”,
+for screen readers and tooltips. The number is centered in
 its field ([text field alignment](textfield.md#alignment)), as a platform stepper shows its value. In a
 [`labeled`](https://docs.rs/day-pieces/latest/day_pieces/fn.labeled.html) row the label stays
 beside the whole control, so on Android the number field between the buttons draws no floating

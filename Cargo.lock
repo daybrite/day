@@ -1013,6 +1013,7 @@ dependencies = [
 name = "day-spec"
 version = "0.8.7"
 dependencies = [
+ "day-build",
  "day-fonts",
  "day-geometry",
  "day-process",

@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use day_reactive::Scope;
-use day_spec::{Icon, StatusImage, StatusItemSpec, Symbol};
+use day_spec::{Icon, StatusImage, StatusItemSpec};
 
 use crate::menus::lower_menu;
 use crate::{IntoText, MenuContent, MenuSource, TextSource};
@@ -45,9 +45,9 @@ impl StatusItem {
         }
     }
 
-    /// A platform symbol as the icon, drawn in the menu bar's or panel's own color.
-    pub fn icon(mut self, symbol: Symbol) -> StatusItem {
-        self.icon = Some(Icon::Symbol(symbol));
+    /// An app-defined symbol as the icon, drawn in the menu bar's or panel's own color.
+    pub fn icon(mut self, symbol: day_spec::ImageName) -> StatusItem {
+        self.icon = Some(symbol.into());
         self.template = true;
         self
     }
@@ -55,7 +55,7 @@ impl StatusItem {
     /// A bundled vector glyph as the icon (`res::vectors::…`), drawn as a template: the shape
     /// in the menu bar's or panel's own color. The usual choice for a status item.
     pub fn vector(mut self, name: impl Into<day_spec::VectorName>) -> StatusItem {
-        self.icon = Some(Icon::Image(name.into().as_str().to_owned()));
+        self.icon = Some(Icon(name.into().as_str().to_owned()));
         self.template = true;
         self
     }
@@ -65,7 +65,7 @@ impl StatusItem {
     ///
     /// [`template`]: StatusItem::template
     pub fn image(mut self, name: impl Into<day_spec::ImageName>) -> StatusItem {
-        self.icon = Some(Icon::Image(name.into().as_str().to_owned()));
+        self.icon = Some(Icon(name.into().as_str().to_owned()));
         self
     }
 

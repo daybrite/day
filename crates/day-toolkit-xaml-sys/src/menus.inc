@@ -132,16 +132,9 @@ static void build_menu_items(WF::Collections::IVector<WUXC::MenuFlyoutItemBase> 
                 item = WUXC::MenuFlyoutItem{};
             }
             item.Text(hs(label.c_str()));
-            // An 8th field, when present, is the item's Segoe Fluent code point in hex
-            // (docs/menus.md) — the same table the toolbar's icons come from.
+            // Field eight carries escaped vector geometry, as in the command bar.
             if (f.size() > 7 && !f[7].empty()) {
-                wchar_t code = static_cast<wchar_t>(std::wcstol(
-                    std::wstring(f[7].begin(), f[7].end()).c_str(), nullptr, 16));
-                if (code) {
-                    WUXC::FontIcon fi;
-                    fi.Glyph(winrt::hstring(std::wstring(1, code)));
-                    item.Icon(fi);
-                }
+                if (auto icon = toolbar_icon("", "", f[7])) item.Icon(icon);
             }
             bool enabled = !(f.size() > 5 && f[5] == "0");
             item.IsEnabled(enabled);

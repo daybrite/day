@@ -436,6 +436,39 @@ fn list_files(dir: &Path) -> Vec<PathBuf> {
 /// a non-portable stem would silently resolve to two different names across toolkits, so it is a hard
 /// error with a rename hint. `foo.png` + `foo@2x.png` collapse to one constant; two *distinct* files
 /// claiming the same stem at the same scale collide.
+/// Native resource stem for a vector contributed by a reusable piece. A double
+/// underscore separates the package namespace from the app-defined symbol name.
+#[must_use]
+pub fn piece_vector_name(package: &str, stem: &str) -> String {
+    format!("{}__{stem}", sanitize_ident(package))
+}
+
+/// Emit `day_vectors.rs` for a library that declares `[package.metadata.day.piece]`
+/// with `vectors = true`. Include the file in a module with `VectorName` in scope.
+/// The constants use the same package prefix as the CLI's native staging path.
+///
+/// # Errors
+///
+/// Returns an error for missing Cargo paths, invalid resource names or failure
+/// to write the generated Rust module.
+pub fn generate_piece_vectors() -> Result<(), String> {
+    let package = std::env::var("CARGO_PKG_NAME").map_err(|e| e.to_string())?;
+    let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").ok_or("missing crate root")?)
+        .join("resource/vectors");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut code = String::new();
+    for entry in plan_vectors(&dir)? {
+        let name = piece_vector_name(&package, &entry.value);
+        let _ = writeln!(
+            code,
+            "#[expect(non_upper_case_globals, reason = \"generated resource accessor\")] pub const {}: VectorName = VectorName::from_static({name:?});",
+            ident_token(&entry.symbol)
+        );
+    }
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?);
+    std::fs::write(out.join("day_vectors.rs"), code).map_err(|e| e.to_string())
+}
+
 /// Vectors (docs/vectors.md): `resource/vectors/*.svg` files plus `*.symbolset` bundle
 /// directories, keyed on the stem. Same portability rule as images: every backend resolves the
 /// stem, Android/HarmonyOS re-sanitize it.

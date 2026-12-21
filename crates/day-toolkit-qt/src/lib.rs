@@ -6416,7 +6416,7 @@ fn update_tray(tray: *mut c_void, spec: &day_spec::StatusItemSpec) {
     // SAFETY: a fresh QMenu, filled by the same builder the app menu uses; the tray takes it.
     let menu = unsafe { ffi::day_qt_menu_new() };
     build_qt_menu(menu, &spec.menu);
-    let mask = spec.template || matches!(spec.icon, Some(day_spec::Icon::Symbol(_)));
+    let mask = spec.template;
     // SAFETY: `tray` is live (see `set_status_items`); the strings outlive the call.
     unsafe {
         ffi::day_qt_tray_update(

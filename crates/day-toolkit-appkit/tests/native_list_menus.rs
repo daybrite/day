@@ -58,6 +58,7 @@ fn main() {
             viewport: None,
             reader_scroll: None,
             is_supplement: None,
+            is_static_row: None,
             is_header: None,
             bind_pinned: Rc::new(|_, _| {}),
             len: Rc::new(|| 2),

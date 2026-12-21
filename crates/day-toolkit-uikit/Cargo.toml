@@ -62,6 +62,7 @@ objc2-ui-kit = { workspace = true, features = ["UIColorWell", "UIDatePicker", "U
     # sheet's medium detent.
     "UIPresentationController", "UISheetPresentationController",
     "UIProgressView", "UIActivityIndicatorView",
+    "UIImageSymbolConfiguration", "UIImageConfiguration",
     "UIScrollView", "UIAccessibility", "UIBezierPath", "UIImage", "UIImageView", "UITraitCollection", "NSAttributedString", "NSStringDrawing", "UIStringDrawing", "UIFont",
     "UINavigationController", "UINavigationBar", "UINavigationItem",
     "UIBarAppearance", "UINavigationBarAppearance",

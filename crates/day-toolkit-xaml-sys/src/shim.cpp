@@ -4558,6 +4558,7 @@ void day_xaml_set_name(void* h, const char* name) {
 
 } // extern "C"
 
+static WUXC::IconElement toolbar_icon(const std::string&, const std::string&, const std::string&);
 #include "menus.inc"
 
 #include "toolbar.inc"

@@ -3838,7 +3838,7 @@ public final class DayBridge extends DayRuntime {
         box.setBoxBackgroundColor(MaterialColors.getColor(c,
                 com.google.android.material.R.attr.colorSurfaceContainerHigh, 0xFFECE6F0));
         box.setHintEnabled(false);
-        box.setStartIconDrawable(fieldIcon(c, "day_symbol_search"));
+        box.setStartIconDrawable(fieldIcon(c, "day_spec__magnifyingglass"));
         box.setEndIconMode(TextInputLayout.END_ICON_CLEAR_TEXT);
         TextInputEditText edit = new TextInputEditText(box.getContext());
         edit.setHint(prompt == null ? "" : prompt);

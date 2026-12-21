@@ -444,7 +444,7 @@ rides follows from that:
 nav(section)
     .toolbar(
         toolbar_button(id!(add), res::str::add())
-            .icon(Symbol::Add)
+            .icon(res::vectors::plus.symbol())
             .action(add_item),
     ) // the list's
     .destination(|k| page(k).toolbar(share_button())) // the page's
@@ -1216,30 +1216,19 @@ Platform guidance: [Apple: navigation and search](https://developer.apple.com/de
   toolkit change is involved: the shared host receives NAV_PAGE pushes/pops from both the outer
   surface and the inner stack identically to a single-surface stack.
 
-## Standard symbols as icons
+## Navigation icons
 
-An item's [`.icon(..)`](https://docs.rs/day-pieces/latest/day_pieces/struct.NavItem.html#method.icon) takes an image name: a glyph from `resource/vectors/`, a file from
-`resource/images/`, or a standard [`Symbol`](https://docs.rs/day-spec/latest/day_spec/enum.Symbol.html). A symbol names what the icon means, and each
-toolkit draws its platform's own glyph for it:
+A navigation item accepts a generated vector or image constant. Use
+[`.symbol()`](/docs/reference/vectors#app-defined-symbols) to request an SF Symbol
+on UIKit and AppKit with your vector as the fallback.
 
 ```rust
-item(Section::Settings, res::str::settings()).icon(Symbol::Settings)
+item(Section::Settings, res::str::settings()).icon(res::vectors::gearshape.symbol())
 ```
 
-| Toolkit | Draws |
-| --- | --- |
-| UIKit, AppKit | The SF Symbol, so the row matches the system's weight, size and tint |
-| Material | The Material Symbol Day ships as the drawable `day_symbol_<name>` |
-| GTK, Qt, web | Day's own outline of the symbol |
-| WinUI, ArkUI | Nothing yet: the row shows its title alone |
-
-A symbol becomes the image name `day_symbol_<name>` (`Symbol::ZoomIn` is `day_symbol_zoom_in`),
-so it works wherever an image name does, such as a list item's icon or
-[`image(..)`](https://docs.rs/day-pieces/latest/day_pieces/fn.image.html). An app that ships its own art under one of those names keeps
-its own art on the toolkits that load icons from files.
-
-Use a symbol where one fits, and a vector of your own for what only your app has. The set is
-small: the commands and places most apps share ([Toolbars: icons](toolbars.md#icons)).
+In this example, add `gearshape.svg` to `resource/vectors/`. The Android build
+converts that file to a drawable. HarmonyOS loads the staged SVG. To use the
+bundled artwork on all platforms, pass `res::vectors::gearshape` directly.
 
 ## Progress over sidebar icons
 

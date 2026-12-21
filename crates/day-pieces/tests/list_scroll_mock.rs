@@ -368,6 +368,57 @@ fn visible_rows_follow_the_viewport_reports() {
     assert_eq!(visible.get_untracked(), 4..6);
 }
 
+#[test]
+fn static_rows_keep_their_chrome_and_stay_out_of_the_data() {
+    let rows = Signal::new(rows_of(&[11, 12]));
+    let picked = Signal::new(0_u32);
+    let visible = Signal::new(0..0);
+    let probe = boot(move || {
+        keyed_list(rows)
+            .header(|| label("Banner"))
+            .leading_row(|| label("Filter"))
+            .trailing_row(|| label("Summary"))
+            .footer(|| label("Footnote"))
+            .empty(|| label("Empty"))
+            .on_navigate(move |key| picked.set(key))
+            .visible_rows(visible)
+    });
+    let host = list_host(&probe);
+    let node = NodeId(probe.widget(host).node);
+    let is_static = probe.state.borrow().list_sources[&host.0]
+        .is_static_row
+        .clone()
+        .unwrap();
+    assert_eq!(probe.list_len(host), 6);
+    assert_eq!((0..6).filter(|&i| is_static(i)).collect::<Vec<_>>(), [1, 4]);
+    for i in [1, 4] {
+        assert!(probe.list_is_supplement(host, i));
+        probe.emit(node, Event::ListActivated(i));
+    }
+    day_core::pump_events();
+    flush_sync();
+    assert_eq!(picked.get_untracked(), 0);
+    probe.emit(node, Event::ListActivated(3));
+    day_core::pump_events();
+    flush_sync();
+    assert_eq!(picked.get_untracked(), 12);
+    report(&probe, 1, 4, 60.);
+    assert_eq!(visible.get_untracked(), 0..2);
+
+    rows.set(Vec::new());
+    flush_sync();
+    assert_eq!(probe.list_len(host), 5);
+    assert!(is_static(1) && is_static(3));
+    assert!(!is_static(2));
+    for i in 0_u16..5 {
+        probe.list_bind(host, usize::from(i), MockHandle(9100 + u64::from(i)));
+    }
+    assert_eq!(
+        label_texts(&probe),
+        ["Banner", "Filter", "Empty", "Summary", "Footnote"]
+    );
+}
+
 // --- header, footer, empty state, padding ------------------------------------------------
 
 #[test]
@@ -1041,4 +1092,25 @@ fn scroll_to_row_takes_a_binding_of_plain_indices() {
         list_patches(&probe),
         ["scroll-to-row 12 align=Nearest animated=true"]
     );
+}
+
+#[test]
+fn row_insets_compose_with_content_padding_and_leave_the_header_alone() {
+    let rows = Signal::new(rows_of(&[1]));
+    let probe = boot(move || {
+        keyed_list(rows)
+            .row_insets(Insets::horizontal(9.))
+            .content_padding(Insets::horizontal(7.))
+            .header(|| label("Banner"))
+    });
+    let host = list_host(&probe);
+    probe.list_bind(host, 0, MockHandle(9001));
+    probe.list_bind(host, 1, MockHandle(9002));
+    let mut edges = probe
+        .find_by_kind("day.label")
+        .into_iter()
+        .map(|(_, label)| label.frame.origin.x)
+        .collect::<Vec<_>>();
+    edges.sort_by(f64::total_cmp);
+    assert_eq!(edges, [7., 16.]);
 }

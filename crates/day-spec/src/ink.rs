@@ -58,11 +58,13 @@ pub enum SystemColor {
     Success,
     /// A warning, something to notice.
     Warning,
+    /// A filled favorite or rating star (system yellow on Apple platforms).
+    Favorite,
 }
 
 impl SystemColor {
     /// How many roles there are: the length of [`SystemColor::ALL`] and of a [`Palette`].
-    pub const COUNT: usize = 16;
+    pub const COUNT: usize = 17;
 
     /// All roles, in discriminant order (the wire order: a role crosses JNI, C++ and JS as its
     /// position here).
@@ -83,6 +85,7 @@ impl SystemColor {
         Self::Destructive,
         Self::Success,
         Self::Warning,
+        Self::Favorite,
     ];
 
     /// The role as its wire number: its position in [`SystemColor::ALL`].
@@ -146,6 +149,8 @@ impl SystemColor {
             (Self::Success, true) => Color::hex(0x0030_d158),
             (Self::Warning, false) => Color::hex(0x00ff_9500),
             (Self::Warning, true) => Color::hex(0x00ff_9f0a),
+            (Self::Favorite, false) => Color::hex(0x00ff_cc00),
+            (Self::Favorite, true) => Color::hex(0x00ff_d60a),
         }
     }
 }
