@@ -60,7 +60,7 @@ the merged `A11yProps` on the node, re-applies the full picture on each change, 
 modifier ([docs/api-style](api-style.md) "Modifier classes"): it annotates the node built so
 far. After [`.frame()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.frame), [`.padding()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.padding) or [`.grow()`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.grow) that node is a layout-only wrapper with no view of
 its own, and the annotation goes to the view the wrapper holds, so either order reaches the
-canvas. A layout-only node holding several pieces (a `grid_row`, an `.overlay(..)`, an empty
+canvas. A layout-only node holding several pieces (a `grid_row`, an [`.overlay(..)`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.overlay), an empty
 `Option` slot) has no single view to carry it: Day logs a warning and nothing reaches a screen
 reader, so annotate the piece inside instead.
 
@@ -118,7 +118,7 @@ What each platform does not carry:
   accessibility element when it is given a single-control role (`Button`, `Toggle`, `Slider`,
   `TextInput`, `Heading`, `Image`, `Meter`, `Tab`, `TreeItem`), or a label or value while it
   holds no other views. A labeled container of other views stays their container, since as one
-  element it would hide them. VoiceOver's press on such an element is the view's `.on_tap`: on
+  element it would hide them. VoiceOver's press on such an element is the view's [`.on_tap`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.on_tap): on
   AppKit through `accessibilityPerformPress`, on UIKit through the tap VoiceOver sends to its
   center.
 - A plain Day container on **[WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui")** is a `Canvas`,

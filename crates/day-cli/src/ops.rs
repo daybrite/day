@@ -922,7 +922,7 @@ fn build_native(
             let mut cmd = Command::new("cargo");
             cmd.current_dir(&project.root)
                 .env("CARGO_TARGET_DIR", cargo_dir(project, target, profile));
-            crate::patch::apply_day_src(&mut cmd);
+            crate::patch::configure_cargo(&mut cmd, &project.root)?;
             apply_app_identity(&mut cmd, project, target.name);
             crate::bridge::apply_staged(&mut cmd, project, target.name);
             // The toolkit feature (e.g. `appkit`) + every standalone piece's `<pkg>/<toolkit>`

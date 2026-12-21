@@ -16,7 +16,8 @@
 //!
 //! * **Developing the framework (or an external piece) and the app together.** The crates come
 //!   from a checkout on disk: `day patch --local ../day --local ../day-piece-lottie`. The table is
-//!   machine-local and gitignored.
+//!   machine-local and gitignored. It selects a separate development lockfile, as do
+//!   one-run overrides. Even queries that precede table generation use that lock.
 //! * **Building against the unreleased framework.** `day patch --main` points every Day crate in
 //!   the graph at the head of its repository's default branch, pinned to that commit. CI runs it
 //!   on a push, so an app is tested against the `main` it will meet in the next release.
@@ -57,6 +58,10 @@
 //! checkout or ref, and `--patch-local <checkout>` takes anything `day patch --local` would, and
 //! both hand the same table to that run's cargo through `--config` ([`resolve_run_patch`]).
 
+mod locks;
+mod report;
+use locks::Locks;
+pub use report::report;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -268,10 +273,13 @@ fn package_source(
 /// source URL. Packages already patched to a checkout in `checkouts` count as that checkout's.
 fn resolved_git_packages(
     root: &Path,
+    lock: &Path,
     triple: &str,
     checkouts: &[(String, PathBuf)],
 ) -> Vec<(String, String)> {
-    let Ok(out) = Command::new("cargo")
+    let mut cmd = Command::new("cargo");
+    locks::select(&mut cmd, lock);
+    let Ok(out) = cmd
         .current_dir(root)
         .args([
             "metadata",
@@ -579,6 +587,7 @@ fn manifest_git_deps(root: &Path) -> Result<Vec<(String, String)>, String> {
 /// empty list, which the table builder reports.
 fn wanted_by_source(
     root: &Path,
+    locks: Locks,
     sources: &[Source],
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
     let checkouts: Vec<(String, PathBuf)> = sources
@@ -641,8 +650,10 @@ fn wanted_by_source(
         }
     }
     for project in &projects {
+        let lock = locks.path(root, project);
+        locks::seed(project, &lock)?;
         for triple in PATCH_TRIPLES {
-            for (name, url) in resolved_git_packages(project, triple, &rerun) {
+            for (name, url) in resolved_git_packages(project, &lock, triple, &rerun) {
                 add(name, url);
             }
         }
@@ -657,7 +668,7 @@ fn wanted_by_source(
 /// any resolve has said which crates.io entries go unused: what [`settle`] writes first.
 #[cfg(test)]
 fn patch_tables(root: &Path, sources: &[Source], header: &str) -> Result<(String, usize), String> {
-    let wanted = wanted_by_source(root, sources)?;
+    let wanted = wanted_by_source(root, Locks::Local, sources)?;
     render(sources, &wanted, header, &BTreeSet::new())
 }
 
@@ -773,7 +784,7 @@ fn render(
 /// dropped: that is the version rule at work (an outranked checkout, a requirement the patched
 /// version does not meet), and [`check`] names it. Dropping it would hide exactly that.
 ///
-/// `one_run` hands the file to cargo with `--config`, as `--day-src` builds do; otherwise it is the
+/// [`Locks::Run`] hands the file to cargo with `--config`, as `--day-src` builds do; otherwise it is the
 /// project's `.cargo/config.toml`, which cargo finds by itself.
 ///
 /// All or nothing: the table and each lock are written before the second render can refuse (a
@@ -784,17 +795,17 @@ fn settle(
     sources: &[Source],
     header: &str,
     config: &Path,
-    one_run: bool,
+    mode: Locks,
 ) -> Result<usize, String> {
     let locks: Vec<PathBuf> = projects_under(root)
         .iter()
-        .map(|p| p.join("Cargo.lock"))
+        .map(|p| mode.path(root, p))
         .collect();
     let before: Vec<(&Path, Option<Vec<u8>>)> = std::iter::once(config)
         .chain(locks.iter().map(PathBuf::as_path))
         .map(|f| (f, std::fs::read(f).ok()))
         .collect();
-    let result = settle_tables(root, sources, header, config, one_run);
+    let result = settle_tables(root, sources, &mode.header(header), config, mode);
     if result.is_err() {
         for (file, bytes) in before {
             // Best effort: the error being returned is the one worth reading.
@@ -813,21 +824,21 @@ fn settle_tables(
     sources: &[Source],
     header: &str,
     config: &Path,
-    one_run: bool,
+    mode: Locks,
 ) -> Result<usize, String> {
-    let wanted = wanted_by_source(root, sources)?;
+    let wanted = wanted_by_source(root, mode, sources)?;
     let (table, written) = render(sources, &wanted, header, &BTreeSet::new())?;
     std::fs::write(config, table).map_err(|e| format!("{}: {e}", config.display()))?;
-    let flag = one_run.then_some(config);
+    let flag = matches!(mode, Locks::Run(_)).then_some(config);
     let projects = projects_under(root);
     // A lock that holds a patched crate at another version keeps it over the table.
     let urls = git_keys(config);
     let registry = registry_entries(config);
     for project in &projects {
-        relock(project, &urls, &registry, flag)?;
+        relock(project, &urls, &registry, flag, &mode.path(root, project))?;
     }
     for project in &projects {
-        if let Err(e) = resolve(project, flag) {
+        if let Err(e) = resolve(project, flag, &mode.path(root, project)) {
             status(
                 "Warning",
                 &format!(
@@ -850,7 +861,7 @@ fn settle_tables(
     // every project left unused goes.
     let mut unused: Option<BTreeSet<String>> = None;
     for project in &projects {
-        let here = unused_entries(project);
+        let here = unused_entries(&mode.path(root, project));
         unused = Some(match unused {
             None => here,
             Some(so_far) => &so_far & &here,
@@ -868,20 +879,21 @@ fn settle_tables(
     std::fs::write(config, table).map_err(|e| format!("{}: {e}", config.display()))?;
     // Once more, so each lock forgets the `[[patch.unused]]` records of the entries just dropped.
     for project in &projects {
-        resolve(project, flag)?;
+        resolve(project, flag, &mode.path(root, project))?;
     }
     Ok(written)
 }
 
 /// Resolve the project's whole graph (every platform, every feature), which also brings
 /// `Cargo.lock` up to date with the patch table in effect.
-fn resolve(root: &Path, config: Option<&Path>) -> Result<(), String> {
+fn resolve(root: &Path, config: Option<&Path>, lock: &Path) -> Result<(), String> {
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root)
         .args(["metadata", "--format-version", "1", "--all-features"]);
     if let Some(cfg) = config {
         cmd.arg("--config").arg(cfg);
     }
+    locks::select(&mut cmd, lock);
     let out = cmd.output().map_err(|e| format!("cargo metadata: {e}"))?;
     if out.status.success() {
         Ok(())
@@ -892,8 +904,8 @@ fn resolve(root: &Path, config: Option<&Path>) -> Result<(), String> {
 
 /// The crates.io entries `Cargo.lock` records as unused that the graph does not take from
 /// crates.io either: the crates of a patched repository this project never reaches.
-fn unused_entries(root: &Path) -> BTreeSet<String> {
-    let Some(doc) = read_lock(root) else {
+fn unused_entries(lock: &Path) -> BTreeSet<String> {
+    let Some(doc) = read_lock(lock) else {
         return BTreeSet::new();
     };
     let names = |v: Option<&toml::Value>| -> Vec<String> {
@@ -926,8 +938,8 @@ fn from_registry(source: &str) -> bool {
     source.starts_with("registry+") || source.starts_with("sparse+")
 }
 
-fn read_lock(root: &Path) -> Option<toml::Value> {
-    toml::from_str(&std::fs::read_to_string(root.join("Cargo.lock")).ok()?).ok()
+fn read_lock(lock: &Path) -> Option<toml::Value> {
+    toml::from_str(&std::fs::read_to_string(lock).ok()?).ok()
 }
 
 /// Write `.cargo/config.toml` mapping every dependency of each source to its target.
@@ -935,30 +947,19 @@ fn write_patch(root: &Path, sources: &[Source], header: &str) -> Result<usize, S
     let dir = root.join(".cargo");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join("config.toml");
-    let written = settle(root, sources, header, &path, false)?;
+    let mode = if sources
+        .iter()
+        .any(|s| matches!(s.target, Target::Checkout(_)))
+    {
+        Locks::Local
+    } else {
+        Locks::Standard
+    };
+    let written = settle(root, sources, header, &path, mode)?;
     status(
         "Patched",
         &format!("{} ({written} crate(s))", path.display()),
     );
-    // The config file itself is gitignored, but its effect on Cargo.lock is not: cargo has
-    // rewritten the lock to record these paths, dropping the `source` line from every day crate.
-    // Committed, that lock describes a machine nobody else has. Said here because nothing else
-    // will say it before the commit.
-    let local = sources
-        .iter()
-        .any(|s| matches!(s.target, Target::Checkout(_)));
-    if local
-        && projects_under(root)
-            .iter()
-            .any(|p| p.join("Cargo.lock").exists())
-    {
-        status(
-            "Note",
-            "Cargo.lock now points at the checkout — do not commit it while patched \
-             (`git checkout -- Cargo.lock` before committing, or delete .cargo/config.toml and \
-             regenerate the lock)",
-        );
-    }
     Ok(written)
 }
 
@@ -1045,11 +1046,11 @@ fn patched_repositories(config: &Path) -> BTreeSet<String> {
 /// fails to compile against a framework it never asked for. Cargo's own remedy is
 /// `cargo update -p <pkg>` for those packages, which is what [`relock`] runs.
 fn stale_in_lock(
-    root: &Path,
+    lock: &Path,
     urls: &[String],
     registry: &BTreeMap<String, toml::Value>,
 ) -> Vec<(String, String, String)> {
-    let Some(doc) = read_lock(root) else {
+    let Some(doc) = read_lock(lock) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -1092,13 +1093,14 @@ fn stale_in_lock(
 /// index is the one reason that fails, and the online run covers it. `config` is the one-run table
 /// handed to cargo with `--config`; `None` reads the project's `.cargo/config.toml` as a build
 /// would. Returns how many packages moved.
-pub(crate) fn relock(
+fn relock(
     root: &Path,
     urls: &[String],
     registry: &BTreeMap<String, toml::Value>,
     config: Option<&Path>,
+    lock: &Path,
 ) -> Result<usize, String> {
-    let stale = stale_in_lock(root, urls, registry);
+    let stale = stale_in_lock(lock, urls, registry);
     if stale.is_empty() {
         return Ok(0);
     }
@@ -1115,6 +1117,7 @@ pub(crate) fn relock(
         if let Some(cfg) = config {
             cmd.arg("--config").arg(cfg);
         }
+        locks::select(&mut cmd, lock);
         for spec in &specs {
             cmd.arg("-p").arg(spec);
         }
@@ -1185,7 +1188,9 @@ pub fn check(root: &Path) -> Result<CheckReport, String> {
         .iter()
         .flat_map(|p| PATCH_TRIPLES.iter().map(move |t| (p, *t)))
     {
-        let out = Command::new("cargo")
+        let mut cmd = Command::new("cargo");
+        configure_cargo(&mut cmd, project)?;
+        let out = cmd
             .current_dir(project)
             .args([
                 "metadata",
@@ -1551,7 +1556,16 @@ fn upstream_sources(
                 .iter()
                 .any(|(_, url)| canon(url).starts_with(&format!("{org}/")))
         }) {
-            let output = Command::new("cargo")
+            let mut cmd = Command::new("cargo");
+            if given
+                .iter()
+                .any(|s| matches!(s.target, Target::Checkout(_)))
+            {
+                let lock = Locks::Local.path(root, &project);
+                locks::seed(&project, &lock)?;
+                locks::select(&mut cmd, &lock);
+            }
+            let output = cmd
                 .current_dir(&project)
                 .args(["metadata", "--format-version", "1", "--all-features"])
                 .output();
@@ -1657,6 +1671,42 @@ const LOCAL_HEADER: &str = "# Generated by `day patch` — machine-local, gitign
      # Builds this project against the checkout(s) below instead of the published crates.\n\
      # CI has no such file and resolves crates.io, which is what a user's build does.\n";
 
+const LEGACY_HEADER: &str = "# Generated by `day patch` — machine-local, gitignored, and safe to delete.\n\
+     # Builds this project against the checkout(s) below instead of fetching the git\n\
+     # dependency. CI has no such file and resolves git, which is what a user's build does.\n";
+
+const MAIN_HEADER: &str = "# Generated by `day patch --main`. Builds this project against the head of each Day\n\
+     # repository's default branch, pinned to the commit it had when this was written,\n\
+     # instead of the published crates. Run it again to move on; CI writes it on a push.\n";
+
+/// A mixed --main/--local table carries the --main header, even on older CLIs.
+fn local_header(config: &Path, text: &str) -> Option<&'static str> {
+    if text.starts_with(LOCAL_HEADER) {
+        Some(LOCAL_HEADER)
+    } else if text.starts_with(LEGACY_HEADER) {
+        Some(LEGACY_HEADER)
+    } else if text.starts_with(MAIN_HEADER) && !table_checkouts(config).is_empty() {
+        Some(MAIN_HEADER)
+    } else {
+        None
+    }
+}
+
+/// A version bump updates the release lock. Run Cargo from outside any local
+/// patch and point it at the manifest, so neither checkout paths nor the
+/// development lock setting participate in the update.
+pub fn release_cwd(root: &Path) -> &Path {
+    root.ancestors()
+        .filter(|dir| {
+            let config = dir.join(".cargo/config.toml");
+            std::fs::read_to_string(&config)
+                .is_ok_and(|text| local_header(&config, &text).is_some())
+        })
+        .filter_map(Path::parent)
+        .last()
+        .unwrap_or(root)
+}
+
 /// `day patch [--local <checkout>]… [--git <url>[@<ref>]]… [--main] [--check]`.
 pub fn run(
     root: &Path,
@@ -1693,9 +1743,7 @@ pub fn run(
             .iter()
             .any(|s| matches!(s.target, Target::Checkout(_)));
         let header = if main {
-            "# Generated by `day patch --main`. Builds this project against the head of each Day\n\
-             # repository's default branch, pinned to the commit it had when this was written,\n\
-             # instead of the published crates. Run it again to move on; CI writes it on a push.\n"
+            MAIN_HEADER
         } else if local {
             LOCAL_HEADER
         } else {
@@ -2004,7 +2052,7 @@ fn table_checkouts(config: &Path) -> Vec<PathBuf> {
 
 fn resolve_and_verify(project: &Project) -> Result<(), String> {
     let mut cmd = Command::new("cargo");
-    apply_day_src(&mut cmd);
+    configure_cargo(&mut cmd, &project.root)?;
     cmd.current_dir(&project.root)
         .args(["metadata", "--format-version", "1", "--all-features"]);
     // The first resolution of a fresh checkout downloads the whole graph.
@@ -2265,10 +2313,6 @@ fn slug(checkouts: &[PathBuf]) -> String {
 /// Called once, from the `build`/`launch` dispatch. Everything downstream reads [`ACTIVE`] (or, in
 /// the xcode-backend process, [`DAY_SRC_DIR_ENV`]) and needs no argument of its own.
 pub fn activate(run: &RunPatch, project: &Project) -> Result<(), CliError> {
-    // Computing the table resolves the graph, and any resolve may rewrite the lock (cargo drops
-    // the `[[patch.unused]]` records a failed build left, say). Snapshot-only: the table is not
-    // in effect yet, so there is nothing to relock onto.
-    let _lock = LockGuard::snapshot(project);
     std::fs::create_dir_all(&run.dir)
         .map_err(|e| CliError::failure(format!("{}: {e}", run.dir.display())))?;
     let file = config_path(&run.dir);
@@ -2279,7 +2323,7 @@ pub fn activate(run: &RunPatch, project: &Project) -> Result<(), CliError> {
          # Handed to cargo with `--config`; nothing in the project is modified, and the next\n\
          # build without the flag resolves the published crates as usual.\n",
         &file,
-        true,
+        Locks::Run(&run.dir),
     )
     .map_err(CliError::failure)?;
 
@@ -2338,100 +2382,18 @@ pub fn day_src_setting() -> Option<String> {
     day_src_dir().map(|d| format!("{DAY_SRC_DIR_ENV}={}", d.display()))
 }
 
-/// Point one cargo invocation at the day-src, if there is one.
+/// Select the one-run configuration or prepare a persistent local patch before Cargo starts.
 ///
 /// Every command that resolves or compiles the app's graph must carry this, compiles and
 /// `cargo metadata` alike: a metadata call that resolves without the patch reports the wrong
 /// feature union, and the app renders `⟨kind⟩` placeholders for every optional piece.
-pub fn apply_day_src(cmd: &mut Command) {
+pub fn configure_cargo(cmd: &mut Command, root: &Path) -> Result<(), String> {
     if let Some(dir) = day_src_dir() {
         cmd.arg("--config").arg(config_path(&dir));
+    } else if let Some(lock) = locks::prepare(root)? {
+        locks::select(cmd, &lock);
     }
-}
-
-/// Cargo records the patched sources in `Cargo.lock`, so a build under `--day-src` or
-/// `--patch-local` would leave the project's lockfile rewritten: a tracked file, modified by a
-/// flag whose promise is that it changes nothing. This snapshots the lock and puts it back.
-///
-/// It also brings the lock onto the patch first ([`relock`]), since a lock that holds the
-/// framework from git at another version would otherwise win over the table and the build would
-/// quietly compile the git copy. That relock runs once per process and its result is replayed by
-/// every later guard, so the second target of a launch pays no resolver run for it.
-///
-/// Scoped to the build, not the launch: the app may run for a long time afterwards, and the lock
-/// should be correct again the moment the compiler is done with it. Restoring costs no rebuild;
-/// the next run re-resolves to the same graph, and the fingerprints live in the day-src's own
-/// target directory.
-pub struct LockGuard {
-    path: PathBuf,
-    before: Option<Vec<u8>>,
-}
-
-/// The lock as it stands once relocked onto this run's patch, replayed by each guard after the
-/// first (`None` until then, or when nothing needed relocking).
-static RELOCKED: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
-
-impl LockGuard {
-    /// Take the snapshot alone: the lock comes back as it was, and nothing is relocked.
-    fn snapshot(project: &Project) -> Self {
-        let path = project.root.join("Cargo.lock");
-        let before = std::fs::read(&path).ok();
-        crate::signals::register_restore(&path, before.as_deref());
-        LockGuard { path, before }
-    }
-
-    /// Take the snapshot and bring the lock onto the patch. A no-op (and no guard work on drop)
-    /// when neither `--day-src` nor `--patch-local` is in effect.
-    pub fn new(project: &Project) -> Result<Option<Self>, CliError> {
-        let Some(dir) = day_src_dir() else {
-            return Ok(None);
-        };
-        let guard = LockGuard::snapshot(project);
-
-        let mut relocked = RELOCKED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(bytes) = relocked.as_ref() {
-            std::fs::write(&guard.path, bytes)
-                .map_err(|e| CliError::failure(format!("{}: {e}", guard.path.display())))?;
-        } else {
-            let config = config_path(&dir);
-            let urls = git_keys(&config);
-            let moved = relock(
-                &project.root,
-                &urls,
-                &registry_entries(&config),
-                Some(&config),
-            )
-            .map_err(CliError::failure)?;
-            if moved > 0 {
-                *relocked = std::fs::read(&guard.path).ok();
-            }
-        }
-        Ok(Some(guard))
-    }
-}
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        restore(&self.path, self.before.as_deref());
-        crate::signals::forget_restore(&self.path);
-    }
-}
-
-/// Put a file back the way it was, or remove it if it was not there. Shared with the interrupt
-/// path in [`crate::signals`], which cannot run a `Drop`.
-pub(crate) fn restore(path: &Path, before: Option<&[u8]>) {
-    match before {
-        Some(bytes) => {
-            if std::fs::read(path).ok().as_deref() != Some(bytes) {
-                let _ = std::fs::write(path, bytes);
-            }
-        }
-        None => {
-            let _ = std::fs::remove_file(path);
-        }
-    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2699,6 +2661,7 @@ mod tests {
         let day = day_checkout(&tmp.join("day"), &["day-app", "day-platform-android"]);
         let wanted = wanted_by_source(
             &app.root,
+            Locks::Local,
             &[
                 checkout_source(DAY_GIT, &day),
                 checkout_source("https://example.invalid/service", &service),
@@ -3059,7 +3022,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 "#,
         )
         .expect("lock");
-        let stale = stale_in_lock(&tmp, &[canon(DAY_GIT)], &BTreeMap::new());
+        let stale = stale_in_lock(&tmp.join("Cargo.lock"), &[canon(DAY_GIT)], &BTreeMap::new());
         assert_eq!(
             stale,
             vec![
@@ -3077,7 +3040,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         );
         assert_eq!(
             stale_in_lock(
-                &tmp,
+                &tmp.join("Cargo.lock"),
                 &[canon("https://github.com/nobody/x")],
                 &BTreeMap::new()
             ),
@@ -3099,7 +3062,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         // and is spelled with the registry's own source so the spec is unambiguous.
         let named = BTreeMap::from([("serde".to_string(), toml::Value::Boolean(true))]);
         assert_eq!(
-            stale_in_lock(&tmp, &[], &named),
+            stale_in_lock(&tmp.join("Cargo.lock"), &[], &named),
             vec![(
                 "serde".to_string(),
                 "1.0.0".to_string(),
@@ -3109,26 +3072,131 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// The flag promises to leave the project alone, and cargo rewrites Cargo.lock to record the
-    /// patched sources. Both directions: a lock that existed comes back, one that did not is gone.
-    #[test]
-    fn the_lock_is_put_back() {
-        let tmp = std::env::temp_dir().join(format!("day-src-lock-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).expect("mkdir");
-        let lock = tmp.join("Cargo.lock");
-
-        std::fs::write(&lock, b"original\n").expect("write");
-        std::fs::write(&lock, b"rewritten by cargo\n").expect("write");
-        restore(&lock, Some(b"original\n"));
-        assert_eq!(std::fs::read(&lock).expect("read"), b"original\n");
-
-        restore(&lock, None);
-        assert!(
-            !lock.exists(),
-            "a lock that did not exist is not left behind"
+    // Real Cargo, an offline synthetic dependency, and two independent workspaces.
+    // No registry availability or process-wide changes to the day-src are needed.
+    fn local_fixture(tmp: &Path) -> (Project, Source) {
+        let _ = std::fs::remove_dir_all(tmp);
+        let app = fixture(
+            &tmp.join("app with spaces"),
+            "[package]\nname='app'\nversion='0.1.0'\n[workspace]\n[dependencies]\nday-local-fixture='0.*'\n",
         );
-        let _ = std::fs::remove_dir_all(&tmp);
+        let url = "https://example.invalid/day-local-fixture";
+        let piece = piece_checkout(&tmp.join("piece"), "day-local-fixture", url);
+        for dir in [&piece, &app.root] {
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+        }
+        std::fs::create_dir_all(tmp.join(".cargo")).unwrap();
+        std::fs::write(tmp.join(".cargo/config.toml"), "[net]\noffline=true\n").unwrap();
+        (app, checkout_source(url, &piece))
+    }
+
+    fn locked_metadata(root: &Path, config: Option<&Path>) {
+        let mut cmd = Command::new("cargo");
+        cmd.current_dir(root)
+            .args(["metadata", "--format-version", "1", "--locked", "--offline"]);
+        if let Some(config) = config {
+            cmd.arg("--config").arg(config);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("day-local-fixture"));
+    }
+
+    #[test]
+    fn local_and_one_run_resolutions_never_write_the_release_lock() {
+        let tmp = std::env::temp_dir().join(format!("day-lock-local-{}", std::process::id()));
+        let (app, piece) = local_fixture(&tmp);
+        let root = &app.root;
+        let demo = root.join("demo");
+        std::fs::create_dir_all(demo.join("src")).unwrap();
+        std::fs::write(demo.join("src/lib.rs"), "").unwrap();
+        std::fs::write(demo.join("Cargo.toml"), "[package]\nname='demo'\nversion='0.1.0'\n[workspace]\n[dependencies]\nday-local-fixture='0.*'\n").unwrap();
+        // A valid but stale release lock. A single unguarded metadata query would replace it.
+        let original = "# release pins\nversion = 4\n";
+        let release = root.join("Cargo.lock");
+        std::fs::write(&release, original).unwrap();
+        let sources = [piece];
+        write_patch(root, &sources, LOCAL_HEADER).unwrap();
+        locked_metadata(&root.join("src"), None);
+        let local = root.join("build/day/local/Cargo.lock");
+        let local_bytes = std::fs::read(&local).unwrap();
+        assert!(
+            std::fs::read_to_string(demo.join("build/day/local/Cargo.lock"))
+                .unwrap()
+                .contains("name = \"demo\"")
+        );
+        assert!(
+            !std::fs::read_to_string(&local)
+                .unwrap()
+                .contains("name = \"demo\"")
+        );
+        assert_eq!(std::fs::read_to_string(&release).unwrap(), original);
+        assert!(!demo.join("Cargo.lock").exists());
+
+        let dir = root.join("build/day/day-src/other");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = config_path(&dir);
+        settle(root, &sources, "", &config, Locks::Run(&dir)).unwrap();
+        assert!(dir.join("Cargo.lock").is_file());
+        assert!(dir.join("demo/Cargo.lock").is_file());
+        locked_metadata(root, Some(&config));
+        assert_eq!(std::fs::read(&local).unwrap(), local_bytes);
+        assert_eq!(std::fs::read_to_string(release).unwrap(), original);
+        assert!(!demo.join("Cargo.lock").exists());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn migration_keeps_the_generated_header_and_respects_existing_choices() {
+        let tmp = std::env::temp_dir().join(format!("day-lock-upgrade-{}", std::process::id()));
+        let (app, piece) = local_fixture(&tmp);
+        let root = &app.root;
+        let config = root.join(".cargo/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let (legacy, _) = patch_tables(root, &[piece], LOCAL_HEADER).unwrap();
+        std::fs::write(&config, &legacy).unwrap();
+        let release = root.join("Cargo.lock");
+        let original = "# release\nversion = 4\n";
+        std::fs::write(&release, original).unwrap();
+        let lock = locks::prepare(root).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), original);
+        let migrated = std::fs::read_to_string(&config).unwrap();
+        assert!(migrated.starts_with(LOCAL_HEADER));
+        assert!(migrated.contains("lockfile-path"));
+        resolve(root, None, &lock).unwrap();
+        locked_metadata(root, None);
+        let resolved = std::fs::read(&lock).unwrap();
+        assert_eq!(locks::prepare(root).unwrap(), Some(lock.clone()));
+        assert_eq!(std::fs::read(&lock).unwrap(), resolved);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), migrated);
+        assert_eq!(std::fs::read_to_string(&release).unwrap(), original);
+        std::fs::remove_file(&lock).unwrap();
+        locks::prepare(root).unwrap();
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), original);
+        let mixed = legacy.replacen(LOCAL_HEADER, MAIN_HEADER, 1);
+        std::fs::write(&config, mixed).unwrap();
+        assert_eq!(locks::prepare(root).unwrap(), Some(lock));
+        assert!(
+            std::fs::read_to_string(&config)
+                .unwrap()
+                .starts_with(MAIN_HEADER)
+        );
+        assert_eq!(release_cwd(root), root.parent().unwrap());
+        for text in [
+            "[net]\noffline=true\n".to_owned(),
+            MAIN_HEADER.to_owned(),
+            format!("{legacy}\n[resolver]\nlockfile-path='mine/Cargo.lock'\n"),
+        ] {
+            std::fs::write(&config, &text).unwrap();
+            assert_eq!(locks::prepare(root).unwrap(), None);
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+        }
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     /// An app is named `day-<something>` too, so a name cannot tell one from a framework crate.
@@ -3361,7 +3429,8 @@ day = { package = "day-app", git = "https://github.com/daybrite/day.git" }
             "# the table before\n"
         );
         assert!(
-            !app.root.join("Cargo.lock").exists(),
+            !app.root.join("Cargo.lock").exists()
+                && !app.root.join("build/day/local/Cargo.lock").exists(),
             "the lock the resolve wrote is gone again"
         );
         let _ = std::fs::remove_dir_all(&tmp);

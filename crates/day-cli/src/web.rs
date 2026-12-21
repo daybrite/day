@@ -58,7 +58,7 @@ pub fn build_web(
     crate::ops::ensure_rust_targets(&["wasm32-unknown-unknown"])?;
 
     let mut cmd = Command::new("cargo");
-    crate::patch::apply_day_src(&mut cmd);
+    crate::patch::configure_cargo(&mut cmd, &project.root)?;
     cmd.current_dir(&project.root)
         .env("CARGO_TARGET_DIR", &cargo_dir)
         // The app's lib as a cdylib (the same shape as Android/HarmonyOS): `day_start_web!` exports

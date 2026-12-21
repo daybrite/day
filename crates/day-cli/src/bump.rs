@@ -373,8 +373,15 @@ fn refresh_lockfile(cargo_toml: &Path) {
         return;
     }
     let ok = Command::new("cargo")
-        .current_dir(dir)
-        .args(["update", "--workspace", "--offline", "--quiet"])
+        .current_dir(crate::patch::release_cwd(dir))
+        .args([
+            "update",
+            "--workspace",
+            "--offline",
+            "--quiet",
+            "--manifest-path",
+        ])
+        .arg(cargo_toml)
         .status()
         .is_ok_and(|s| s.success());
     if !ok {

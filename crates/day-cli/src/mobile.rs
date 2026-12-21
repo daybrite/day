@@ -200,7 +200,7 @@ pub(crate) fn cargo_apple_staticlibs(
         let mut cmd = Command::new(&cargo);
         // `--day-src` reaches this process through DAY_SRC_DIR, set as an xcodebuild build
         // setting by the porcelain, the same route DAY_BIN takes to get here.
-        crate::patch::apply_day_src(&mut cmd);
+        crate::patch::configure_cargo(&mut cmd, &project.root)?;
         // Sanitize Xcode's script-phase env: SDKROOT points at the build SDK (poisoning
         // host compiles of proc-macro build scripts), and Xcode's PATH resolves `cc` to the raw
         // toolchain clang, which, unlike the /usr/bin/cc xcrun shim, does not auto-select an
@@ -2869,7 +2869,7 @@ fn build_android_so(
         ]);
     // cargo-ndk starts another cargo process. Only arguments after the ndk
     // options reach cargo rustc, including the one-off --config patch.
-    crate::patch::apply_day_src(&mut cmd);
+    crate::patch::configure_cargo(&mut cmd, &project.root)?;
     if profile == Profile::Release {
         cmd.arg("--release");
     }

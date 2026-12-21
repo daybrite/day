@@ -83,7 +83,8 @@ serde_json = "1"
         dest = app / f'resource/images/{name}.png'
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / 'crates/day-cli/resources/icons/day-icon-48.png', dest)
-    put(app / 'resource/vectors/home.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>\n')
+    for name in ('home', 'star', 'xmark'):
+        put(app / f'resource/vectors/{name}.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>\n')
     dest = app / 'resource/fonts/fixture.ttf'
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(font_fixture())

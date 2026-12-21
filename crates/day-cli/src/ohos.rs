@@ -1394,7 +1394,7 @@ pub fn build_ohos(
         // cargo-ohos takes its own `--target` and hands the rest to `cargo rustc`, so cargo's
         // flags (`--config` from the day-src patch included) follow the subcommand.
         cmd.args(["rustc", "--target", triple]);
-        crate::patch::apply_day_src(&mut cmd);
+        crate::patch::configure_cargo(&mut cmd, &project.root)?;
         crate::ops::apply_app_identity(&mut cmd, project, target.name);
         // The hvigor module staged before this build carries every bridged crate's ArkTS arm, so
         // the cfg that switches those arms on rides the same cargo run (docs/bridge.md).

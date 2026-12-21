@@ -10,8 +10,8 @@
 # `--locked` REFUSES to create a missing lock rather than resolving fresh). Run a build once and
 # commit the file it writes.
 
-# Machine-local: `day patch --local <day-checkout>` writes this to build against a checkout
-# instead of the git dependency. CI has no such file and resolves git.
+# Day writes local checkout paths here and uses build/day/local/Cargo.lock
+# for development. A clean checkout uses the published dependencies in Cargo.lock.
 /.cargo/config.toml
 
 # What the desktop leaves behind in any directory it shows.

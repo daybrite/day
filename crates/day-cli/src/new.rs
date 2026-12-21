@@ -1558,7 +1558,7 @@ fn demo_cargo_toml(bytes: &[u8]) -> Vec<u8> {
 fn demo_gitignore(bytes: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(bytes);
     let lock = "# Cargo.lock too: the demo builds the piece beside it, which commits no lock.\nCargo.lock\n";
-    let out = match text.find("# NOT Cargo.lock") {
+    let out = match text.find("# Not Cargo.lock") {
         Some(start) => {
             let end = text[start..]
                 .find("\n\n")
@@ -2375,7 +2375,7 @@ fn part_stub(os: &str) -> String {
 // `__CLASSPATH__` / `__PKG_DOTS__` / `__PKG_SLASH__` are substituted by `Repl::expand`.
 // ===========================================================================
 
-const GITIGNORE: &str = "/target\nCargo.lock\n";
+const GITIGNORE: &str = "/target\n/build\n/.cargo/config.toml\nCargo.lock\n";
 
 const COMPOSITE_NEXT: &str = "\n  next:\n    cd __CRATE__\n    cargo build            # builds against day on crates.io (--git / --local override the source)\n    # then, from an app:  __CRATE_IDENT__::__SNAKE__(\"Hello\")\n";
 const NATIVE_NEXT: &str = "\n  next:\n    cd __CRATE__\n    cargo build --features <toolkit>   # e.g. appkit / gtk / qt\n    # wire it into an app: add __CRATE__ as a dependency and call __CRATE_IDENT__::__SNAKE__(signal)\n";
@@ -4301,7 +4301,7 @@ mod scaffold_tests {
             }
             let gitignore = text(".gitignore");
             assert!(gitignore.lines().any(|l| l == "Cargo.lock"), "{gitignore}");
-            assert!(!gitignore.contains("# NOT Cargo.lock"), "{gitignore}");
+            assert!(!gitignore.contains("# Not Cargo.lock"), "{gitignore}");
 
             let day_toml = text("Day.toml");
             assert!(

@@ -90,10 +90,15 @@ day version                  # print the CLI version, build profile, and git ref
 `Day.toml` so one source tree ships as several apps. [Build flavors](/docs/how-to/flavors) covers the
 file and what each key changes.
 
-`day patch` switches an app from the published crates to a local checkout of day, or of an
-external [piece](/docs/reference/glossary#piece) or part, to a fork, or to the `main` branch of
-every Day repository (`--main`), and verifies the switch took;
-[Developing Day and an app together](/contributing/local-development) covers when and how to use it.
+`day patch --local <checkout>` writes the local source overrides and the path
+`build/day/local/Cargo.lock` to `.cargo/config.toml`. Cargo uses this development lockfile
+until you remove the generated config. The project's `Cargo.lock` keeps its published pins.
+Run `day patch --check` to verify the sources and upgrade an older Day-generated local config.
+Use `day patch --status` for a read-only report of the current resolution mode, active
+lockfile and independent workspace lock check. Add `--format json` for scripts. A missing
+lock or failed release check returns exit code 1.
+[Developing Day and an app together](/contributing/local-development) covers multiple checkouts,
+one-off builds, forks, and checking the release lock before publishing.
 
 `day pack` produces a standalone, installable package per [target](/docs/reference/glossary#target). See
 [Packaging & distribution](/docs/how-to/packaging) for formats, signing, and CI:
@@ -320,14 +325,13 @@ day launch --day-src https://github.com/daybrite/day.git@experimental-nav \
            --patch-local ../day-piece-lottie                               # a branch, plus the piece
 ```
 
-`day patch` writes `.cargo/config.toml` and every later build uses it until you delete it;
-`--day-src` and `--patch-local` compute the same `[patch]` table, hand it to one cargo run, and
-leave the project exactly as it found it — `Cargo.lock` included, which cargo rewrites during the
-build and which the CLI puts back afterwards. A lock that already holds the framework from
-crates.io at some other version would make cargo skip the table (it warns the patch "was not used
-in the crate graph"), so those packages are relocked onto the checkout for the build — and only
-those, so every other dependency stays at the version the app has. Use `day patch` when you're developing the
-framework and the app together for a while, and the flags when you want one look.
+`--day-src` and `--patch-local` apply only to this build or launch. Day passes Cargo a
+temporary configuration with its own lockfile in `build/day/day-src/<slug>/Cargo.lock`.
+The slug identifies the combination of checkouts. The first build starts with a copy of the
+project's `Cargo.lock` when present and updates the patched dependencies. Subsequent builds
+with the same checkouts reuse the result. A different checkout gets its own lock.
+If you already use `day patch --local`, the flags take precedence for this run.
+The release and persistent development lockfiles stay untouched.
 
 Each combination of sources gets its own build tree under `build/day/day-src/<slug>/`, so two
 versions can be compared without either one's compile throwing away the other's:
@@ -673,7 +677,9 @@ version in Cargo.toml (the app's own `[package] version`, or the `[workspace.pac
 inherits) and the `[app] build` number in Day.toml, which every store requires to grow with each
 upload. `--version-set X.Y.Z` and `--build-set N` set either one directly; a new version takes the
 next build number unless `--build-set` names one. The edits keep both files' comments and layout,
-and a Cargo.lock beside the workspace is brought up to date so the next build leaves it alone.
+and Day refreshes the workspace `Cargo.lock` offline. When a Day-generated local checkout
+patch is active, the version bump runs Cargo outside its configuration directory to update
+the release pins. A later local build updates the development lockfile.
 
 The git flags turn the change into a release:
 

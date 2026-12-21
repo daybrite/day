@@ -486,7 +486,7 @@ enum Cmd {
     /// Change Day dependency sources in .cargo/config.toml, or verify them
     #[command(after_help = "Docs: https://daybrite.dev/contributing/local-development")]
     Patch {
-        /// Local Day, piece, or part checkout to use (repeatable)
+        /// Use a local checkout (repeatable) and resolve into build/day/local/Cargo.lock
         #[arg(long, value_name = "CHECKOUT")]
         local: Vec<std::path::PathBuf>,
         /// Git repository (a fork, or a branch of a Day repository) to take its crates from;
@@ -496,9 +496,12 @@ enum Cmd {
         /// Take every other Day crate from the head of its repository's default branch
         #[arg(long)]
         main: bool,
-        /// Fail if patched dependencies still resolve to their published or Git source
+        /// Upgrade older Day local configs and fail if patched dependencies still resolve upstream
         #[arg(long)]
         check: bool,
+        /// Show the active lock and independently check the workspace lock without changing either
+        #[arg(long, conflicts_with_all = ["local", "git", "main", "check"])]
+        status: bool,
     },
     /// Generate the icons and source files required by native projects
     #[command(
@@ -1696,6 +1699,7 @@ fn dispatch(cli: Cli) -> Result<i32, CliError> {
             git,
             main,
             check,
+            status,
         } => {
             // A piece or part crate is a cargo package with no Day.toml, and it depends on day
             // from git exactly like an app, so `day patch` takes any cargo package root, and
@@ -1715,6 +1719,9 @@ fn dispatch(cli: Cli) -> Result<i32, CliError> {
                         .map_err(|e| CliError::failure(format!("{}: {e}", dir.display())))?
                 }
             };
+            if status {
+                return crate::patch::report(&root, cli.format == OutputFormat::Json);
+            }
             crate::patch::run(&root, &local, &git, main, check).map(|()| 0)
         }
         Cmd::Store { cmd } => with_project(cli.project.as_deref(), |project| {
@@ -2346,9 +2353,6 @@ fn dispatch(cli: Cli) -> Result<i32, CliError> {
             patch_local,
         } => with_project(cli.project.as_deref(), |project| {
             use_run_patch(day_src.as_deref(), &patch_local, project)?;
-            // Cargo records the patched sources in Cargo.lock; the guard puts it back when the
-            // build phase ends, so a flag that promises to change nothing leaves nothing changed.
-            let _lock = crate::patch::LockGuard::new(project)?;
             // One copy of every day crate, before anything compiles (crate::patch::verify_graph).
             crate::patch::verify_graph(project).map_err(CliError::usage)?;
             let mut results = Vec::new();
@@ -2433,12 +2437,7 @@ fn dispatch(cli: Cli) -> Result<i32, CliError> {
             };
             with_project(start.as_deref(), |project| {
                 use_run_patch(day_src.as_deref(), &patch_local, project)?;
-                {
-                    // Under a guard so the graph it checks is the one the build will see: the
-                    // guard brings a stale lock onto the patch, and puts it back after.
-                    let _lock = crate::patch::LockGuard::new(project)?;
-                    crate::patch::verify_graph(project).map_err(CliError::usage)?;
-                }
+                crate::patch::verify_graph(project).map_err(CliError::usage)?;
                 // No `-t`: run what this machine natively is. Announced rather than assumed: the
                 // chosen target decides which toolkit gets built, so a silent pick would be a
                 // surprising several-minute build of something the caller did not name.
@@ -2657,18 +2656,12 @@ fn dispatch(cli: Cli) -> Result<i32, CliError> {
                             spec.envs.push(("DAY_WINDOW_SCREEN".into(), id));
                         }
                     }
-                    // The lock guard is scoped to the build, not to the run: the app may stay up
-                    // for a long time afterwards, and the project's Cargo.lock should be correct
-                    // again the moment the compiler is done with it.
-                    let built = {
-                        let _lock = crate::patch::LockGuard::new(project)?;
-                        if skip_build {
-                            ops::reuse_build(project, target, profile)
-                        } else if spec.wants_ios_device() {
-                            ops::build_for_device(project, target, profile)
-                        } else {
-                            ops::build(project, target, profile)
-                        }
+                    let built = if skip_build {
+                        ops::reuse_build(project, target, profile)
+                    } else if spec.wants_ios_device() {
+                        ops::build_for_device(project, target, profile)
+                    } else {
+                        ops::build(project, target, profile)
                     };
                     let outcome = built.map_err(CliError::build)?;
                     for (ri, capture) in matrix.iter().enumerate() {

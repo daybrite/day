@@ -171,7 +171,11 @@ fn git_source(root: &Path) -> (Option<String>, Option<String>, bool, Option<Stri
 /// Native dependency graphs (SwiftPM, Gradle, ohpm) are not collected yet; they are the next slice
 /// of this feature, and their absence is recorded in the document rather than passed over silently.
 fn cargo_components(root: &Path) -> Vec<Component> {
-    let Ok(out) = Command::new("cargo")
+    let mut cmd = Command::new("cargo");
+    if crate::patch::configure_cargo(&mut cmd, root).is_err() {
+        return Vec::new();
+    }
+    let Ok(out) = cmd
         .current_dir(root)
         .args(["metadata", "--format-version", "1"])
         .output()
