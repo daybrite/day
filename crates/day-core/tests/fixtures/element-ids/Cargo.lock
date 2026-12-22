@@ -33,11 +33,11 @@ dependencies = [
 
 [[package]]
 name = "day-async"
-version = "0.8.7"
+version = "0.8.8"
 
 [[package]]
 name = "day-build"
-version = "0.8.7"
+version = "0.8.8"
 dependencies = [
  "cc",
  "day-fonts",
@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "day-core"
-version = "0.8.7"
+version = "0.8.8"
 dependencies = [
  "day-async",
  "day-geometry",
@@ -64,11 +64,11 @@ dependencies = [
 
 [[package]]
 name = "day-fonts"
-version = "0.8.7"
+version = "0.8.8"
 
 [[package]]
 name = "day-geometry"
-version = "0.8.7"
+version = "0.8.8"
 
 [[package]]
 name = "day-id-registry-fixture"
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "day-localization"
-version = "0.8.7"
+version = "0.8.8"
 dependencies = [
  "day-reactive",
  "fluent-bundle",
@@ -99,11 +99,11 @@ dependencies = [
 
 [[package]]
 name = "day-macros"
-version = "0.8.7"
+version = "0.8.8"
 
 [[package]]
 name = "day-process"
-version = "0.8.7"
+version = "0.8.8"
 dependencies = [
  "linkme",
  "log",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "day-reactive"
-version = "0.8.7"
+version = "0.8.8"
 dependencies = [
  "log",
  "slotmap",
@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "day-spec"
-version = "0.8.7"
+version = "0.8.8"
 dependencies = [
  "day-build",
  "day-fonts",

@@ -46,6 +46,23 @@ serde = "1"
                 self.assertEqual(bump.stale_manifest_versions(manifest, "0.6.4"),
                                  [(manifest, requirement)])
 
+    def test_refresh_ignores_a_local_patch_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/lib.rs").write_text("")
+            (root / "Cargo.toml").write_text('[package]\nname = "sample"\nversion = "0.2.0"\n')
+            (root / "Cargo.lock").write_text(
+                'version = 4\n\n[[package]]\nname = "sample"\nversion = "0.1.0"\n')
+            (root / ".cargo").mkdir()
+            (root / ".cargo/config.toml").write_text(
+                '[resolver]\nlockfile-path = "build/day/local/Cargo.lock"\n')
+            bump.refresh_lock(root)
+            self.assertEqual(bump.lock_versions(root / "Cargo.lock", {"sample"}),
+                             {"sample": "0.2.0"})
+            self.assertFalse((root / "build").exists())
+            self.assertEqual(bump.lock_is_current(root).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

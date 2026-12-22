@@ -14,8 +14,9 @@ the day crates at 0.6.1):
   * internal dependency requirements stay `0.*` throughout the pre-1.0 series;
     the 1.0 transition replaces that policy with the new release requirement;
   * every committed Cargo.lock, whose entries for the workspace's own crates record their
-    versions. `cargo update --workspace --offline`, run inside each lock's workspace, rewrites
-    exactly those entries and nothing else.
+    versions. `cargo update --workspace --offline`, run on each lock's workspace from outside the
+    checkout so that no machine-local `day patch` config redirects it, rewrites exactly those
+    entries and nothing else.
 
 Each lock is then held to `cargo metadata --locked --offline`, the check CI's jobs run. The
 documentation names no release (`cargo add`, `--day-version latest`, docs.rs `latest`), so a
@@ -25,9 +26,11 @@ lives in.
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -97,10 +100,25 @@ def stale_manifest_versions(path, version):
     return [(path, v) for _, _, v in path_dep_versions(path.read_text()) if v != requirement]
 
 
+def cargo(args, lock_dir, **kwargs):
+    """Run Cargo on the workspace at `lock_dir` and its committed lock, as CI resolves it.
+
+    Cargo reads `.cargo/config.toml` from the working directory upward, so a `day patch` config
+    in the project would apply its patches and its `resolver.lockfile-path`, and the run would
+    refresh the machine-local lock instead. Run from outside the checkout and name the manifest.
+    """
+    env = {k: v for k, v in os.environ.items() if k != "CARGO_RESOLVER_LOCKFILE_PATH"}
+    return subprocess.run(["cargo", *args, "--manifest-path", str(lock_dir / "Cargo.toml")],
+                          cwd=tempfile.gettempdir(), env=env, **kwargs)
+
+
+def refresh_lock(lock_dir):
+    cargo(["update", "--workspace", "--offline", "--quiet"], lock_dir, check=True)
+
+
 def lock_is_current(lock_dir):
-    return subprocess.run(["cargo", "metadata", "--locked", "--offline", "--format-version", "1"],
-                          cwd=lock_dir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                          text=True)
+    return cargo(["metadata", "--locked", "--offline", "--format-version", "1"], lock_dir,
+                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 
 
 def framework_names():
@@ -152,8 +170,7 @@ def main():
                     print(f"  {manifest.relative_to(ROOT)}: {n} version(s) {current} → {new}")
             print(f"bump-version: {total} manifest version(s) moved to {new}")
         for lock in locks:
-            subprocess.run(["cargo", "update", "--workspace", "--offline", "--quiet"],
-                           cwd=lock.parent, check=True)
+            refresh_lock(lock.parent)
             print(f"  {lock.relative_to(ROOT)}: refreshed")
         current = new
 
