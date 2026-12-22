@@ -9901,6 +9901,12 @@ pub trait Toolkit: Sized + 'static {
 
     // scroll (§7.6)
     fn set_scroll_content(&mut self, _h: &Self::Handle, _content: Size) {}
+
+    /// Animate a retained scroll child in viewport coordinates. The layout
+    /// places its final frame immediately if the host accepts this request.
+    fn animate_reflow(&mut self, _h: &Self::Handle, _from: Rect, _to: Rect, _ms: u32) -> bool {
+        false
+    }
     // The room a classic (non-overlay) scroll bar takes out of a scroll view's content area
     // while the content overflows along `vertical`'s axis: its width for a vertical scroll, its
     // height for a horizontal one (docs/scroll.md). Day lays overflowing content out that much

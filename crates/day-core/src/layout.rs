@@ -73,6 +73,9 @@ pub trait LayoutOps {
     /// Report scroll content size for the current node (§7.6). Children placed after the
     /// report are mirrored for RTL around the content box rather than the node's bounds.
     fn set_scroll_content(&mut self, content: Size);
+    /// Rebase the viewport in the same layout pass as the document and
+    /// its children. An intervening paint would expose an empty viewport.
+    fn set_scroll_origin(&mut self, _origin: Point) {}
     /// The room the current scroll node's scroll bar takes from its content area while the
     /// content overflows (`Toolkit::scroll_bar_inset`); 0 where bars overlay the content.
     fn scroll_bar_inset(&mut self, _vertical: bool) -> f64 {
@@ -222,6 +225,10 @@ impl<B: Toolkit> LayoutOps for EngineCx<'_, B> {
     }
     fn baseline_of(&mut self, child: RNode, size: Size) -> Option<f64> {
         baseline_node(self.tree, child, size)
+    }
+    fn set_scroll_origin(&mut self, origin: Point) {
+        self.tree
+            .scroll_to_target(self.current, &crate::ScrollTarget::Offset(origin), false);
     }
     fn set_scroll_content(&mut self, content: Size) {
         // The content is placed inside the scrolling area, so an RTL placement after this

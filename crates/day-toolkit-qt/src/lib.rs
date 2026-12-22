@@ -5056,7 +5056,14 @@ impl Toolkit for Qt {
         unsafe { ffi::day_qt_remove_child(child.0) };
     }
 
-    fn move_child(&mut self, _parent: &QtHandle, _child: &QtHandle, _to: usize) {}
+    fn move_child(&mut self, parent: &QtHandle, child: &QtHandle, to: usize) {
+        let content = content_of(parent);
+        if content != parent.0 {
+            // SAFETY: both widgets are live on the UI thread. The shim
+            // checks parentage before restacking scroll children.
+            unsafe { ffi::day_qt_stack_child(content, child.0, to) };
+        }
+    }
 
     fn measure(&mut self, h: &QtHandle, kind: PieceKind, p: Proposal) -> Size {
         let mut w = 0.0;

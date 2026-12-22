@@ -3367,8 +3367,12 @@ impl Toolkit for Xaml {
         unsafe { ffi::day_xaml_remove_child(target, child.0) };
     }
 
-    fn move_child(&mut self, _parent: &WinHandle, _child: &WinHandle, _to: usize) {
-        // Absolute frames don't overlap: sibling z-order is irrelevant.
+    fn move_child(&mut self, parent: &WinHandle, child: &WinHandle, to: usize) {
+        if SCROLL_STATE.with(|m| m.borrow().contains_key(&(parent.0 as usize))) {
+            // SAFETY: the scroll canvas holds this live child on the UI
+            // thread. Change the attached property without detaching it.
+            unsafe { ffi::day_xaml_scroll_z_index(child.0, i32::try_from(to).unwrap_or(i32::MAX)) };
+        }
     }
 
     fn measure(&mut self, h: &WinHandle, kind: PieceKind, p: Proposal) -> Size {

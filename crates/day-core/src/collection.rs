@@ -3,7 +3,9 @@
 
 //! Geometry and reuse for collections. Coordinates are logical points along the
 //! scrolling axis and across it. A layout never needs a mounted cell to seek.
+mod sections;
 use day_spec::Rect;
+pub use sections::{SectionEntry, SectionIndex, collection_neighbor};
 use std::ops::Range;
 
 /// Equal-width tracks shared by eager grids and virtual collections.
@@ -53,6 +55,19 @@ pub trait CollectionLayout: 'static {
     fn frame(&self, index: usize, breadth: f64) -> Rect;
     /// Indices intersecting the requested interval, in display order.
     fn indices(&self, range: Range<f64>, count: usize, breadth: f64) -> Vec<usize>;
+    /// The pinned header at this content offset, including its display frame.
+    /// The host keeps this index mounted even outside the overscan interval.
+    fn pinned_header(&self, _start: f64, _breadth: f64) -> Option<(usize, Rect)> {
+        None
+    }
+    /// Identify supplementary cells. Selection and reordering skip them.
+    fn is_header(&self, _index: usize) -> bool {
+        false
+    }
+    /// Space reserved above a scroll target by its pinned heading.
+    fn header_inset(&self, _index: usize, _breadth: f64) -> f64 {
+        0.
+    }
     /// Items in a line for keyboard navigation.
     fn lanes(&self, _breadth: f64) -> usize {
         1
@@ -149,6 +164,8 @@ impl CollectionLayout for CollectionGrid {
 #[must_use]
 pub struct CollectionSections {
     sections: Vec<Section>,
+    headers: Vec<usize>,
+    supplements: Vec<usize>,
     gap: f64,
     length: f64,
 }
@@ -178,6 +195,8 @@ impl Section {
 pub fn section_layout(first: impl CollectionLayout) -> CollectionSections {
     CollectionSections {
         sections: vec![Section::new(0, first)],
+        headers: Vec::new(),
+        supplements: Vec::new(),
         gap: 0.,
         length: 0.,
     }
@@ -200,6 +219,25 @@ impl CollectionSections {
         self
     }
 
+    /// Pin the first item of the most recently added section. Use a
+    /// single-column layout for that item and begin the body at the next
+    /// index. The next pinned heading pushes this one off the leading edge.
+    pub fn pin_header(mut self) -> Self {
+        let section = self.sections.len() - 1;
+        if self.headers.last() != Some(&section) {
+            self.headers.push(section);
+        }
+        self.supplementary()
+    }
+    /// Exclude the first item of this section from selection and editing.
+    pub fn supplementary(mut self) -> Self {
+        let start = self.sections[self.sections.len() - 1].start;
+        if self.supplements.last() != Some(&start) {
+            self.supplements.push(start);
+        }
+        self
+    }
+
     /// Extra space between consecutive nonempty sections.
     pub fn spacing(mut self, gap: impl Into<f64>) -> Self {
         self.gap = gap.into().max(0.);
@@ -208,6 +246,13 @@ impl CollectionSections {
 }
 
 impl CollectionLayout for CollectionSections {
+    fn lanes(&self, breadth: f64) -> usize {
+        self.sections
+            .iter()
+            .find(|s| s.count > 0 && !self.is_header(s.start))
+            .map_or(1, |s| s.layout.lanes(breadth))
+    }
+
     fn prepare(&mut self, count: usize, breadth: f64) {
         self.length = 0.;
         for i in 0..self.sections.len() {
@@ -231,6 +276,42 @@ impl CollectionLayout for CollectionSections {
 
     fn extent(&self, _: usize, _: f64) -> f64 {
         self.length
+    }
+
+    fn pinned_header(&self, start: f64, breadth: f64) -> Option<(usize, Rect)> {
+        let n = self
+            .headers
+            .partition_point(|&i| self.sections[i].offset <= start);
+        let section = &self.sections[*self.headers.get(n.checked_sub(1)?)?];
+        if section.count == 0 {
+            return None;
+        }
+        let mut frame = self.frame(section.start, breadth);
+        let limit = self
+            .headers
+            .get(n)
+            .map_or(self.length, |&i| self.sections[i].offset);
+        frame.origin.y = start.min(limit - frame.size.height).max(frame.origin.y);
+        Some((section.start, frame))
+    }
+
+    fn is_header(&self, index: usize) -> bool {
+        self.supplements.binary_search(&index).is_ok()
+    }
+
+    fn header_inset(&self, index: usize, breadth: f64) -> f64 {
+        let n = self
+            .headers
+            .partition_point(|&i| self.sections[i].start <= index);
+        if n == 0 {
+            return 0.;
+        }
+        let heading = self.sections[self.headers[n - 1]].start;
+        if index == heading {
+            0.
+        } else {
+            self.frame(heading, breadth).size.height
+        }
     }
 
     fn frame(&self, index: usize, breadth: f64) -> Rect {
@@ -403,6 +484,34 @@ mod tests {
         assert_eq!(layout.indices(30.0..300.0, 2, 300.), vec![1]);
         layout.prepare(0, 300.);
         assert_eq!(layout.extent(0, 300.), 0.);
+    }
+    #[test]
+    fn pin_until_the_next_header_pushes_it_out() {
+        let head = grid_layout().item_length(30.);
+        let body = grid_layout().item_length(100.);
+        let mut layout = section_layout(head)
+            .pin_header()
+            .starting_at(1, body)
+            .starting_at(4, head)
+            .pin_header()
+            .starting_at(5, body);
+        layout.prepare(10, 400.);
+        assert_eq!(
+            layout.pinned_header(240., 400.),
+            Some((0, Rect::new(0., 240., 400., 30.)))
+        );
+        assert_eq!(
+            layout.pinned_header(312., 400.),
+            Some((0, Rect::new(0., 300., 400., 30.)))
+        );
+        assert_eq!(
+            layout.pinned_header(330., 400.),
+            Some((4, Rect::new(0., 330., 400., 30.)))
+        );
+        assert_eq!(layout.header_inset(4, 400.), 0.);
+        assert_eq!(layout.header_inset(5, 400.), 30.);
+        layout.prepare(0, 400.);
+        assert_eq!(layout.pinned_header(0., 400.), None);
     }
     #[test]
     fn reserve_before_rebinding() {

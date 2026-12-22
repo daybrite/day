@@ -1273,6 +1273,8 @@ pub trait TreeOps {
     /// layout-only wrappers leads down to: the descent `enable_gesture` and `set_focusable`
     /// make, for a modifier that has to reach the view (`Decorate::on_key`'s key mark).
     fn native_view_of(&self, node: RNode) -> Option<RNode>;
+    /// Offer a retained collection cell to the host compositor.
+    fn animate_reflow(&mut self, node: RNode, from: Rect, to: Rect, ms: u32) -> bool;
     /// The layout-only wrappers directly above `node` (single child, no native view), nearest
     /// first: the same element as `node`, where an id or a modifier often sits.
     fn wrappers_above(&self, node: RNode) -> Vec<RNode>;
@@ -2093,6 +2095,20 @@ impl<B: Toolkit> TreeOps for Tree<B> {
 
     fn handlers_for(&self, node: RNode) -> Vec<EventHandler> {
         self.handlers.get(&node).cloned().unwrap_or_default()
+    }
+    fn animate_reflow(&mut self, node: RNode, from: Rect, to: Rect, ms: u32) -> bool {
+        if let Some(handle) = self.nodes.get(node).and_then(|n| n.handle.as_ref()) {
+            return self.toolkit.animate_reflow(handle, from, to, ms);
+        }
+        // Only a single native subtree can move as one composited unit.
+        let mut roots = Vec::new();
+        self.native_descendants(node, &mut roots);
+        if let [root] = roots.as_slice()
+            && let Some(handle) = self.nodes[*root].handle.as_ref()
+        {
+            return self.toolkit.animate_reflow(handle, from, to, ms);
+        }
+        false
     }
     fn native_view_of(&self, node: RNode) -> Option<RNode> {
         let mut cur = node;

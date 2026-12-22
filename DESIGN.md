@@ -3555,6 +3555,30 @@ an arbitrary index without mounting it. The eager grid retains intrinsic sizing 
 spans, with optional equal-width wrapping for flat children. Platform list editing,
 swipe and section behavior remain on the native list.
 
+A section snapshot maps model indices to display positions using sorted group
+boundaries. Its header and footer templates have separate keys. Keyboard movement
+queries layout geometry and skips supplementary views. The application forwards
+keys while focused and owns selection.
+
+Geometry changes update content extent, origin and document frames together.
+AppKit scales surviving layers from their prior viewport rectangles. A single
+full-canvas bitmap can supply layer contents directly. Other toolkits interpolate
+frames on the Day clock. A viewport-bounded reserve avoids remounting on reversal.
+
+Section layouts cache pinned heading positions and resolve the leading heading by
+binary search. It remains in the pool outside the margin, above the body, until
+the next heading displaces it. The viewport anchor uses an uncovered item.
+Reactive layout transitions interpolate retained frames relative to the new
+scroll origin. Scroll, resize or source changes can interrupt the transition.
+Native drags carry only an opaque identifier. A live collection validates the
+session, revision, locality and both positions before reporting a move to its
+model. The host must provide local drag and drop. The model owns persistence.
+See [collection tests](crates/day-pieces/tests/collection.rs).
+
+On AppKit a page-filling inspector on a pushed stack page extends its split
+above the page, keeping the content wraps below the window title strip.
+This keeps the system scroll pocket clear of captions below the back header.
+
 ## §10 Native list integration
 
 > [!NOTE]

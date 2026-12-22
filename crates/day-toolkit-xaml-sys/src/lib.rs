@@ -731,6 +731,7 @@ unsafe extern "C" {
     /// Move a child that already has a parent. [`day_xaml_add_child`] cannot: XAML allows one
     /// logical parent, so appending an already-parented element throws and is swallowed.
     pub fn day_xaml_reparent(parent: *mut c_void, child: *mut c_void);
+    pub fn day_xaml_scroll_z_index(child: *mut c_void, index: c_int);
     pub fn day_xaml_remove_child(parent: *mut c_void, child: *mut c_void);
     pub fn day_xaml_delete(w: *mut c_void);
     pub fn day_xaml_set_geometry(w: *mut c_void, x: c_int, y: c_int, width: c_int, height: c_int);

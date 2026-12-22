@@ -170,6 +170,7 @@ mod imp {
         pub DayRuntime => dev.daybrite.day.bridge.DayRuntime,
         methods {
             static fn filesDirPath() -> JString,
+            static fn downsample(bytes: jbyte[], side: jint) -> jbyte[],
             static fn cacheDirPath() -> JString,
         },
         fields {

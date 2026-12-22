@@ -154,6 +154,7 @@ checksum = "914a755b7c2d4af2bdcff7ce1739e2db9a1b81a9b07123d8015786ae03c0980d"
 name = "day-app"
 version = "0.8.7"
 dependencies = [
+ "cc",
  "day-core",
  "day-geometry",
  "day-localization-ui",

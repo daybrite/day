@@ -585,6 +585,59 @@ pub(super) fn move_geometry(
     });
 }
 
+/// One presentation transform scales the whole subtree. Resizing bitmap
+/// backing stores for every frame is particularly costly on Retina displays.
+pub(super) fn reflow(view: &NSView, from: Rect, to: Rect, ms: u32) -> bool {
+    const NAME: &str = "day.reflow";
+    if ms == 0 {
+        if let Some(layer) = view.layer() {
+            layer.removeAnimationForKey(&key(NAME));
+        }
+        return true;
+    }
+    if to.size.width <= 0. || to.size.height <= 0. {
+        return false;
+    }
+    view.setWantsLayer(true);
+    let Some(layer) = view.layer() else {
+        return false;
+    };
+    let end = layer.transform();
+    let current = if running(&layer, NAME) {
+        shown(&layer).transform()
+    } else {
+        end
+    };
+    let anchor = layer.anchorPoint();
+    let dx = from.origin.x - to.origin.x + anchor.x * (from.size.width - to.size.width);
+    let dy = from.origin.y - to.origin.y + anchor.y * (from.size.height - to.size.height);
+    let sx = from.size.width / to.size.width;
+    let sy = from.size.height / to.size.height;
+    // Smoothstep exactly: the x control points make x(t) linear.
+    let curve = objc2_quartz_core::CAMediaTimingFunction::functionWithControlPoints(
+        1. / 3.,
+        0.,
+        2. / 3.,
+        1.,
+    );
+    let animation = CABasicAnimation::animationWithKeyPath(Some(&key("transform")));
+    animation.setTimingFunction(Some(&curve));
+    animation.setDuration(f64::from(ms) / 1000.);
+    // SAFETY: both values are NSValues containing CATransform3D.
+    unsafe {
+        animation.setFromValue(Some(&transform_value(CATransform3D {
+            m11: current.m11 * sx,
+            m22: current.m22 * sy,
+            m41: current.m41 + dx,
+            m42: current.m42 + dy,
+            ..end
+        })));
+        animation.setToValue(Some(&transform_value(end)));
+    }
+    layer.addAnimation_forKey(&animation, Some(&key(NAME)));
+    true
+}
+
 fn stop_geometry(layer: &CALayer) {
     for name in [POSITION, BOUNDS, TRANSFORM] {
         layer.removeAnimationForKey(&key(name));

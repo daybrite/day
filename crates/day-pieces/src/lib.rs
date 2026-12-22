@@ -136,7 +136,8 @@ pub mod prelude {
 
     pub use crate::{
         Collection, CollectionGrid, CollectionLayout, CollectionSections, CollectionTarget,
-        CollectionViewport, Columns, collection, grid_layout, indexed_items, section_layout,
+        CollectionViewport, Columns, SectionEntry, SectionIndex, SectionKey, SectionSlot,
+        collection, grid_layout, indexed_items, section_layout, sectioned_collection,
     };
     pub use crate::{DetailLayout, ListDetail, ScrollState, list_detail};
     pub use crate::{DocumentTabs, TabActions, TabSet, document_tabs};

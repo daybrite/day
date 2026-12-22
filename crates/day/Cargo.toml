@@ -90,6 +90,9 @@ day-toolkit-arkui = { workspace = true, optional = true }
 day-toolkit-dom = { workspace = true, optional = true }
 day-mock = { workspace = true, optional = true }
 
+[build-dependencies]
+cc = { workspace = true }
+
 [dev-dependencies]
 # The mock toolkit boots a tree for the facade's own wiring tests (install_edit_commands).
 day-mock = { path = "../day-mock" }

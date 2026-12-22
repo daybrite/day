@@ -31,6 +31,7 @@ implement them, and this table proves it.
 | [`set_presented`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.set_presented) | · | ✓ | · | ✓ | ✓ | ✓ | · | · | ✓ | · |
 | [`attach_refresh`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.attach_refresh) | · | ✓ | · | ✓ | · | · | · | · | · | · |
 | [`set_scroll_content`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.set_scroll_content) | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| [`animate_reflow`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.animate_reflow) | · | ✓ | · | · | · | · | · | · | · | · |
 | [`scroll_bar_inset`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.scroll_bar_inset) | · | · | · | · | ✓ | · | · | · | · | ✓ |
 | [`metrics`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.metrics) | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | [`label_spacing`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.label_spacing) | · | ✓ | ✓ | · | · | · | · | · | · | · |

@@ -293,8 +293,9 @@ Where the pin is emulated, the host binds the copy through `ListSource::bind_pin
 carries no element ids, so a dayscript lookup of an id inside a header finds the header row in
 the list, never its pinned copy.
 
-Inside day-core the host sees display rows, headers included: `ListSource::is_header` says which,
-and `len`, `token_at`, `bind_row`, the selection patch, the row scroll and the toolkit's
+Inside day-core the host sees display rows, including headers.
+[`ListSource::is_header`](https://docs.rs/day-spec/latest/day_spec/struct.ListSource.html#structfield.is_header)
+identifies those rows. The fields `len`, `token_at`, `bind_row`, the selection patch, the row scroll and the toolkit's
 selection events all count headers. day-core translates between display rows and the app's rows, so a
 toolkit needs no section logic beyond drawing headers and keeping them out of selection.
 

@@ -4189,6 +4189,12 @@ void day_xaml_reparent(void* parent, void* child) {
         }
     });
 }
+void day_xaml_scroll_z_index(void* child, int index) {
+    guard([&] {
+        auto c = elem(child);
+        if (WUXC::Canvas::GetZIndex(c) != index) WUXC::Canvas::SetZIndex(c, index);
+    });
+}
 void day_xaml_remove_child(void* parent, void* child) {
     guard([&] {
 #ifdef DAY_WINUI

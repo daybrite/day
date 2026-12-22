@@ -381,6 +381,7 @@ impl ImageMode {
 /// accurate source of pixel dimensions, since `NSImage.size` is in points and reports a @2x
 /// asset at half its real width.
 struct AppKitBitmap {
+    contents: std::cell::OnceCell<Option<Retained<objc2_core_graphics::CGImage>>>,
     image: Retained<objc2_app_kit::NSImage>,
     rep: Option<Retained<objc2_app_kit::NSBitmapImageRep>>,
     info: day_spec::BitmapInfo,
@@ -1137,6 +1138,7 @@ impl OffscreenResources {
                     }
                     let held = BITMAPS.with(|m| {
                         m.borrow().get(&image.0).map(|b| AppKitBitmap {
+                            contents: std::cell::OnceCell::new(),
                             image: b.image.clone(),
                             rep: b.rep.clone(),
                             info: b.info,
@@ -1255,6 +1257,7 @@ fn bitmap_from_cgimage(cg_image: &objc2_core_graphics::CGImage, scale: f64) -> A
     let image = objc2_app_kit::NSImage::initWithSize(objc2_app_kit::NSImage::alloc(), points);
     image.addRepresentation(&rep);
     AppKitBitmap {
+        contents: std::cell::OnceCell::new(),
         image,
         rep: Some(rep),
         info: day_spec::BitmapInfo {
@@ -3403,7 +3406,12 @@ fn corner_mask(corners: day_spec::Corners) -> objc2_quartz_core::CACornerMask {
 // DayCanvas — a flipped view replaying the Day display list in drawRect (§11)
 // ---------------------------------------------------------------------------
 
-struct CanvasIvars;
+#[derive(Default)]
+struct CanvasIvars {
+    // A single bitmap covering a canvas can be resized by the compositor
+    // without rasterizing every intermediate size into a new backing store.
+    direct: Cell<Option<day_spec::BitmapId>>,
+}
 
 define_class!(
     #[unsafe(super(NSView))]
@@ -3570,6 +3578,27 @@ define_class!(
                 unsafe { msg_send![super(self), inputContext] }
             } else {
                 None
+            }
+        }
+
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool {
+            self.ivars().direct.get().is_some()
+        }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            if let Some(layer) = self.layer() {
+                let image = self.ivars().direct.get().and_then(|id| BITMAPS.with(|table| {
+                    let map = table.borrow();
+                    let bitmap = map.get(&id.0)?;
+                    bitmap.contents.get_or_init(|| bitmap.rep.as_ref()?.CGImage()).clone()
+                }));
+                // SAFETY: CALayer accepts CGImage as contents. The image is
+                // retained throughout the call and the layer retains it.
+                unsafe {
+                    layer.setContents(image.as_ref().map(|cg| &*std::ptr::from_ref(&**cg).cast::<objc2::runtime::AnyObject>()));
+                }
             }
         }
 
@@ -3803,7 +3832,7 @@ define_class!(
 
 impl DayCanvas {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(CanvasIvars);
+        let this = Self::alloc(mtm).set_ivars(CanvasIvars::default());
         // SAFETY: NSView's `init` on a fresh DayCanvas allocation with its ivars set; returns it
         // +1.
         unsafe { msg_send![super(this), init] }
@@ -13601,10 +13630,30 @@ impl Toolkit for AppKit {
                     // Layout wrappers (for example zstack with a reader cover) may sit
                     // between the window root and its navigation host. A direct-parent
                     // check misses them and puts AppKit's frosted pocket over page text.
+                    // A pushed stack page starts below the back row. An inspector
+                    // there still has its own AppKit scroll pocket, relative to
+                    // the split, even with the inspector panel collapsed. Extend
+                    // the split above the page while keeping both wraps in place.
+                    let inspector = INSPECTOR_STATE.with(|m| m.borrow().contains_key(&ptr_of(h)));
                     let mut ancestor = Some(sup.clone());
                     while let Some(view) = ancestor {
                         if std::ptr::eq(&raw const *view, &raw const *content) {
                             break;
+                        }
+                        if inspector && view.downcast_ref::<DayNavPage>().is_some() {
+                            let point = sup.convertPoint_toView(
+                                NSPoint::new(frame.origin.x, frame.origin.y),
+                                Some(&view),
+                            );
+                            if point.y.abs() <= 0.5
+                                && view.respondsToSelector(objc2::sel!(setClipsToBounds:))
+                            {
+                                // Keep the displaced material inside this page. Its
+                                // sibling, the stack's back row, must stay unobscured.
+                                view.setClipsToBounds(true);
+                                return Some(title_bar_inset(&content));
+                            }
+                            return None;
                         }
                         if view.downcast_ref::<objc2_app_kit::NSSplitView>().is_some() {
                             return None; // nested navigation belongs to the outer pane
@@ -13701,6 +13750,9 @@ impl Toolkit for AppKit {
         }
     }
 
+    fn animate_reflow(&mut self, h: &Handle, from: Rect, to: Rect, ms: u32) -> bool {
+        motion::reflow(h, from, to, ms)
+    }
     fn set_scroll_content(&mut self, h: &Handle, content: Size) {
         if let Some(sv) = h.downcast_ref::<NSScrollView>()
             && let Some(doc) = sv.documentView()
@@ -14437,7 +14489,29 @@ impl Toolkit for AppKit {
         frame::request(host, cb)
     }
 
-    fn replay(&mut self, h: &Handle, ops: &[DrawOp], _size: Size) {
+    fn replay(&mut self, h: &Handle, ops: &[DrawOp], size: Size) {
+        if let Some(canvas) = h.downcast_ref::<DayCanvas>() {
+            let direct = match ops {
+                [
+                    DrawOp::Image {
+                        image,
+                        rect,
+                        opacity: 1.0,
+                        source: None,
+                    },
+                ] if *rect == Rect::from_size(size)
+                    && BITMAPS
+                        .with(|m| m.borrow().get(&image.0).is_some_and(|b| b.rep.is_some())) =>
+                {
+                    Some(*image)
+                }
+                _ => None,
+            };
+            if direct.is_some() && canvas.ivars().direct.get().is_none() {
+                h.setWantsLayer(true);
+            }
+            canvas.ivars().direct.set(direct);
+        }
         OPS.with(|t| t.insert(ptr_of(h), ops.to_vec()));
         h.setNeedsDisplay(true);
     }
@@ -14514,6 +14588,7 @@ impl Toolkit for AppKit {
             m.borrow_mut().insert(
                 id.0,
                 AppKitBitmap {
+                    contents: std::cell::OnceCell::new(),
                     image,
                     rep: Some(rep),
                     info,

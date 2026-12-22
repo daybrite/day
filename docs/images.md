@@ -33,6 +33,15 @@ day::task(async move {
 });
 ```
 
+For previews, [`decode_image_sized`](https://docs.rs/day-app/latest/day/fn.decode_image_sized.html)
+limits the longest edge in pixels. It preserves aspect ratio. Apple platforms use
+ImageIO and Android Material uses ImageDecoder from API 28. Other hosts can
+decode the full image and then scale through an offscreen drawing, so their peak
+memory can still depend on the original size. To request the native encoded
+preview directly on a blocking worker, use
+[`subsample_image`](https://docs.rs/day-app/latest/day/fn.subsample_image.html).
+This reports unsupported hosts and needs no photo library access.
+
 [`decode_image`](https://docs.rs/day-app/latest/day/fn.decode_image.html) takes an `Arc<Vec<u8>>` and answers a `Bitmap`. It is **asynchronous** because one
 toolkit genuinely is: a browser decodes through `createImageBitmap`, which resolves on a later
 turn. Every other toolkit answers inline, and the future completes without ever yielding.

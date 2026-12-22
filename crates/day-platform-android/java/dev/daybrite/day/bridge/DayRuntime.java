@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 package dev.daybrite.day.bridge;
 
+import android.graphics.Bitmap;
+import android.util.Size;
+import java.io.ByteArrayOutputStream;
+
 /** Shared Android context and UI-thread dispatch, independent of the widget backend. */
 public class DayRuntime {
     /** Current host context; the host updates it before initialization and on recreation. */
@@ -44,4 +48,27 @@ public class DayRuntime {
         }
     }
 
+    public static byte[] downsample(byte[] input, int side) {
+        if (android.os.Build.VERSION.SDK_INT < 28) return new byte[0];
+        try {
+            Bitmap b = android.graphics.ImageDecoder.decodeBitmap(
+                android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(input)),
+                (decoder, info, source) -> {
+                    Size size = info.getSize();
+                    int w = size.getWidth(), h = size.getHeight();
+                    double scale = Math.min(1.0, (double)side / Math.max(w, h));
+                    decoder.setTargetSize(Math.max(1, (int)(w * scale)), Math.max(1, (int)(h * scale)));
+                    decoder.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+                });
+            try {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                b.compress(b.hasAlpha() ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, 86, bytes);
+                return bytes.toByteArray();
+            } finally {
+                b.recycle();
+            }
+        } catch (Exception e) {
+            return new byte[0];
+        }
+    }
 }

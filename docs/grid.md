@@ -223,6 +223,31 @@ report separates visible positions from all realized positions. Use the differen
 prioritize loading. The default margin is half a viewport on each side. Adjust it with
 [`overscan`](https://docs.rs/day-pieces/latest/day_pieces/struct.Collection.html#method.overscan).
 
+### Grouped data and supplementary views
+
+For grouped data pass the item count and the first model index of each group to
+[`SectionIndex`](https://docs.rs/day-core/latest/day_core/collection/struct.SectionIndex.html).
+Start at zero and use strictly increasing boundaries. An empty set of boundaries
+gives a flat grid. Use
+[`with_footers`](https://docs.rs/day-core/latest/day_core/collection/struct.SectionIndex.html#method.with_footers)
+for a trailing view in each group. Build a new index when the grouping changes.
+
+[`sectioned_collection`](https://docs.rs/day-pieces/latest/day_pieces/fn.sectioned_collection.html)
+accepts that snapshot, a stable item key function and separate builders for cells
+and supplementary views. Read the slot reactively. Its
+[`SectionEntry`](https://docs.rs/day-core/latest/day_core/collection/enum.SectionEntry.html)
+contains a model index for items and a group number for headers and footers.
+The default pins headers. For custom geometry use
+[`SectionIndex::layout`](https://docs.rs/day-core/latest/day_core/collection/struct.SectionIndex.html#method.layout)
+with a body layout factory, header height, pinning flag and footer height.
+
+Viewport reports, keyboard commands, jumps and reorder destinations use display
+positions. Convert model indices with
+[`position`](https://docs.rs/day-core/latest/day_core/collection/struct.SectionIndex.html#method.position)
+and map back with
+[`item`](https://docs.rs/day-core/latest/day_core/collection/struct.SectionIndex.html#method.item).
+Supplementary positions have no item.
+
 ### Mixed sections
 
 Use [`section_layout`](https://docs.rs/day-core/latest/day_core/collection/fn.section_layout.html)
@@ -232,6 +257,7 @@ full-width heading, the next six for a three-column group and the rest for adapt
 
 ```rust
 let layout = section_layout(grid_layout().item_length(48.))
+    .pin_header()
     .starting_at(1, grid_layout().columns(Columns::fixed(3)).spacing(4.))
     .starting_at(7, grid_layout().columns(Columns::adaptive(120.)).spacing(4.))
     .spacing(12.);
@@ -240,6 +266,31 @@ let layout = section_layout(grid_layout().item_length(48.))
 Section boundaries must increase. Recompute them from the model when the groups change.
 The layout caches each section's extent and searches those extents to find the first
 section on screen.
+
+### Pinned headings
+
+Call [`pin_header`](https://docs.rs/day-core/latest/day_core/collection/struct.CollectionSections.html#method.pin_header)
+immediately after starting a heading section. Give that section a single full-width
+item, then start the body at the next position. Repeat for each group. The heading
+stays mounted at the leading edge until the next one pushes it away. Give it an opaque
+background, a heading accessibility role and its own reuse template. Heading positions
+count in the source and viewport. They cannot be selected, activated or reordered
+by the collection.
+
+### Drag reordering
+
+Attach [`on_reorder`](https://docs.rs/day-pieces/latest/day_pieces/struct.Collection.html#method.on_reorder)
+only for editable sources. The callback receives the source position and the final
+destination position in the same collection. Remove the source item, insert it at
+the destination and publish the revised order. Keep its stable key. With headings,
+translate both positions to model indices before changing the model.
+
+Use [`can_reorder`](https://docs.rs/day-pieces/latest/day_pieces/struct.Collection.html#method.can_reorder)
+to guard both endpoints and
+[`reorder_hover`](https://docs.rs/day-pieces/latest/day_pieces/struct.Collection.html#method.reorder_hover)
+to highlight the current destination. A native drag carries an opaque session
+identifier. The receiver rejects external drops and stale drags after the layout
+or source changes. Reordering requires native drag and drop support.
 
 ### Layout and navigation
 
@@ -255,7 +306,13 @@ unique positions in display order and include partially visible cells. Cache exp
 geometry during preparation. The lookup must work before any cells exist.
 Use [`layout_by`](https://docs.rs/day-pieces/latest/day_pieces/struct.Collection.html#method.layout_by)
 to switch layouts from a signal while keeping the same viewport and pool. Day follows
-the first visible key and its offset when possible.
+the first visible content key and its offset when possible. Set
+[`animate_layout`](https://docs.rs/day-pieces/latest/day_pieces/struct.Collection.html#method.animate_layout)
+to a duration in milliseconds for smooth changes to the size and position of retained
+cells. Day applies the new scroll origin in the same layout pass. AppKit can scale
+retained subtrees with Core Animation. Other hosts interpolate retained frames on
+the frame clock. The pool can retain nearby cells until scrolling resumes, so a
+reverse zoom can reuse the views. Scrolling stays immediate. Day respects the system reduced-motion preference.
 
 Single selection writes the tapped key. Multiple selection toggles membership.
 Activation runs after selection. Supply the selected appearance and accessibility state
@@ -265,6 +322,12 @@ to the jump signal in the example. The collection consumes the request once it h
 The default alignment moves the shortest distance to reveal the item. Use start, center
 or end alignment for explicit placement.
 
-The collection currently uses one flat source and predetermined frames. It has no built-in
-pinned section headers, drag reordering or offscreen accessibility traversal. Prefer a
+Connect [`keyboard_navigation`](https://docs.rs/day-pieces/latest/day_pieces/struct.Collection.html#method.keyboard_navigation)
+to a command signal and a selection callback. Forward the current display position
+and key only while the collection owns keyboard input. Arrow keys, Home, End, Page Up
+and Page Down skip supplementary views. Day reveals the destination and consumes
+the command. The app controls focus and activation.
+
+Layout uses predetermined frames. Offscreen
+accessibility traversal remains limited to realized cells. Prefer a
 [native list](/docs/reference/list) for platform row editing and swipe actions.

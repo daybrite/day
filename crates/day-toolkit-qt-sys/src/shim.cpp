@@ -3119,6 +3119,21 @@ void day_qt_add_child(void *parent, void *child) {
     c->setParent(static_cast<QWidget *>(parent));
     c->show();
 }
+// Day visits the desired order from back to front. Earlier positions
+// are already correct. Move the widget under the current occupant.
+void day_qt_stack_child(void *content, void *child, size_t to) {
+    auto *host = static_cast<QWidget *>(content);
+    auto *widget = static_cast<QWidget *>(child);
+    if (widget->parentWidget() != host) return;
+    size_t index = 0;
+    for (auto *object : host->children()) {
+        auto *sibling = qobject_cast<QWidget *>(object);
+        if (sibling && index++ == to) {
+            if (sibling != widget) widget->stackUnder(sibling);
+            return;
+        }
+    }
+}
 void day_qt_remove_child(void *child) {
     QWidget *c = static_cast<QWidget *>(child);
     c->setParent(nullptr);

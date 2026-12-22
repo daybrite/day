@@ -72,6 +72,7 @@ dependencies = [
 name = "day-app"
 version = "0.8.7"
 dependencies = [
+ "cc",
  "day-core",
  "day-geometry",
  "day-localization-ui",

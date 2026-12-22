@@ -10462,8 +10462,22 @@ impl Toolkit for Gtk {
         }
     }
 
-    fn move_child(&mut self, _parent: &Handle, _child: &Handle, _to: usize) {
-        // Absolute layout: z-order = insertion order; nothing to do for non-overlapping frames.
+    fn move_child(&mut self, parent: &Handle, child: &Handle, to: usize) {
+        // The scroll content is a Fixed. A pinned header must paint after
+        // the cells passing underneath. Reorder in place to preserve focus
+        // and the child's layout transform. Day walks positions in order.
+        if !parent.is::<gtk4::ScrolledWindow>() {
+            return;
+        }
+        let host = content_of(parent);
+        if host.is::<gtk4::Fixed>()
+            && child.parent().as_ref() == Some(&host)
+            && let Some(at) =
+                std::iter::successors(host.first_child(), WidgetExt::next_sibling).nth(to)
+            && at != *child
+        {
+            child.insert_before(&host, Some(&at));
+        }
     }
 
     fn measure(&mut self, h: &Handle, kind: PieceKind, p: Proposal) -> Size {

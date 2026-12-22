@@ -3,6 +3,9 @@
 
 //! Day, the umbrella crate apps depend on. One backend feature per binary (§3.2).
 
+mod thumbnail;
+pub use thumbnail::{decode_image_sized, subsample_image};
+
 #[cfg(any(
     all(feature = "appkit", feature = "gtk"),
     all(feature = "appkit", feature = "mock"),
