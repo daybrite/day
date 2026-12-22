@@ -241,13 +241,16 @@ impl<C: PieceSeq> Piece for Row<C> {
 
 #[must_use]
 pub struct Grid<C: PieceSeq> {
+    columns: Option<crate::Columns>,
     children: C,
     row_spacing: f64,
     column_spacing: f64,
     align: Alignment,
 }
 
-/// A SwiftUI-style eager grid (docs/grid.md): columns are inferred from [`grid_row`] children.
+/// An eager grid for small groups of controls. Use [`crate::collection()`]
+/// for a large scrolling dataset with recycled cells. By default columns
+/// are inferred from [`grid_row`] children (docs/grid.md).
 /// A column is as wide as its widest cell, a `grow_w` cell makes its column share the leftover
 /// width evenly, and a non-row child becomes a full-width cell spanning every column. `spacer()`
 /// inside a row is an inert empty cell that still occupies its column (a grid has explicit
@@ -255,6 +258,7 @@ pub struct Grid<C: PieceSeq> {
 /// alignment with [`Decorated::grid_span`](crate::decorators::Decorated::grid_span) / [`Decorate::grid_align`](crate::decorators::Decorate::grid_align).
 pub fn grid<C: PieceSeq>(children: C) -> Grid<C> {
     Grid {
+        columns: None,
         children,
         row_spacing: 0.0,
         column_spacing: 0.0,
@@ -264,6 +268,12 @@ pub fn grid<C: PieceSeq>(children: C) -> Grid<C> {
 
 #[day_macros::builder(GridBuilder)]
 impl<C: PieceSeq> Grid<C> {
+    /// Wrap flat children in equal-width columns. Omit this to infer
+    /// intrinsic tracks from explicit grid rows and spans.
+    pub fn columns(mut self, columns: crate::Columns) -> Self {
+        self.columns = Some(columns);
+        self
+    }
     /// Set both the row and column gutters: a [`Space`](crate::Space) step or points.
     pub fn spacing(mut self, s: impl Into<f64>) -> Self {
         let s = s.into();
@@ -291,11 +301,20 @@ impl<C: PieceSeq> Piece for Grid<C> {
         let node = cx.native(
             kinds::CONTAINER,
             &ContainerProps::default(),
-            Rc::new(GridLayout {
-                row_spacing: self.row_spacing,
-                column_spacing: self.column_spacing,
-                align: self.align,
-            }),
+            if let Some(columns) = self.columns {
+                Rc::new(WrappingGrid {
+                    columns,
+                    row_gap: self.row_spacing.max(0.),
+                    column_gap: self.column_spacing.max(0.),
+                    align: self.align,
+                })
+            } else {
+                Rc::new(GridLayout {
+                    row_spacing: self.row_spacing,
+                    column_spacing: self.column_spacing,
+                    align: self.align,
+                })
+            },
             Flex::default(),
             Boundary::No,
         );

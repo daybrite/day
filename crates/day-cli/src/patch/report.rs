@@ -160,7 +160,7 @@ mod tests {
         let temp = std::env::temp_dir().join(format!("day-status-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
         std::fs::create_dir_all(temp.join("member/src")).unwrap();
-        let root = temp.canonicalize().unwrap();
+        let root = crate::meta::strip_verbatim(temp.canonicalize().unwrap());
         let member = root.join("member");
         std::fs::write(
             root.join("Cargo.toml"),

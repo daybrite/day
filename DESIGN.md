@@ -103,7 +103,7 @@ the architecture-level view and the rationale.
 | tree — `tree(source, row)` hierarchical rows: native tree views where `Cap::Tree` is Native, the composed list-backed tree elsewhere; token identity, app-owned expansion, drag-to-reparent | [docs/tree.md](docs/tree.md) | [§5.3](#53-built-in-pieces-mvp-set), [§8.1](#81-the-toolkit-trait) |
 | collapsible sidebar sections — stable `section_id`, one `Sections` value (`collapsible(binding)` / `restored(key)` with `on_change`); native AppKit/UIKit/GTK/Qt/WinUI trees and Android two-level groups, composed DOM/ArkUI disclosure. Native cell heights are fed back into layout; destination rows fill that height and center their content within the selection. Selection survives hiding its section | [section contract](docs/navigation.md#collapsible-sidebar-sections), [native adapters](docs/tree.md#collapsible-sections) | [§10.5](#105-navigation-and-presentation) |
 | forms — `form`/`section`/`labeled` | [docs/forms.md](docs/forms.md) | [§5.3](#53-built-in-pieces-mvp-set) |
-| grid — `grid`/`grid_row` eager grid, `.grid_span`/`.grid_align` | [docs/grid.md](docs/grid.md) | [§5.3](#53-built-in-pieces-mvp-set), [§7.2](#72-the-protocol-parent-proposes-child-chooses) |
+| grids and collections — eager `grid` and virtual `collection` with shared `Columns` | [docs/grid.md](docs/grid.md) | [§5.3](#53-built-in-pieces-mvp-set), [§7.2](#72-the-protocol-parent-proposes-child-chooses) |
 | keyboard focus — `.focused()`, `on_submit`, dayscript focus steps | [docs/focus.md](docs/focus.md) | [§4.4](#44-events-and-controlled-inputs), [§8.3](#83-events) |
 | app state — `Ambient` (per-window `scoped`, app-wide `app`, `ambient`/`focused`), the ambient environment | [docs/state.md](docs/state.md) | [§4.3](#43-scopes-and-disposal) |
 | canvas, shapes, gradients, gestures | [docs/shapes.md](docs/shapes.md) | [§11](#11-canvas) |
@@ -1109,6 +1109,7 @@ load(resource, ready_fn)           // Loading/Ready/Failed as subtrees; ready ge
 each(items_fn, key_fn, build_fn)   // reactive keyed collection (§5.4)
 test_host(content_fn)              // a test build's root: the content, or the case `day test`
                                    //   drives shown alone, built fresh (docs/testing.md)
+collection(items(items_fn, key_fn), cell_fn) // Day-managed pool in a native scroller
 list(items(items_fn, key_fn), row_fn) // native recycling list (§10, docs/list.md)
     .row_insets(Insets::ZERO)      // edge-to-edge item content, native minimum height
     .on_navigate(open)             // activation with native push affordance when available
@@ -3535,6 +3536,24 @@ both crates, and `day new piece`/`day new part` generate those dependencies. See
 [Android JNI bindings](docs/android-jni.md) for the host contract. Runtime initialization retains
 the first JVM and app class loader for the process lifetime; switching class loaders in one
 process is not supported.
+
+### Virtual collections
+
+The [collection](docs/grid.md#collections) shares the list's keyed source and reactive slot
+contract. The host owns a native scroll view, clipping, input and scroll physics. Day owns
+content extent, the geometry query and exactly one pool per viewport. Layout publishes
+viewport size. A reactive binding consumes offset, size, data and layout revisions outside
+the tree borrow. It queries visible and overscan intervals, reserves surviving keys by
+template, rebinds compatible departing slots and disposes the excess. A focused cell
+leaving the pool relinquishes focus before disposal. Geometry changes retain a visible
+key and its relative offset where possible.
+
+The adaptive grid computes the visible range arithmetically. An indexed source tracks
+count and revision without allocating a full vector of tokens. It can supply a reverse
+lookup for anchoring across revisions. Custom layouts can cache geometry and must locate
+an arbitrary index without mounting it. The eager grid retains intrinsic sizing and
+spans, with optional equal-width wrapping for flat children. Platform list editing,
+swipe and section behavior remain on the native list.
 
 ## §10 Native list integration
 

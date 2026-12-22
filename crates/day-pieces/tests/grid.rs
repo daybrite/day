@@ -289,3 +289,17 @@ fn grid_measure_calls_bounded() {
         probe.measure_calls()
     );
 }
+
+#[test]
+fn flat_grid_wraps_at_adaptive_threshold() {
+    let probe = boot(|| {
+        grid((label("a"), label("b"), label("c")))
+            .columns(Columns::adaptive(190.))
+            .spacing(10.)
+            .align(Alignment::TopLeading)
+            .any()
+    });
+    let f = label_frames(&probe);
+    assert_eq!(f[1].origin.x - f[0].origin.x, 205.);
+    assert_eq!(f[2].origin.y - f[0].origin.y, 26.);
+}

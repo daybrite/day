@@ -79,8 +79,8 @@ Platform guidance: [Apple: playing haptics](https://developer.apple.com/design/h
 
 - **[iOS](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")**: a direct one-to-one mapping. Light/Medium/Heavy pick the matching
   [`UIImpactFeedbackStyle`](https://developer.apple.com/documentation/uikit/uiimpactfeedbackgenerator/feedbackstyle); Success/Warning/Error pick the matching [`UINotificationFeedbackType`](https://developer.apple.com/documentation/uikit/uinotificationfeedbackgenerator/feedbacktype);
-  Selection calls `selectionChanged()`. The generators are `MainThreadOnly` and are `prepare()`d
-  before firing to minimize latency; day runs on the main thread, so a call off it is a safe no-op.
+  Selection calls `selectionChanged()`. Day prepares the generators on the main thread
+  before firing to minimize latency. Calls from other threads have no effect.
   The Simulator has no Taptic engine, so the calls are silently ignored there.
 - **[macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")**: [`NSHapticFeedbackManager`](https://developer.apple.com/documentation/appkit/nshapticfeedbackmanager) offers only three patterns, so the seven styles fold onto
   them: Light/Selection → `Alignment` (the subtlest snap), Medium/Heavy → `LevelChange` (a firmer

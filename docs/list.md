@@ -16,8 +16,8 @@ such as messages or search results, including those too long to fit onscreen at 
 
 [`list`](https://docs.rs/day-pieces/latest/day_pieces/fn.list.html) drives the platform's recycling list ([`NSTableView`](https://developer.apple.com/documentation/appkit/nstableview) / [`UITableView`](https://developer.apple.com/documentation/uikit/uitableview) /
 [`RecyclerView`](https://developer.android.com/reference/androidx/recyclerview/widget/RecyclerView) / [`GtkListView`](https://docs.gtk.org/gtk4/class.ListView.html) / [`QListView`](https://doc.qt.io/qt-6/qlistview.html) / WinUI [`ItemsRepeater`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.itemsrepeater)), so large collections get native
-virtualization, scroll physics, and platform behaviors. It is the one place Day's
-build-once model meets cell reuse, and the resolution is the same model: a row subtree is
+virtualization, scroll physics, and platform behaviors. Use a [collection](/docs/reference/grid#collections) for
+multiple columns or a custom layout with Day-managed recycling. In a list, a row subtree is
 built once per physical cell and *rebound* (a single slot-write into its `ItemSlot`) every
 time that cell is recycled for a new item.
 
@@ -317,8 +317,9 @@ and the event pump updates the binding when the tree is available. No timer is i
 Clamp the range when the data shrinks. For section headers that float, use
 [`.sections`](#sections) instead of an overlay driven by this range.
 
-`visible_rows`, `follow_end` and `on_end_reached` all read one report from the host,
-`ListSource::viewport`: the first and last visible rows and the distance from the bottom of
+`visible_rows`, `follow_end` and `on_end_reached` all read the host report from
+[`ListSource::viewport`](https://docs.rs/day-spec/latest/day_spec/struct.ListSource.html#structfield.viewport).
+It includes the first and last visible rows and the distance from the bottom of
 the viewport to the end of the content. A host calls it after a scroll, after a resize, and
 after a reload or splice has been laid out; day-core translates its rows to items and drops
 repeats. Where `Cap::ListViewport` is unsupported the range holds the first visible row only.

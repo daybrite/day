@@ -28,6 +28,6 @@ SPDX-License-Identifier: CC-BY-SA-4.0
   ([docs/baseline.md](../baseline.md)) and rows use it, but a grid would have to reconcile one baseline per row
   across cells that span rows, so `grid_row(..).align(VAlign::FirstBaseline)` reads as
   `Center` for the moment.
-- **Lazy/adaptive grid.** SwiftUI itself splits eager `Grid` from `LazyVGrid`. A future
-  `vgrid(grid_items, …)` needs viewport-driven realization (the `list` machinery), a different
-  data flow entirely; nothing in this design blocks it.
+- **Adaptive and virtual layouts.** [Grids and collections](/docs/reference/grid)
+  share track sizing. A flat grid wraps eagerly. A collection owns the viewport,
+  asks the layout for visible positions and reuses compatible cells.

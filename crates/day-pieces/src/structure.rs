@@ -163,7 +163,7 @@ impl Piece for When {
 /// `Binding::write_teardown`, and a model slot resolves its row through its key signal), so
 /// the slot has to outlive every cleanup the row registered. With the row one scope down, its
 /// cleanups run while the slot's signals still stand.
-fn in_row_scope<R>(build: impl FnOnce() -> R) -> R {
+pub(crate) fn in_row_scope<R>(build: impl FnOnce() -> R) -> R {
     Scope::child().enter(build)
 }
 
@@ -653,6 +653,10 @@ pub trait RowConn: 'static {
     /// store source that is the collection's shape (or the projection's own reads), never the
     /// fields a row merely displays.
     fn refresh(&self) -> Vec<u64>;
+    /// Track a collection revision without requiring a snapshot of every key.
+    fn refresh_count(&self) -> usize {
+        self.refresh().len()
+    }
     /// Row count of the current snapshot (no tracking).
     fn len(&self) -> usize;
     fn is_empty(&self) -> bool {
@@ -660,6 +664,11 @@ pub trait RowConn: 'static {
     }
     /// Identity token of row `index` in the current snapshot.
     fn token_at(&self, index: usize) -> u64;
+    /// Resolve a viewport anchor across snapshot changes. A random-access
+    /// source can decline this lookup to avoid materializing every key.
+    fn index_of_token(&self, token: u64) -> Option<usize> {
+        (0..self.len()).find(|&i| self.token_at(i) == token)
+    }
     /// The current tokens, no refresh and no tracking; the reorder/delete echo compares these.
     fn tokens_now(&self) -> Vec<u64>;
     /// A fresh slot for row `index` (`None` on a stale mid-animation pull). Call inside the
@@ -685,6 +694,84 @@ pub trait RowConn: 'static {
     fn commit_move(&self, from: usize, to: usize);
     /// Drop a row from the snapshot for a committed native delete.
     fn commit_delete(&self, index: usize);
+}
+
+/// A random-access source. The count closure also tracks the revision of
+/// the underlying data. Lookups must be cheap, synchronous and consistent
+/// until that revision changes. Collections request only nearby items.
+pub fn indexed_items<T: Clone + 'static, K: Clone + Hash + 'static>(
+    count: impl Fn() -> usize + 'static,
+    at: impl Fn(usize) -> T + 'static,
+    key: impl Fn(&T) -> K + 'static,
+) -> impl RowSource<Slot = ItemSlot<T, K>, Ref = K> {
+    Indexed {
+        count: Box::new(count),
+        at: Box::new(at),
+        key: Box::new(key),
+        len: Cell::new(0),
+    }
+}
+
+struct Indexed<T, K> {
+    count: Box<dyn Fn() -> usize>,
+    at: Box<dyn Fn(usize) -> T>,
+    key: Box<dyn Fn(&T) -> K>,
+    len: Cell<usize>,
+}
+impl<T: Clone + 'static, K: Clone + Hash + 'static> RowSource for Indexed<T, K> {
+    type Slot = ItemSlot<T, K>;
+    type Ref = K;
+    type Conn = Self;
+    fn connect(self) -> Self {
+        self
+    }
+}
+impl<T: Clone + 'static, K: Clone + Hash + 'static> RowConn for Indexed<T, K> {
+    type Slot = ItemSlot<T, K>;
+    type Ref = K;
+    fn refresh(&self) -> Vec<u64> {
+        self.refresh_count();
+        self.tokens_now()
+    }
+    fn refresh_count(&self) -> usize {
+        self.len.set((self.count)());
+        self.len.get()
+    }
+    fn len(&self) -> usize {
+        self.len.get()
+    }
+    fn token_at(&self, i: usize) -> u64 {
+        key_token(&(self.key)(&(self.at)(i)))
+    }
+    fn index_of_token(&self, _: u64) -> Option<usize> {
+        None
+    }
+    fn tokens_now(&self) -> Vec<u64> {
+        (0..self.len()).map(|i| self.token_at(i)).collect()
+    }
+    fn slot_at(&self, i: usize) -> Option<Self::Slot> {
+        if i >= self.len() {
+            return None;
+        }
+        let v = (self.at)(i);
+        Some(ItemSlot {
+            key: Signal::new((self.key)(&v)),
+            sig: Signal::new(v),
+        })
+    }
+    fn rebind(&self, slot: &Self::Slot, i: usize) {
+        let v = (self.at)(i);
+        slot.key.set((self.key)(&v));
+        slot.sig.set(v);
+    }
+    fn select_ref(&self, i: usize) -> Option<K> {
+        (i < self.len()).then(|| (self.key)(&(self.at)(i)))
+    }
+    fn values_flow_by_reload(&self) -> bool {
+        true
+    }
+    fn commit_move(&self, _: usize, _: usize) {}
+    fn commit_delete(&self, _: usize) {}
 }
 
 /// Plain-data rows: an items closure plus a key function, as in

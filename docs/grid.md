@@ -1,7 +1,7 @@
 ---
-navTitle: "Grids"
-title: "Grid"
-description: "Arrange cells in shared columns, control spacing and alignment, and span content across columns."
+navTitle: "Grids and collections"
+title: "Grids and collections"
+description: "Choose an eager grid for aligned controls or a scrolling collection with recycled cells and a custom layout."
 ---
 
 <!--
@@ -9,7 +9,7 @@ Copyright © The Daybrite Project
 SPDX-License-Identifier: CC-BY-SA-4.0
 -->
 
-# Grid
+# Grids and collections
 
 A grid aligns content across rows and columns so people can scan related values. It is useful for
 small tables, labeled details, and controls that need to line up across several rows.
@@ -22,9 +22,16 @@ require matching width constants in every row.
 This layout is included in [`day-pieces`](https://github.com/daybrite/day/tree/main/crates/day-pieces)
 and re-exported through `day::prelude::*`. No additional crate or layout feature is required.
 
-A grid builds every cell. Use a [list](/docs/reference/list) for large collections that need
-row recycling, and [rows or columns](/docs/explanation/layout) when items do not need to align
-across several rows.
+| Choose | When to use it | Lifetime |
+| --- | --- | --- |
+| [Grid](#authoring) | Small tables, palettes and controls that share column widths or need spans | Builds every cell and measures content |
+| [Collection](#collections) | Many items, adaptive tiles or a custom scrolling layout | Day recycles cells within a native scroller |
+| [List](/docs/reference/list) | Rows with platform selection, editing or swipe actions | The platform list recycles rows |
+
+For a small flat group such as a palette, add
+[`columns`](https://docs.rs/day-pieces/latest/day_pieces/struct.Grid.html#method.columns)
+to the grid and choose fixed or adaptive equal-width tracks. Consecutive children wrap
+automatically. Use the explicit rows below for intrinsic column sizing and spans.
 
 ## Authoring
 
@@ -135,9 +142,9 @@ into cells within a row. Changes to content or the row set can resize columns ac
 Nested grids behave as ordinary cells.
 
 The grid is eager: placing it inside a scroll view does not defer creating off-screen cells.
-For large datasets, use the collection and lifetime guidance in [Lists](/docs/reference/list).
+For large datasets, choose a [collection](#collections) or a [list](/docs/reference/list).
 
-## Toolkit implementations
+## Grid toolkit implementations
 
 Day computes the shared column widths and cell positions, while each cell uses its selected
 toolkit's control. There is no separate platform table control or automatic native row
@@ -149,3 +156,115 @@ gestures, accessibility labels, and element IDs to the cells or the grid, rather
 
 Use [accessibility](/docs/reference/accessibility) to describe the controls and values, and
 [element IDs](/docs/reference/element-ids) to address individual cells in walkthroughs.
+
+## Collections
+
+Use [`collection`](https://docs.rs/day-pieces/latest/day_pieces/fn.collection.html) for a
+photo library, a file browser or a board with a custom arrangement. Give it a finite
+viewport. The toolkit owns scrolling, clipping and input. Day computes the content extent
+and positions native pieces inside that scroller. Only the visible area and a margin on
+either side need live cells. The collection owns its scroll view, so give it the remaining
+space directly rather than wrapping it in another vertical scroller.
+
+This example takes a user’s album titles and stable IDs. The label reads its slot on each
+binding update so it follows a cell when Day reuses it.
+
+```rust
+use day::prelude::*;
+
+pub fn albums(
+    rows: Signal<Vec<(u64, String)>>,
+    selection: Signal<Option<u64>>,
+    jump: Signal<Option<CollectionTarget>>,
+    viewport: Signal<CollectionViewport>,
+) -> impl Piece {
+    collection(items(move || rows.get(), |album| album.0), move |slot| {
+        label(move || slot.get().1)
+            .padding(8.)
+            .background(move || SystemColor::Accent.with_alpha(
+                if selection.get() == Some(slot.key()) { 0.3 } else { 0.0 }
+            ))
+    })
+    .layout(grid_layout().columns(Columns::adaptive(144.)).spacing(8.).item_length(64.))
+    .selection(selection)
+    .scroll_to_item(jump)
+    .viewport(viewport)
+    .grow(Dimension::Both)
+}
+```
+
+### Identity and loading
+
+Choose unique keys that survive insertion, filtering and reordering. Keep persistent
+state such as edits or selection in the model under those keys. Day reserves surviving
+cells by key and template before assigning departing cells to new items of the same
+template. It releases excess cells and their scopes. The builder runs once per physical
+cell. Read the slot in reactive bindings and event handlers. A one-time read during
+construction will keep showing the first occupant.
+
+For different cell hierarchies, use the
+[`template`](https://docs.rs/day-pieces/latest/day_pieces/struct.Collection.html#method.template)
+builder to map each position to a reuse group. For example, give a section heading and an
+album different groups. A custom layout can place a heading across the full width.
+
+For a large index, [`indexed_items`](https://docs.rs/day-pieces/latest/day_pieces/fn.indexed_items.html)
+accepts a count, a lookup by position and a key function. The count closure must read a
+signal that changes on every revision, including replacements of equal length. Keep
+lookups cheap and synchronous. A collection using this source can jump to the last item
+without reading every preceding key. If the order changes, supply
+[`locate`](https://docs.rs/day-pieces/latest/day_pieces/struct.Collection.html#method.locate)
+to find the new position of the top key. Ordinary snapshot sources can search their keys.
+
+Start expensive work such as thumbnail reads separately. Cancel the old request when the
+slot changes or the cell leaves the pool. Before applying a result, verify that its key
+and request generation still match. The
+[`viewport`](https://docs.rs/day-pieces/latest/day_pieces/struct.Collection.html#method.viewport)
+report separates visible positions from all realized positions. Use the difference to
+prioritize loading. The default margin is half a viewport on each side. Adjust it with
+[`overscan`](https://docs.rs/day-pieces/latest/day_pieces/struct.Collection.html#method.overscan).
+
+### Mixed sections
+
+Use [`section_layout`](https://docs.rs/day-core/latest/day_core/collection/fn.section_layout.html)
+to group contiguous ranges. Each child layout sees positions starting at zero. The source,
+selection and viewport use global positions. For example, reserve the first item for a
+full-width heading, the next six for a three-column group and the rest for adaptive tiles.
+
+```rust
+let layout = section_layout(grid_layout().item_length(48.))
+    .starting_at(1, grid_layout().columns(Columns::fixed(3)).spacing(4.))
+    .starting_at(7, grid_layout().columns(Columns::adaptive(120.)).spacing(4.))
+    .spacing(12.);
+```
+
+Section boundaries must increase. Recompute them from the model when the groups change.
+The layout caches each section's extent and searches those extents to find the first
+section on screen.
+
+### Layout and navigation
+
+The default layout fits square cells with a minimum width of 144 points.
+[`grid_layout`](https://docs.rs/day-core/latest/day_core/collection/fn.grid_layout.html)
+starts with one column and supports fixed or adaptive tracks, spacing, an aspect ratio
+or a fixed length. Horizontal scrolling transposes the two axes.
+
+Implement [`CollectionLayout`](https://docs.rs/day-core/latest/day_core/collection/trait.CollectionLayout.html)
+to supply the total extent, a frame for any index and the indices intersecting a requested
+interval. Work in logical points with the scrolling axis running down the page. Return
+unique positions in display order and include partially visible cells. Cache expensive
+geometry during preparation. The lookup must work before any cells exist.
+Use [`layout_by`](https://docs.rs/day-pieces/latest/day_pieces/struct.Collection.html#method.layout_by)
+to switch layouts from a signal while keeping the same viewport and pool. Day follows
+the first visible key and its offset when possible.
+
+Single selection writes the tapped key. Multiple selection toggles membership.
+Activation runs after selection. Supply the selected appearance and accessibility state
+in the cell. To reveal an item, write a
+[`CollectionTarget`](https://docs.rs/day-pieces/latest/day_pieces/struct.CollectionTarget.html)
+to the jump signal in the example. The collection consumes the request once it has items.
+The default alignment moves the shortest distance to reveal the item. Use start, center
+or end alignment for explicit placement.
+
+The collection currently uses one flat source and predetermined frames. It has no built-in
+pinned section headers, drag reordering or offscreen accessibility traversal. Prefer a
+[native list](/docs/reference/list) for platform row editing and swipe actions.

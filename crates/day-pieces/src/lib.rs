@@ -92,6 +92,8 @@ pub use sources::*;
 pub use split::*;
 pub use status::{StatusItem, StatusItemHandle, status_item};
 pub use structure::*;
+mod collection;
+pub use collection::*;
 // The ambient environment and the `Ambient` state trait (docs/state.md) live in day-core, so an
 // app's `*-core` crate (which depends on day-core but not on day-pieces) can `impl Ambient`
 // for its view-model. Re-exported here so `day_pieces::environment` and the prelude are unchanged.
@@ -132,6 +134,10 @@ pub mod prelude {
     pub use crate::{AsyncImage, AsyncImageBuilder, async_image};
     pub use day_localization::NumberFormat;
 
+    pub use crate::{
+        Collection, CollectionGrid, CollectionLayout, CollectionSections, CollectionTarget,
+        CollectionViewport, Columns, collection, grid_layout, indexed_items, section_layout,
+    };
     pub use crate::{DetailLayout, ListDetail, ScrollState, list_detail};
     pub use crate::{DocumentTabs, TabActions, TabSet, document_tabs};
     pub use day_core::{ElementId, IntoElementKey, id};

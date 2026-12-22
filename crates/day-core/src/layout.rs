@@ -1840,7 +1840,7 @@ pub enum Alignment {
 
 impl Alignment {
     /// Horizontal placement fraction of the free space: 0 = leading, 0.5 = center, 1 = trailing.
-    fn h_fraction(self) -> f64 {
+    pub(crate) fn h_fraction(self) -> f64 {
         match self {
             Alignment::TopLeading | Alignment::Leading | Alignment::BottomLeading => 0.0,
             Alignment::Top | Alignment::Center | Alignment::Bottom => 0.5,
@@ -1848,7 +1848,7 @@ impl Alignment {
         }
     }
     /// Vertical placement fraction of the free space: 0 = top, 0.5 = center, 1 = bottom.
-    fn v_fraction(self) -> f64 {
+    pub(crate) fn v_fraction(self) -> f64 {
         match self {
             Alignment::TopLeading | Alignment::Top | Alignment::TopTrailing => 0.0,
             Alignment::Leading | Alignment::Center | Alignment::Trailing => 0.5,
