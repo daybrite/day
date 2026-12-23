@@ -87,8 +87,9 @@ day launch -t web-dom --locale ar
 ```
 
 The host also accepts `?locale=<language-tag>` and `?theme=light` or `?theme=dark`.
-The app reads the theme back as `day::env("DAY_THEME")`, the name it has on every other target,
-so a setting that a launch theme overrides yields to it here too.
+The app reads the theme back as
+[`day::env("DAY_THEME")`](https://docs.rs/day-app/latest/day/fn.env.html), the name it has on
+every other target, so a setting that a launch theme overrides yields to it here too.
 `day launch --env KEY=VALUE` passes app configuration through query parameters, read with
 [`day::env`](https://docs.rs/day-app/latest/day/fn.env.html). These values are visible in the URL;
 use them for non-secret configuration. Avoid the reserved keys `theme`, `locale`, `dayscript`,
