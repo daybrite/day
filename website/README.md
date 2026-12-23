@@ -405,6 +405,36 @@ and provenance together.
 Public website English literals are explicitly permitted for this overhaul. Day app examples
 and embedded app UI still require generated localization and resource accessors.
 
+## Repository README screenshots
+
+The README at the repository root shows the Day-Rise item editor on each platform, inside a
+window or a device. A README can carry no CSS, so those frames are part of the image files.
+`scripts/readme-shots.mjs` opens the gallery page of the Day-Rise site in a headless browser and
+photographs each frame of one shot on a transparent background:
+
+```sh
+node scripts/readme-shots.mjs --out /tmp/readme-shots
+```
+
+It writes one lossless WebP per target and device. `--page` names another gallery page, such as
+`https://daybrite.github.io/Day-Rise/en/main/gallery/` for the newest build of `main`, and
+`--shot` names another shot. On a gallery captured in both themes, `--theme light` or
+`--theme dark` picks one. The AppKit and WinUI captures already contain the window's title bar,
+so the script leaves out the bar that the gallery draws above them.
+
+Look at the pictures on a light and a dark background. Then upload them to the media bucket,
+into a folder named for the Day-Rise release they show, and change the URLs in the README to
+match:
+
+```sh
+rclone copy /tmp/readme-shots r2:daybrite-media/readme/day-rise/v0.6.0 \
+  --header-upload 'Content-Type: image/webp' \
+  --header-upload 'Cache-Control: public, max-age=31536000, immutable'
+```
+
+Never upload into a folder that is already published. Its pictures are cached for a year, and
+older copies of the README still link them.
+
 ## Deployment
 
 The `website` and `website-deploy` jobs in [ci.yml](../.github/workflows/ci.yml) build and deploy

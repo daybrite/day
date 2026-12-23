@@ -2336,6 +2336,10 @@ const env = {
       case 'vh': v = String(root().clientHeight); break;
       case 'dpr': v = String(devicePixelRatio || 1); break;
       case 'dark': v = (q.get('theme') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark' ? '1' : '0'; break;
+      // The launch theme under the name every other target reads it by. `day launch` sends
+      // `DAY_THEME` as `?theme=`, and a pref that a launch variable overrides asks for it by
+      // the variable's name (docs/settings.md).
+      case 'DAY_THEME': v = q.get('theme') ?? ''; break;
       // The user's reduce-motion setting, as the browser relays it (docs/accessibility.md).
       case 'reduce_motion': v = reduceMotion().matches ? '1' : ''; break;
       // Whether the browser has the Window Controls Overlay API (Chromium on the desktop), the

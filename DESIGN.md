@@ -6728,7 +6728,9 @@ fieldnotes/
 
 The starter uses one main window: Welcome, Items, and Settings (in the desktop app menu or
 mobile navigation), sized by Day.toml `[window]` through `res::window_options()`. Items have an
-ID, name, and done flag; the first launch seeds one untitled item (an emptied list stays empty) and the list persists as JSON in preferences
+ID, name, done flag, kind, and tint; the first launch seeds twelve sample items, named from the
+catalog, whose kinds and tints take turns (an emptied list stays empty), and the list persists
+as JSON in preferences
 (`day::prefs::bind_json`), including native drag-reordering where supported, through the keyed
 store's `push`/`remove`/`move_row`. Persistence failures warn; creation and deletion log IDs at
 info level and successful saves log at debug level without logging item contents. Localized
@@ -7782,6 +7784,10 @@ The `day new` scaffolds do not include it
    `release-gallery.mjs` verifies its SHA-256, extracts only indexed regular PNGs with matching
    checksums/dimensions, and creates cached lossless WebP renditions under generated
    `public/gallery-media`. This supports a release whose project Pages site is not deployed.
+   The repository README shows framed Day-Rise screenshots, and a README can carry no CSS, so
+   those are files at `media.daybrite.cloud/readme/day-rise/<tag>/`.
+   `website/scripts/readme-shots.mjs` renders them by photographing the shells on the Day-Rise
+   gallery page in a headless browser, and each set is uploaded by hand into a new folder.
    The landing page's `LocaleExplorer.astro` consumes the same assembled app entry: desktops
    use `overview`, while phones require exact-locale/theme `top` and `bottom` pairs. Hover,
    tap, and keyboard selections retain the other dimensions; decoded images and their opaque

@@ -20,6 +20,7 @@ cmd_find = Rechercher
 items_empty = Aucun élément pour le moment. Ajoutez votre premier élément.
 item_none = Sélectionnez un élément à modifier.
 item_untitled = Sans titre
+item_sample = Élément { $number }
 field_name = Nom
 field_name_hint = Nommez cet élément…
 field_done = Terminé

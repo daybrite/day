@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The browser arm: `localStorage` through the day-toolkit-dom shim's `day_dom_pref_*` imports
-//! (`crates/day-cli/resources/web/shim.js`, `day.pref.` key namespace). Persistence is an OS concern,
+//! (`crates/day-cli/resources/web/shim.js`, `day.pref.` key namespace), and the launch variables
+//! through its `day_dom_env`. Persistence is an OS concern,
 //! and on the web the OS is the browser: values survive reloads and browser restarts, scoped
 //! per origin. Using this crate on wasm outside a day-toolkit-dom host page fails at instantiation
 //! (the imports are unresolved); the web target is `web-dom` (docs/web.md).
@@ -14,6 +15,8 @@ unsafe extern "C" {
     fn day_dom_pref_get(k: *const u8, kl: usize, out: *mut u8, cap: usize) -> i32;
     fn day_dom_pref_remove(k: *const u8, kl: usize) -> u32;
     fn day_dom_pref_has(k: *const u8, kl: usize) -> u32;
+    /// Writes at most `cap` bytes of the value and returns how many it wrote.
+    fn day_dom_env(k: *const u8, kl: usize, out: *mut u8, cap: usize) -> usize;
 }
 
 pub fn set(key: &str, value: &str) -> bool {
@@ -47,4 +50,14 @@ pub fn remove(key: &str) -> bool {
 pub fn contains(key: &str) -> bool {
     // SAFETY: `key` is a live str of `key.len()` bytes; the shim copies it during the call.
     unsafe { day_dom_pref_has(key.as_ptr(), key.len()) != 0 }
+}
+
+/// Whether the page's environment has a value for `key`. A browser has no process environment,
+/// so `day launch` puts each variable in the page URL, and the shim answers from there
+/// (docs/web.md).
+pub fn env_set(key: &str) -> bool {
+    let mut first = 0u8;
+    // SAFETY: `key` is a live str the shim copies; it writes at most one byte at `first`, which
+    // outlives the synchronous call.
+    unsafe { day_dom_env(key.as_ptr(), key.len(), &raw mut first, 1) != 0 }
 }

@@ -168,6 +168,19 @@ pub fn install_store(store: impl Store) {
     STORE.with(|s| *s.borrow_mut() = Some(Rc::new(store)));
 }
 
+/// Whether the launch set the variable `name` to something. A browser has no process
+/// environment, so on the web the page's URL answers, where `day launch` puts the variables.
+fn launch_var_set(name: &str) -> bool {
+    #[cfg(all(not(feature = "memory"), target_arch = "wasm32"))]
+    {
+        crate::imp::env_set(name)
+    }
+    #[cfg(not(all(not(feature = "memory"), target_arch = "wasm32")))]
+    {
+        std::env::var_os(name).is_some_and(|s| !s.is_empty())
+    }
+}
+
 fn with_store<R>(f: impl FnOnce(&dyn Store) -> R) -> R {
     let store = STORE.with(|s| s.borrow().clone());
     match store {
@@ -236,8 +249,7 @@ impl<T: PrefValue> Pref<T> {
     /// Whether the env-wins variable is set for this run.
     #[must_use]
     pub fn env_forced(&self) -> bool {
-        self.env
-            .is_some_and(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()))
+        self.env.is_some_and(launch_var_set)
     }
     /// The signal behind the pref: hand it to a control or a binding. Created and seeded on
     /// first call.

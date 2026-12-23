@@ -20,6 +20,7 @@ cmd_find = Find
 items_empty = No items yet. Add your first item.
 item_none = Select an item to edit.
 item_untitled = Untitled
+item_sample = Item { $number }
 field_name = Name
 field_name_hint = Name this item…
 field_done = Done

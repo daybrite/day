@@ -77,15 +77,36 @@ impl Tint {
     }
 }
 
-/// One of `options` at random, so new items differ at a glance. Each `RandomState` hashes with
-/// fresh keys, which is all the randomness this needs.
-fn any<T: Copy, L>(options: &[(T, L)]) -> T {
-    use std::hash::BuildHasher;
-    let n = std::collections::hash_map::RandomState::new().hash_one(());
+impl Item {
+    /// A sample item for the first launch. The kinds and the tints take turns and every fifth
+    /// item is done, so the rows differ at a glance.
+    fn sample(id: u64) -> Self {
+        Self {
+            id,
+            name: res::str::item_sample(id.to_string()).format(),
+            done: id.is_multiple_of(5),
+            kind: nth(&Kind::options(), id),
+            tint: nth(&Tint::options(), id),
+        }
+    }
+}
+
+/// The option at `n`, counting on from the start again after the last one.
+fn nth<T: Copy, L>(options: &[(T, L)], n: u64) -> T {
     // Reduce in `u64` first: the remainder is below `options.len()`, so it fits a `usize` on
     // every target, including 32-bit web builds.
     let index = usize::try_from(n % options.len() as u64).unwrap_or(0);
     options[index].0
+}
+
+/// One of `options` at random, so new items differ at a glance. Each `RandomState` hashes with
+/// fresh keys, which is all the randomness this needs.
+fn any<T: Copy, L>(options: &[(T, L)]) -> T {
+    use std::hash::BuildHasher;
+    nth(
+        options,
+        std::collections::hash_map::RandomState::new().hash_one(()),
+    )
 }
 
 /// An app setting, shown in Settings: <https://daybrite.dev/docs/how-to/guide-storage>
@@ -106,15 +127,18 @@ pub(crate) struct Scene {
 
 const ITEMS_KEY: &str = "app.items";
 
+/// How many sample items the first launch starts with.
+const SAMPLE_COUNT: u64 = 12;
+
 impl Ambient for Scene {
     fn create() -> Self {
         let items = Store::new(Keyed::default());
-        // The first launch starts with one item to edit; later ones with the saved list.
+        // The first launch starts with sample items to try the list on; later ones with the
+        // saved list.
         if !day::prefs::contains(ITEMS_KEY) {
-            items.push(Item {
-                id: 1,
-                ..Default::default()
-            });
+            for id in 1..=SAMPLE_COUNT {
+                items.push(Item::sample(id));
+            }
         }
         // Load the saved items and save every change: https://daybrite.dev/docs/how-to/guide-storage
         day::prefs::bind_json(ITEMS_KEY, items);
@@ -218,11 +242,23 @@ pub(crate) fn display_name(name: String) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_first_launch_starts_with_one_item() {
+    /// A scene whose list holds only what the test adds.
+    fn empty_scene() -> Scene {
         let scene = Scene::create();
-        assert_eq!(scene.items.keys(), vec![1]);
-        scene.remove(1);
+        for id in scene.items.keys() {
+            scene.remove(id);
+        }
+        scene
+    }
+
+    #[test]
+    fn the_first_launch_starts_with_sample_items() {
+        let scene = Scene::create();
+        assert!(scene.items.keys().into_iter().eq(1..=SAMPLE_COUNT));
+        assert_eq!(scene.open_count(), "10");
+        for id in scene.items.keys() {
+            scene.remove(id);
+        }
         day::reactive::flush_sync();
         assert!(
             Scene::create().items.keys().is_empty(),
@@ -232,50 +268,50 @@ mod tests {
 
     #[test]
     fn deleting_the_open_item_clears_the_selection() {
-        let scene = Scene::create();
+        let scene = empty_scene();
         scene.new_item();
         scene.new_item();
-        let [_, first, second] = scene.items.keys()[..] else {
-            panic!("the first item and two more")
+        let [first, second] = scene.items.keys()[..] else {
+            panic!("two items")
         };
         assert_eq!(scene.selected.get(), Some(second));
         scene.remove(first);
         assert_eq!(scene.selected.get(), Some(second));
         scene.delete_selected();
-        assert_eq!(scene.items.keys(), vec![1]);
+        assert!(scene.items.keys().is_empty());
         assert_eq!(scene.selected.get(), None);
     }
 
     #[test]
     fn items_survive_a_relaunch() {
-        let scene = Scene::create();
+        let scene = empty_scene();
         scene.new_item();
         let id = scene.selected.get().expect("the new item is selected");
         scene.items.elem(id).name().write("Saved".into());
         // The save runs at the end of the app's turn; a test ends the turn itself.
         day::reactive::flush_sync();
         let relaunched = Scene::create();
-        assert_eq!(relaunched.items.keys(), vec![1, id]);
+        assert_eq!(relaunched.items.keys(), vec![id]);
         assert_eq!(relaunched.items.elem(id).name().read(), "Saved");
     }
 
     #[test]
     fn the_search_and_the_done_setting_filter_the_list() {
-        let scene = Scene::create();
+        let scene = empty_scene();
         for name in ["Milk", "Bread"] {
             scene.new_item();
             let id = scene.selected.get().expect("the new item is selected");
             scene.items.elem(id).name().write(name.into());
         }
-        let [first, milk, bread] = scene.items.keys()[..] else {
-            panic!("the first item and two more")
+        let [milk, bread] = scene.items.keys()[..] else {
+            panic!("two items")
         };
         scene.query.set("mil".into());
         assert_eq!(scene.visible_keys(), vec![milk]);
         scene.query.set(String::new());
         scene.toggle_done(milk);
         SHOW_DONE.signal().set(false);
-        assert_eq!(scene.visible_keys(), vec![first, bread]);
-        assert_eq!(scene.open_count(), "2");
+        assert_eq!(scene.visible_keys(), vec![bread]);
+        assert_eq!(scene.open_count(), "1");
     }
 }
