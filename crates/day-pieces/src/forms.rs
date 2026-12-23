@@ -1110,6 +1110,11 @@ pub(crate) mod conformance {
                 .spacing(20.0)
             })
             .drive(|d: Drive| async move {
+                // A native control may draw a little past the box Day places it by. From iOS 26
+                // a UISwitch's frame is 63 pt wide and its alignment rectangle 61 pt, and the
+                // switch sits at the row's trailing edge by that rectangle (DESIGN.md §8.1),
+                // so its frame ends 2 pt past the row. A clipped control misses by far more.
+                const SLACK: f64 = 2.5;
                 controls_align(&d, &[("pause_row", "pause"), ("offline_row", "offline")]).await?;
                 d.shot("wrapped-controls").await?;
                 day_core::with_tree(|t| {
@@ -1127,12 +1132,12 @@ pub(crate) mod conformance {
                         for &id in children {
                             let f = frame(id)?;
                             d.check(
-                                f.origin.x >= bounds.origin.x - 1.5
-                                    && f.origin.y >= bounds.origin.y - 1.5
+                                f.origin.x >= bounds.origin.x - SLACK
+                                    && f.origin.y >= bounds.origin.y - SLACK
                                     && f.origin.x + f.size.width
-                                        <= bounds.origin.x + bounds.size.width + 1.5
+                                        <= bounds.origin.x + bounds.size.width + SLACK
                                     && f.origin.y + f.size.height
-                                        <= bounds.origin.y + bounds.size.height + 1.5,
+                                        <= bounds.origin.y + bounds.size.height + SLACK,
                                 &format!("{id} {f:?} extends outside {parent} {bounds:?}"),
                             )?;
                         }

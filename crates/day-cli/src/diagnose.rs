@@ -432,7 +432,7 @@ fn os_crash_findings(
                 if !text.is_empty() {
                     out.push(Finding {
                         source: format!("coredumpctl info {stem}"),
-                        body: head(&text, MAX_LINES),
+                        body: head(&without_modules(&text), MAX_LINES),
                     });
                     return;
                 }
@@ -969,6 +969,16 @@ fn newest_files(dir: &Path, n: usize) -> Vec<PathBuf> {
     files.into_iter().take(n).map(|(_, p)| p).collect()
 }
 
+/// `coredumpctl info` without its module list. The list names every library the process had
+/// loaded, several hundred for a GTK or Qt app, and comes before the stack traces, so the head
+/// of the raw text ends long before the frames this was run to get.
+fn without_modules(text: &str) -> String {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with("Module "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The first `max` lines, with a note when there was more.
 fn head(text: &str, max: usize) -> String {
     let total = text.lines().count();
@@ -1201,6 +1211,27 @@ Tid:2000, Name:ybrite.showcase
         assert!(cut.starts_with("1\n2\n"));
         assert!(cut.ends_with("… 90 more line(s)"));
         assert_eq!(head("one\ntwo", 10), "one\ntwo");
+    }
+
+    /// A core's module list runs to hundreds of lines ahead of the frames. Without it the
+    /// faulting thread is inside what gets printed.
+    #[test]
+    fn a_core_summary_reaches_the_frames() {
+        let modules = (0..800)
+            .map(|i| format!("                Module lib{i}.so from deb pkg-{i}.amd64"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text = format!(
+            "        Signal: 11 (SEGV)\n       Message: Process 20106 (media-demo) dumped core.\n\
+             \n{modules}\n                Stack trace of thread 20106:\n\
+             \x20               #0  0x00007f3a n/a (libgstplay-1.0.so.0 + 0x1234)"
+        );
+        assert!(head(&text, MAX_LINES).ends_with("more line(s)"));
+        let cut = head(&without_modules(&text), MAX_LINES);
+        assert!(cut.contains("Signal: 11 (SEGV)"));
+        assert!(cut.contains("#0  0x00007f3a n/a (libgstplay-1.0.so.0 + 0x1234)"));
+        assert!(!cut.contains("Module lib"));
+        assert!(!cut.contains("more line(s)"));
     }
 
     /// The annotation headline prefers the line that names the crash.

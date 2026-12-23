@@ -26,8 +26,9 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSImage, NSScreen, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarItem,
-    NSToolbarItemIdentifier, NSView, NSWindowToolbarStyle,
+    NSFontWeightRegular, NSImage, NSImageSymbolConfiguration, NSImageSymbolScale, NSScreen,
+    NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarItem, NSToolbarItemIdentifier,
+    NSView, NSWindowToolbarStyle,
 };
 use objc2_foundation::{NSArray, NSObject, NSObjectNSDelayedPerforming, NSString};
 
@@ -283,7 +284,7 @@ define_class!(
             ffi_guard::contain((), || {
                 if let Some(item) = sender.downcast_ref::<NSToolbarItem>() {
                     let id = item.itemIdentifier().to_string();
-                    *self.ivars().selected.borrow_mut() = id.clone();
+                    self.ivars().selected.borrow_mut().clone_from(&id);
                     day_toolkit_appkit::emit(self.ivars().node, Event::custom(SELECT_TAG, id));
                 }
             });
@@ -337,6 +338,7 @@ impl PanelView {
             toolbar: RefCell::new(None),
             fitting: Cell::new(false),
         });
+        // SAFETY: All PanelView ivars are set before calling NSView's init on the main thread.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
         // The layout's hook: a weak reference, so the view (which owns `shared`) is no cycle.
         let weak = Weak::from_retained(&this);
@@ -356,7 +358,7 @@ impl PanelView {
             .iter()
             .map(|i| NSString::from_str(&i.id))
             .collect();
-        let refs: Vec<&NSToolbarItemIdentifier> = names.iter().map(|n| n.as_ref()).collect();
+        let refs: Vec<&NSToolbarItemIdentifier> = names.iter().map(AsRef::as_ref).collect();
         NSArray::from_slice(&refs)
     }
 
@@ -383,8 +385,17 @@ impl PanelView {
                 Some(&label),
             )
         });
-        if let Some(img) = &image {
-            item.setImage(Some(img));
+        if let Some(img) = image {
+            // Keep AppKit's optical spacing and selection tint. Bundled artwork
+            // still works when the image has no configurable symbol representation.
+            let config = NSImageSymbolConfiguration::configurationWithPointSize_weight_scale(
+                20.0,
+                // SAFETY: AppKit's immutable font weight constant is available on macOS 10.11+.
+                unsafe { NSFontWeightRegular },
+                NSImageSymbolScale::Medium,
+            );
+            let icon = img.imageWithSymbolConfiguration(&config).unwrap_or(img);
+            item.setImage(Some(&icon));
         }
         item.setLabel(&label);
         item.setPaletteLabel(&label);
@@ -393,6 +404,7 @@ impl PanelView {
         // has no `validateToolbarItem:`.
         item.setAutovalidates(false);
         item.setEnabled(true);
+        // SAFETY: PanelView implements pick: with the toolbar's one-argument action signature.
         unsafe {
             item.setTarget(Some(self));
             item.setAction(Some(sel!(pick:)));
@@ -436,6 +448,7 @@ impl PanelView {
 
     /// Fit on the next run-loop turn, coalescing the asks a layout pass makes.
     fn schedule_fit(&self) {
+        // SAFETY: This view implements the no-argument fitWindow selector on the main thread.
         unsafe {
             NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(
                 self,
@@ -492,7 +505,7 @@ fn update(_backend: &mut AppKit, h: &Retained<NSView>, patch: &PanelPatch) {
     let iv = view.ivars();
     match patch {
         PanelPatch::Select(id) => {
-            *iv.selected.borrow_mut() = id.clone();
+            iv.selected.borrow_mut().clone_from(id);
             if let Some(toolbar) = iv.toolbar.borrow().as_ref() {
                 let current = toolbar.selectedItemIdentifier().map(|s| s.to_string());
                 if current.as_deref() != Some(id.as_str()) {
@@ -505,12 +518,12 @@ fn update(_backend: &mut AppKit, h: &Retained<NSView>, patch: &PanelPatch) {
                 let mut items = iv.items.borrow_mut();
                 for (id, title) in labels {
                     if let Some(it) = items.iter_mut().find(|i| i.id == *id) {
-                        it.title = title.clone();
+                        it.title.clone_from(title);
                     }
                 }
             }
             if let Some(toolbar) = iv.toolbar.borrow().as_ref() {
-                for item in toolbar.items().iter() {
+                for item in &toolbar.items() {
                     let id = item.itemIdentifier().to_string();
                     if let Some((_, title)) = labels.iter().find(|(i, _)| *i == id) {
                         let label = NSString::from_str(title);
@@ -531,6 +544,7 @@ fn release(_backend: &mut AppKit, h: &Retained<NSView>) {
         return;
     };
     let iv = view.ivars();
+    // SAFETY: Cancel the matching fitWindow request while the main-thread view is still alive.
     unsafe {
         NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(
             view,

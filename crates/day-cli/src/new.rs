@@ -1620,10 +1620,12 @@ fn template_context(
     // The resource-constant codegen helper the app's build.rs calls (§18.5), from the same source
     // (git / version / local path) as the `day` dep so it resolves identically.
     ctx.insert("day_build_dep", deps.dep("day-build", ""));
-    // The body of `[lints.clippy]`: the list `day lint` holds every app's manifest to.
+    // The body of `[lints.clippy]`: the list `day lint` holds every app's manifest to. The table
+    // closes the manifest, so the list comes without its final newline; the template's line
+    // supplies the one the file ends with.
     ctx.insert(
         "app_clippy_lints",
-        crate::lint::APP_CLIPPY_LINTS.to_string(),
+        crate::lint::APP_CLIPPY_LINTS.trim_end().to_string(),
     );
     // Settings supplies the starter's appearance and language controls.
     ctx.insert("day_piece_deps", deps.dep("day-piece-settings", ""));
@@ -3983,6 +3985,22 @@ mod scaffold_tests {
         assert!(day_toml.contains("title = \"Demo App\""), "{day_toml}");
         let cargo_toml = text("Cargo.toml");
         assert!(cargo_toml.contains("name = \"demo-app\""), "{cargo_toml}");
+        // The workspace version is declared above the `[package]` that inherits it. In the other
+        // order Dependabot's grouped updates stop with "No Cargo.toml!" (dependabot-core#17352).
+        let table = |header: &str| {
+            cargo_toml
+                .find(header)
+                .unwrap_or_else(|| panic!("{header} missing from {cargo_toml}"))
+        };
+        assert!(
+            table("[workspace.package]") < table("[package]"),
+            "{cargo_toml}"
+        );
+        // The lint list closes the file, with one newline after its last line.
+        assert!(
+            cargo_toml.ends_with('\n') && !cargo_toml.ends_with("\n\n"),
+            "{cargo_toml}"
+        );
         // The app's lib crate is what `day build` compiles for every toolkit feature.
         assert_ne!(text("src/lib.rs"), "");
         assert_ne!(text("src/main.rs"), "");

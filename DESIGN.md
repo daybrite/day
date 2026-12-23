@@ -7179,6 +7179,12 @@ the plain stem directly. Unmarked vectors always load the bundled artwork.
 The [AppKit test](crates/day-toolkit-appkit/tests/native_symbols.rs) checks both
 paths against a real system lookup.
 
+When the macOS Settings panel creates a toolbar item, it applies a 20-point,
+regular-weight, medium-scale configuration to the group symbol. AppKit handles
+optical spacing and selection tint. If the image cannot take a symbol
+configuration, the panel keeps the original template image. This styling is
+local to the preferences toolbar.
+
 Applications own their symbol vocabulary and SVGs. The same generated constant
 can be used for plain vectors and system-backed symbols. Reusable controls
 declare `vectors = true` under `[package.metadata.day.piece]`. Their build script

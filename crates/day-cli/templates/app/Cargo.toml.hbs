@@ -1,3 +1,8 @@
+[workspace]
+
+[workspace.package]
+version = "0.1.0"
+
 [package]
 name = "{{name}}"
 version.workspace = true
@@ -38,8 +43,3 @@ serde = { version = "1", features = ["derive"] }
 # Clippy's `pedantic` group, is the project's choice; keep these lines in it.
 [lints.clippy]
 {{app_clippy_lints}}
-
-[workspace]
-
-[workspace.package]
-version = "0.1.0"
