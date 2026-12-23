@@ -94,13 +94,14 @@ compatible published releases. The run summary records which Day revision was us
 ### Keep the app’s Cargo.lock current
 
 The built-in Day app template and the App Fair template generate `.github/dependabot.yml`
-for GitHub projects. Dependabot checks the committed lockfile every calendar day, including
-weekends. The `day-crates` group covers `day-*` crates. The `dependencies` group covers the
-remaining Cargo dependencies. Both include compatible transitive updates and preserve manifest
-requirements. App Fair apps also check GitHub Actions weekly.
+for GitHub projects. Dependabot checks the committed lockfile once a week, on Monday unless
+you add a `day` to the schedule. The `day-crates` group covers `day-*` crates. The
+`dependencies` group covers the remaining Cargo dependencies. Both include compatible
+transitive updates and preserve manifest requirements. App Fair apps also check GitHub
+Actions weekly.
 
 Daybrite’s standalone sample apps, except Day-Showcase, ignore the Day app’s `Cargo.lock`.
-Their clean builds resolve the latest compatible published crates. Their daily Dependabot
+Their clean builds resolve the latest compatible published crates. Their Dependabot
 configuration uses `increase-if-necessary` so new releases within the manifest’s existing
 ranges need no pull request. Store-distributed apps and Day-Showcase keep a committed lockfile.
 [Cargo configuration for existing apps](https://github.com/daybrite/actions/blob/main/.github/actions/day-deps/dependabot.yml)
