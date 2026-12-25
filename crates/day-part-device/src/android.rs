@@ -8,7 +8,7 @@ pub(crate) fn battery_status() -> Option<BatteryStatus> {
     let level = level_native().ok()?;
     let state = state_native().ok()?;
     Some(BatteryStatus {
-        level: (0..=100).contains(&level).then(|| level as f32 / 100.0),
+        level: (0..=100).contains(&level).then_some(level as f32 / 100.0),
         state: match state {
             1 => BatteryState::Charging,
             2 => BatteryState::Discharging,

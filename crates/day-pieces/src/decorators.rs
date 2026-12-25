@@ -2005,11 +2005,11 @@ impl<P: Piece> Decorated<P> {
     pub fn grow(self, grow: impl Into<Grow>) -> Self {
         self.push(op_grow(grow.into()))
     }
-    #[deprecated(note = "use .grow(Dimension::Width)")]
+    #[deprecated(since = "0.7.1", note = "use .grow(Dimension::Width)")]
     pub fn grow_w(self) -> Self {
         self.grow(Dimension::Width)
     }
-    #[deprecated(note = "use .grow(Dimension::Height)")]
+    #[deprecated(since = "0.7.1", note = "use .grow(Dimension::Height)")]
     pub fn grow_h(self) -> Self {
         self.grow(Dimension::Height)
     }
@@ -2801,12 +2801,12 @@ pub trait Decorate: Piece + Sized {
         Decorated::new(self).grow(grow)
     }
 
-    #[deprecated(note = "use .grow(Dimension::Width)")]
+    #[deprecated(since = "0.7.1", note = "use .grow(Dimension::Width)")]
     fn grow_w(self) -> Decorated<Self> {
         Decorated::new(self).grow(Dimension::Width)
     }
 
-    #[deprecated(note = "use .grow(Dimension::Height)")]
+    #[deprecated(since = "0.7.1", note = "use .grow(Dimension::Height)")]
     fn grow_h(self) -> Decorated<Self> {
         Decorated::new(self).grow(Dimension::Height)
     }

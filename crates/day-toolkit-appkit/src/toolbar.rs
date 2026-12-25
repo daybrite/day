@@ -320,7 +320,7 @@ pub(crate) fn chrome_settled() -> bool {
 
 day_core::tls_group! {
     /// Window ptr → its live toolbar. A [`SideTable`]: the release path sweeps a closing
-    /// secondary window's key, so the WinToolbar (items, targets, retained NSToolbar and
+    /// secondary window's key, so the `WinToolbar` (items, targets, retained `NSToolbar` and
     /// delegate) goes with the window. Installing an empty bar used to be the only removal.
     static BARS: SideTable<WinToolbar> = SideTable::with_teardown(|w: WinToolbar| {
         // NSToolbar holds its delegate weakly; detach before the owned delegate drops.

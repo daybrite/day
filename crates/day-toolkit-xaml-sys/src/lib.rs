@@ -257,8 +257,10 @@ unsafe extern "C" {
     pub fn day_xaml_is_dark() -> c_int;
     /// The app's own override: 0 follow the system, 1 light, 2 dark. Re-themes every live window.
     pub fn day_xaml_set_appearance(mode: c_int);
-    /// The color of the theme resource `key` (a Fluent brush or color key) in the light
-    /// (`dark` 0) or dark appearance, as ARGB in `out`; 0 when no theme dictionary has it.
+    /// The color of the theme resource `key` (a Fluent color key, or an accent brush key) in the
+    /// light (`dark` 0) or dark appearance, as ARGB in `out`; 0 when no theme dictionary has it.
+    /// No other themed brush key may be passed: the lookup would build that brush with the
+    /// colors of the appearance in force.
     pub fn day_xaml_theme_color(key: *const c_char, dark: c_int, out: *mut c_uint) -> c_int;
     /// 1 when the element is shown dark: its window's own scheme where it has one, else the
     /// app's.

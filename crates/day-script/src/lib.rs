@@ -2681,7 +2681,7 @@ mod tests {
         assert!(exec(mode, 0).ok);
         assert!(exec(Step::AssertNotPresented, 0).ok);
         // No tree is installed: neither presenting nor answering may call a toolkit.
-        let mut future = Box::pin(day_core::present(PresentSpec::OpenFile {
+        let mut future = std::pin::pin!(day_core::present(PresentSpec::OpenFile {
             title: "Choose file".into(),
             filters: vec![],
             multiple: false,

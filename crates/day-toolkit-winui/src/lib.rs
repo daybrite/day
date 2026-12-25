@@ -154,20 +154,22 @@ day_core::tls_group! {
     /// this text as the echo of day's own write instead of handing it back to the app as typing.
     /// Cleared by the first report that differs, and in `release`.
     static TEXT_FIELD_ECHO: RefCell<HashMap<u64, String>> = RefCell::new(HashMap::new());
-    /// NAV_MENU widget ptr → (rows, section titles) (for measure).
+    /// `NAV_MENU` widget ptr → (rows, section titles) (for measure).
     static NAV_MENU_ROWS: RefCell<HashMap<usize, (usize, usize)>> = RefCell::new(HashMap::new());
-    /// NAV host ptr → its native presentation (NavigationView split / two-pane, docs/navigation.md).
+    /// NAV host ptr → its native presentation (`NavigationView` split / two-pane,
+    /// docs/navigation.md).
     static NAV_STATE: RefCell<HashMap<usize, NavState>> = RefCell::new(HashMap::new());
-    /// NAV_PAGE handle ptr → its node id (so region-resize callbacks can emit FrameChanged).
+    /// `NAV_PAGE` handle ptr → its node id (so region-resize callbacks can emit `FrameChanged`).
     static NAV_PAGE_IDS: RefCell<HashMap<usize, NodeId>> = RefCell::new(HashMap::new());
     /// NAV host node id → host handle ptr (the shim's callbacks carry the host node id).
     static NAV_HOST_BY_ID: RefCell<HashMap<u64, *mut c_void>> = RefCell::new(HashMap::new());
-    /// A split NavigationView whose NAV_MENU hasn't been created yet (nav is app-root-only, so at
-    /// most one is pending). The next NAV_MENU feeds this NavigationView's MenuItems.
+    /// A split `NavigationView` whose `NAV_MENU` hasn't been created yet (nav is app-root-only, so
+    /// at most one is pending). The next `NAV_MENU` feeds this `NavigationView`'s `MenuItems`.
     static PENDING_SPLIT_NAV: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
-    /// NAV_MENU placeholder ptr → its NavigationView (split navs drive MenuItems, not a ListView).
+    /// `NAV_MENU` placeholder ptr → its `NavigationView` (split navs drive `MenuItems`, not a
+    /// `ListView`).
     static NAV_MENU_HOST: RefCell<HashMap<usize, *mut c_void>> = RefCell::new(HashMap::new());
-    /// Split-nav sidebar-page ptrs: the NavigationView's PaneHeader, clipped to a fixed height.
+    /// Split-nav sidebar-page ptrs: the `NavigationView`'s `PaneHeader`, clipped to a fixed height.
     static SPLIT_SIDEBAR_PAGES: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
     /// SCROLL host ptr → its inner content Canvas ptr (children live in the content, docs §7.6).
     static SCROLL_STATE: RefCell<HashMap<usize, *mut c_void>> = RefCell::new(HashMap::new());
@@ -178,13 +180,13 @@ day_core::tls_group! {
     /// (docs/canvas.md "Zoom and pan").
     static CANVASES: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
 
-    /// INSPECTOR host ptr → its SplitView state.
+    /// INSPECTOR host ptr → its `SplitView` state.
     static INSPECTOR_STATE: RefCell<HashMap<usize, XamlInspector>> = RefCell::new(HashMap::new());
-    /// INSPECTOR_PANE ptr → `(its NodeId, is-panel)`, recorded at realize.
+    /// `INSPECTOR_PANE` ptr → `(its NodeId, is-panel)`, recorded at realize.
     static INSPECTOR_PANE_IDS: RefCell<HashMap<usize, (NodeId, bool)>> =
         RefCell::new(HashMap::new());
     /// INSPECTOR host node id → its panes' node ids (the shim's size callback carries the
-    /// host node id, the NAV_HOST_BY_ID pattern).
+    /// host node id, the `NAV_HOST_BY_ID` pattern).
     static INSPECTOR_PANES_BY_HOST: RefCell<HashMap<u64, InspectorPaneNodes>> =
         RefCell::new(HashMap::new());
 
@@ -194,9 +196,9 @@ day_core::tls_group! {
     /// Last reported window content size (seeds cover frames at Present).
     static LAST_WINDOW_SIZE: std::cell::Cell<Size> =
         const { std::cell::Cell::new(Size::new(0.0, 0.0)) };
-    /// Presented emulated covers: (element, NodeId).
+    /// Presented emulated covers: (element, `NodeId`).
     static COVERS: RefCell<Vec<(*mut c_void, NodeId)>> = const { RefCell::new(Vec::new()) };
-    /// Cover element → NodeId (set at realize).
+    /// Cover element → `NodeId` (set at realize).
     static COVER_IDS: RefCell<HashMap<usize, NodeId>> = RefCell::new(HashMap::new());
     /// Covers presented as half sheets (`CoverProps::half`, docs/cover.md): the bottom half
     /// of the window.
@@ -4697,42 +4699,38 @@ fn color_of_argb(argb: u32) -> day_spec::Color {
 }
 
 /// The Fluent theme resources a role reads, first found wins, and the alpha its color is
-/// multiplied by (docs/color.md "Roles"). `HyperlinkForeground`, `TextControlPlaceholderForeground`
-/// and `TextControlSelectionHighlightColor` are what XAML's own controls draw with; the accent
-/// text brush is the link color where the first is missing.
+/// multiplied by (docs/color.md "Roles"). Each key names a color, or an accent brush: its color
+/// is one shade of the accent ramp, and a shade has one value whichever appearance is in force.
+/// Any other themed brush is never read: XAML builds a brush on its first lookup from the colors
+/// of the appearance in force, so reading the dark dictionary's brush in a light session leaves
+/// it light for every control that draws with it, such as the text fields of a window shown
+/// dark.
 fn role_keys(role: day_spec::SystemColor) -> (&'static [&'static CStr], f64) {
     use day_spec::SystemColor as R;
     match role {
         R::Accent => (&[c"AccentFillColorDefaultBrush"], 1.0),
-        R::Text => (&[c"TextFillColorPrimaryBrush"], 1.0),
-        R::SecondaryText => (&[c"TextFillColorSecondaryBrush"], 1.0),
-        R::TertiaryText => (&[c"TextFillColorTertiaryBrush"], 1.0),
-        R::Placeholder => (
-            &[
-                c"TextControlPlaceholderForeground",
-                c"TextFillColorSecondaryBrush",
-            ],
-            1.0,
-        ),
-        R::Link => (
-            &[c"HyperlinkForeground", c"AccentTextFillColorPrimaryBrush"],
-            1.0,
-        ),
-        R::Separator => (&[c"DividerStrokeColorDefaultBrush"], 1.0),
-        R::ControlFill => (&[c"ControlFillColorDefaultBrush"], 1.0),
-        R::Background | R::GroupedBackground => (&[c"SolidBackgroundFillColorBaseBrush"], 1.0),
-        R::Surface => (&[c"CardBackgroundFillColorDefaultBrush"], 1.0),
-        R::ElevatedSurface => (&[c"SolidBackgroundFillColorTertiaryBrush"], 1.0),
+        R::Text => (&[c"TextFillColorPrimary"], 1.0),
+        // XAML's own placeholder text is the secondary text color.
+        R::SecondaryText | R::Placeholder => (&[c"TextFillColorSecondary"], 1.0),
+        R::TertiaryText => (&[c"TextFillColorTertiary"], 1.0),
+        // The brush behind XAML's `HyperlinkForeground`.
+        R::Link => (&[c"AccentTextFillColorPrimaryBrush"], 1.0),
+        R::Separator => (&[c"DividerStrokeColorDefault"], 1.0),
+        R::ControlFill => (&[c"ControlFillColorDefault"], 1.0),
+        R::Background | R::GroupedBackground => (&[c"SolidBackgroundFillColorBase"], 1.0),
+        R::Surface => (&[c"CardBackgroundFillColorDefault"], 1.0),
+        R::ElevatedSurface => (&[c"SolidBackgroundFillColorTertiary"], 1.0),
+        // The brush behind XAML's `TextControlSelectionHighlightColor`.
         R::Selection => (
             &[
-                c"TextControlSelectionHighlightColor",
+                c"AccentFillColorSelectedTextBackgroundBrush",
                 c"AccentFillColorDefaultBrush",
             ],
             0.35,
         ),
-        R::Destructive => (&[c"SystemFillColorCriticalBrush"], 1.0),
-        R::Success => (&[c"SystemFillColorSuccessBrush"], 1.0),
-        R::Warning => (&[c"SystemFillColorCautionBrush"], 1.0),
+        R::Destructive => (&[c"SystemFillColorCritical"], 1.0),
+        R::Success => (&[c"SystemFillColorSuccess"], 1.0),
+        R::Warning => (&[c"SystemFillColorCaution"], 1.0),
         // Fluent has no favorite or rating color, so `theme_color` draws Day's fallback yellow.
         R::Favorite => (&[], 1.0),
     }
@@ -5230,6 +5228,21 @@ mod styled_surface_tests {
             let fallback_only = role == day_spec::SystemColor::Favorite;
             assert_eq!(keys.is_empty(), fallback_only, "{role:?}");
             assert!(alpha > 0.0 && alpha <= 1.0);
+        }
+    }
+
+    /// A themed brush read from the dictionary of the other appearance is built with the wrong
+    /// colors and stays that way for XAML's own controls (see `role_keys`).
+    #[test]
+    fn a_role_reads_a_color_or_an_accent_brush() {
+        for role in day_spec::SystemColor::ALL {
+            for key in role_keys(role).0 {
+                let key = key.to_str().expect("a role key is ASCII");
+                let accent_brush = key.starts_with("Accent") && key.ends_with("Brush");
+                let color = (key.contains("FillColor") || key.contains("StrokeColor"))
+                    && !key.ends_with("Brush");
+                assert!(accent_brush || color, "{role:?} reads {key}");
+            }
         }
     }
 }

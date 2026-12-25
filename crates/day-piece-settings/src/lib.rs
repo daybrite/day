@@ -1404,10 +1404,8 @@ fn register_route_controller(inst: Rc<Installed>) {
                 open_root()
             } else if route == "about" {
                 day_core::open_about()
-            } else if root.group(route).is_some() {
-                open_at(route)
             } else {
-                false
+                root.group(route).is_some() && open_at(route)
             }
         }),
         pop: Box::new(|_| false),

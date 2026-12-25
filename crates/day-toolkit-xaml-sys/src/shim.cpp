@@ -3509,6 +3509,13 @@ extern "C" void day_xaml_set_appearance(int mode) try {
 // per element; `Application::RequestedTheme` is unsupported under Islands), so the lookup goes
 // to the `Light` / `Dark` theme dictionaries (`Default` is the dark one) of the application's
 // dictionaries and every dictionary merged into them, XamlControlsResources included.
+//
+// A key names a color, or an accent brush: its color is one shade of the accent ramp, and a
+// shade has one value whichever appearance is in force. Any other themed brush must not be read
+// here: XAML builds a brush on its first lookup and resolves the brush's color against the
+// appearance in force, not the dictionary asked. Read from the dark dictionary in a light
+// session, `ControlFillColorDefaultBrush` takes the light color and keeps it for every control
+// that draws with it.
 extern "C++" {
 static bool theme_color_value(WF::IInspectable const& v, WUI::Color& out) {
     if (auto brush = v.try_as<WUXM::SolidColorBrush>()) {

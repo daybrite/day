@@ -501,7 +501,7 @@ mod task_tests {
             for (spec, answer) in &cases {
                 for result in [answer.clone(), PresentResult::Dismissed] {
                     probe.clear_log();
-                    let mut future = Box::pin(present(spec.clone()));
+                    let mut future = std::pin::pin!(present(spec.clone()));
                     assert!(future.as_mut().poll(&mut cx).is_pending());
                     let (req, pending) = pending_presentation().unwrap();
                     assert_eq!(&pending, spec);

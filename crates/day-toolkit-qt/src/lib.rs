@@ -155,12 +155,12 @@ type Sink = Rc<dyn Fn(NodeId, Event)>;
 day_core::tls_group! {
     static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
     /// Slider f64 range, keyed by node id (event callbacks) AND widget ptr (patch application).
-    /// SideTables: `release`'s sweep retires the widget-ptr entry with the widget, so a later
+    /// `SideTables`: `release`'s sweep retires the widget-ptr entry with the widget, so a later
     /// widget recycling the address can't read the dead slider's range. (The node-id side is
     /// generation-keyed by day-core and never reused, so it cannot mis-hit.)
     static RANGES: SideTable<(f64, f64)> = SideTable::new();
     static RANGES_BY_PTR: SideTable<(f64, f64)> = SideTable::new();
-    /// (widget_ptr, kind) pairs already wired, so enable_gesture is idempotent.
+    /// (`widget_ptr`, kind) pairs already wired, so `enable_gesture` is idempotent.
     static GESTURES: RefCell<std::collections::HashSet<(usize, day_spec::GestureKind)>> =
         RefCell::new(std::collections::HashSet::new());
 
@@ -183,13 +183,13 @@ day_core::tls_group! {
     static PAGE_PANE: RefCell<HashMap<usize, day_spec::props::Pane>> = RefCell::new(HashMap::new());
 
     static INSPECTOR_STATE: RefCell<HashMap<usize, InspectorState>> = RefCell::new(HashMap::new());
-    /// INSPECTOR_PANE widget → `(its NodeId, is-panel)`, recorded at realize because `insert`
-    /// sees only handles — the PAGE_PANE pattern.
+    /// `INSPECTOR_PANE` widget → `(its NodeId, is-panel)`, recorded at realize because `insert`
+    /// sees only handles — the `PAGE_PANE` pattern.
     static INSPECTOR_PANE_IDS: RefCell<HashMap<usize, (NodeId, bool)>> =
         RefCell::new(HashMap::new());
-    /// Split host (the QSplitter, docs/split.md) → its state.
+    /// Split host (the `QSplitter`, docs/split.md) → its state.
     static SPLIT_STATE: RefCell<HashMap<usize, SplitState>> = RefCell::new(HashMap::new());
-    /// SPLIT_PANE widget → `(its NodeId, is-second)`, recorded at realize.
+    /// `SPLIT_PANE` widget → `(its NodeId, is-second)`, recorded at realize.
     static SPLIT_PANE_IDS: RefCell<HashMap<usize, (NodeId, bool)>> = RefCell::new(HashMap::new());
 
     /// Each label's own resolved point size, so a RELATIVE-size run can be written as the
@@ -202,27 +202,27 @@ day_core::tls_group! {
 
     static NAV_SUITES: RefCell<HashMap<usize, NavSuite>> = RefCell::new(HashMap::new());
     /// Suite page widgets, so a released one drops out of its suite. Unlike the `tabs()` piece's
-    /// pages these are framed by Day: NavLayout computes exactly the content rect the tab widget
+    /// pages these are framed by Day: `NavLayout` computes exactly the content rect the tab widget
     /// would give them, and letting Qt's stacked layout do it instead left them at zero size.
     static NAV_SUITE_PAGES: RefCell<std::collections::HashSet<usize>> =
         RefCell::new(std::collections::HashSet::new());
-    /// A realized NAV_MENU's rows by widget: `(node, titles, icon names)`, kept until the menu is
+    /// A realized `NAV_MENU`'s rows by widget: `(node, titles, icon names)`, kept until the menu is
     /// inserted and a suite above it can be found and handed them.
     static NAV_SUITE_ROWS: RefCell<HashMap<usize, NavRow>> = RefCell::new(HashMap::new());
 
     /// The last reported window content size (seeds cover frames at Present).
     static LAST_WINDOW_SIZE: std::cell::Cell<Size> =
         const { std::cell::Cell::new(Size::new(0.0, 0.0)) };
-    /// Presented emulated covers: (widget, NodeId).
+    /// Presented emulated covers: (widget, `NodeId`).
     static COVERS: RefCell<Vec<(*mut c_void, NodeId)>> = const { RefCell::new(Vec::new()) };
-    /// Cover widget → NodeId (set at realize).
+    /// Cover widget → `NodeId` (set at realize).
     static COVER_IDS: RefCell<HashMap<usize, NodeId>> = RefCell::new(HashMap::new());
     /// Covers presented as half sheets (`CoverProps::half`, docs/cover.md): the bottom half
     /// of the window content.
     static COVER_HALF: RefCell<std::collections::HashSet<usize>> =
         RefCell::new(std::collections::HashSet::new());
 
-    /// NAV_MENU widget → (row count, section heading count), for measure: the shim draws each
+    /// `NAV_MENU` widget → (row count, section heading count), for measure: the shim draws each
     /// heading as a band of its own above its row.
     static NAV_MENU_ROWS: RefCell<HashMap<usize, (usize, usize)>> = RefCell::new(HashMap::new());
 

@@ -979,7 +979,7 @@ mod imp {
         static APP_LABELED: day_spec::sidetable::SideTable<()> = day_spec::sidetable::SideTable::new();
         /// How each image view renders its glyph (docs/vectors.md "Tint", "Template"): whether
         /// it was realized as a template, and whether a tint is on it now. Rendering mode is a
-        /// property of the UIImage, so a source swap has to re-apply it, and a tint patch of
+        /// property of the `UIImage`, so a source swap has to re-apply it, and a tint patch of
         /// `None` keeps a template in the inherited tint rather than returning to the authored
         /// art. Swept on release.
         static IMAGE_MODES: day_spec::sidetable::SideTable<ImageMode> =
@@ -1005,8 +1005,8 @@ mod imp {
                 },
             })
         };
-        /// The UITextField that currently owns the keyboard (editBegan/editEnded), so the
-        /// keyboard handler can reveal it inside its enclosing UIScrollView.
+        /// The `UITextField` that currently owns the keyboard (editBegan/editEnded), so the
+        /// keyboard handler can reveal it inside its enclosing `UIScrollView`.
         static FOCUSED_FIELD: RefCell<Option<Retained<UIView>>> = const { RefCell::new(None) };
         /// Whether the software keyboard covers part of the key window, as its last
         /// `keyboardWillChange:` said: what `KeyboardTaps::Dismiss` waits for (docs/scroll.md
@@ -1017,7 +1017,7 @@ mod imp {
             RefCell::new(None);
         static FRAMES: RefCell<HashMap<usize, FrameSource>> = RefCell::new(HashMap::new());
         /// Connected scenes' windowing state (docs/windows.md). The PRIMARY scene also
-        /// mirrors into WINDOW/ROOT_VIEW/ROOT_BASE_FRAME above (every single-window code
+        /// mirrors into `WINDOW/ROOT_VIEW/ROOT_BASE_FRAME` above (every single-window code
         /// path keeps reading those); secondary day windows are registry-only.
         static SCENES: RefCell<Vec<SceneEntry>> = const { RefCell::new(Vec::new()) };
         /// Secondary opens in flight: the day root node ids handed to
@@ -1094,7 +1094,7 @@ mod imp {
         /// reconfigure, swept on release via `day_spec::sidetable`). The teardown detaches
         /// the interaction from its view first, so a recycled address can never serve a dead
         /// view's menu, then drops both retains.
-        /// The summon-time providers' interactions, same lifecycle rules as CTX_MENUS.
+        /// The summon-time providers' interactions, same lifecycle rules as `CTX_MENUS`.
         static CTX_MENU_FNS: RefCell<HashMap<usize, (
             Retained<UIContextMenuInteraction>,
             Retained<DayContextMenuFn>,
@@ -1115,9 +1115,9 @@ mod imp {
             },
         );
 
-        /// Keyed by the nav host view ptr (the UINavigationController's view).
+        /// Keyed by the nav host view ptr (the `UINavigationController`'s view).
         static NAV_STATE: RefCell<HashMap<usize, NavState>> = RefCell::new(HashMap::new());
-        /// Page CONTENT view ptr → its UIViewController.
+        /// Page CONTENT view ptr → its `UIViewController`.
         static PAGE_VCS: RefCell<HashMap<usize, Retained<UIViewController>>> =
             RefCell::new(HashMap::new());
         /// Handles whose frames are native-owned (page content views).
@@ -1149,7 +1149,7 @@ mod imp {
 
         static DOCUMENT_HOSTS: RefCell<HashMap<usize, DocumentHost>> = RefCell::new(HashMap::new());
         static NAV_TABS: RefCell<HashMap<usize, NavTabsState>> = RefCell::new(HashMap::new());
-        /// A realized NAV_MENU's rows, by its own view ptr. Recorded at realize because that is
+        /// A realized `NAV_MENU`'s rows, by its own view ptr. Recorded at realize because that is
         /// where the props are, and consumed at INSERT, which is the first moment the menu is in
         /// a view hierarchy and its enclosing host can be found.
         /// A tabs host's page content views → the host, so a nav menu inside a page that is not
@@ -1160,7 +1160,7 @@ mod imp {
         static NAV_MENU_ROWS: RefCell<HashMap<usize, (i64, NavTabRows)>> =
             RefCell::new(HashMap::new());
 
-        /// NAV_MENU table ptr → (data source, row count).
+        /// `NAV_MENU` table ptr → (data source, row count).
         static NAV_MENUS: RefCell<HashMap<usize, (Retained<DayNavTableData>, usize)>> =
             RefCell::new(HashMap::new());
 
@@ -1172,7 +1172,7 @@ mod imp {
             RefCell::new(HashMap::new());
 
         /// Canvas view ptr → its display list. Swept on release via `day_spec::sidetable` —
-        /// a stale entry made a NEW DayCanvasView at a dead canvas's recycled address replay
+        /// a stale entry made a NEW `DayCanvasView` at a dead canvas's recycled address replay
         /// the old display list until its first `replay`.
         static OPS: day_spec::sidetable::SideTable<Vec<day_spec::DrawOp>> =
             day_spec::sidetable::SideTable::new();
@@ -2139,7 +2139,7 @@ mod imp {
                 });
             }
 
-            /// EditingDidBegin — the keyboard is up and this field owns it (docs/focus.md).
+            /// `EditingDidBegin` — the keyboard is up and this field owns it (docs/focus.md).
             #[unsafe(method(editBegan:))]
             fn edit_began(&self, sender: &UIControl) {
                 day_spec::ffi_guard::contain((), || {
@@ -2152,7 +2152,7 @@ mod imp {
                 });
             }
 
-            /// EditingDidEnd — the field resigned (keyboard dismissed or focus moved on).
+            /// `EditingDidEnd` — the field resigned (keyboard dismissed or focus moved on).
             #[unsafe(method(editEnded:))]
             fn edit_ended(&self, _sender: &UIControl) {
                 day_spec::ffi_guard::contain((), || {
@@ -2161,7 +2161,7 @@ mod imp {
                 });
             }
 
-            /// EditingDidEndOnExit — the Return key. Registering this handler is also what
+            /// `EditingDidEndOnExit` — the Return key. Registering this handler is also what
             /// makes Return dismiss the keyboard (the UIKit convention); an `on_submit` that
             /// moves focus re-raises it on the next field.
             #[unsafe(method(editExit:))]
@@ -3688,7 +3688,7 @@ mod imp {
                 });
             }
 
-            /// Cancel clears the field. UISearchController reports the empty text through the
+            /// Cancel clears the field. `UISearchController` reports the empty text through the
             /// updater as well; whichever arrives first goes out, the other is the same text.
             #[unsafe(method(searchBarCancelButtonClicked:))]
             fn cancel_clicked(&self, _bar: &objc2_ui_kit::UISearchBar) {
@@ -10144,7 +10144,7 @@ mod imp {
                 });
             }
 
-            /// The row's context menu (docs/menus.md): the same UIMenu the piece decorator
+            /// The row's context menu (docs/menus.md): the same `UIMenu` the piece decorator
             /// builds, served through the table's own long-press affordance.
             #[unsafe(method_id(collectionView:contextMenuConfigurationForItemAtIndexPath:point:))]
             fn context_menu_for_row(
@@ -12011,7 +12011,7 @@ mod imp {
 
         impl DayListData {
             /// Only a sectioned list answers the section-header selectors: a plain list keeps
-            /// UIKit's own section metrics exactly as before. UITableView reads this once, when
+            /// UIKit's own section metrics exactly as before. `UITableView` reads this once, when
             /// the delegate and data source are set, after `sections` is.
             #[unsafe(method(respondsToSelector:))]
             fn responds_to_selector(&self, selector: objc2::runtime::Sel) -> bool {
@@ -22936,7 +22936,7 @@ mod imp {
             }
 
             /// UIKit's enablement question for the standard commands — the bridge state
-            /// answers for the edit trio; everything else falls to UIResponder's default.
+            /// answers for the edit trio; everything else falls to `UIResponder`'s default.
             #[unsafe(method(canPerformAction:withSender:))]
             fn can_perform(&self, action: objc2::runtime::Sel, sender: *mut AnyObject) -> bool {
                 day_spec::ffi_guard::contain(false, || {

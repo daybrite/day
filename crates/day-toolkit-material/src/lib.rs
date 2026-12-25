@@ -1619,8 +1619,8 @@ mod imp {
         static TRANSFER_TARGETS: day_spec::sidetable::SideTable<day_spec::transfer::Target> = day_spec::sidetable::SideTable::new();
 
         /// Recycling list (docs/list.md): row-pull sources keyed by list node id (Java passes it
-        /// back in nativeListBind), and a stable GlobalRef per physical cell so day-core's cell
-        /// map keys consistently across ListView recycling. Cells are grouped by list so that
+        /// back in nativeListBind), and a stable `GlobalRef` per physical cell so day-core's cell
+        /// map keys consistently across `ListView` recycling. Cells are grouped by list so that
         /// releasing a list frees its cells' JNI global refs with it; a long session would
         /// otherwise leak one global ref per physical cell toward the JNI table limit. Within a
         /// list, cells key by `identityHashCode`, the only stable identity the wire carries
@@ -1635,7 +1635,7 @@ mod imp {
             std::cell::RefCell::new(std::collections::HashMap::new());
         static LIST_NODE: std::cell::RefCell<std::collections::HashMap<usize, i64>> =
             std::cell::RefCell::new(std::collections::HashMap::new());
-        /// A realized NAV_MENU's rows, by its own view ptr: `(node, joined titles, joined icons,
+        /// A realized `NAV_MENU`'s rows, by its own view ptr: `(node, joined titles, joined icons,
         /// joined document keys, joined badge texts)`.
         ///
         /// Recorded at realize, which is where the props are, and handed to the navigation suite
@@ -1660,11 +1660,11 @@ mod imp {
             std::collections::HashMap<usize, day_spec::ToolbarMirror>,
         > = std::cell::RefCell::new(std::collections::HashMap::new());
         /// Navigation-suite hosts by view ptr, so `NavPatch::Select` knows to drive the suite
-        /// rather than a DayNavHost.
+        /// rather than a `DayNavHost`.
         static NAV_SUITES: std::cell::RefCell<std::collections::HashSet<usize>> =
             std::cell::RefCell::new(std::collections::HashSet::new());
         /// Label view ptr → node id, so a `LabelPatch::Runs` (which carries no id) can still tell
-        /// a link's ClickableSpan which node to report against. Entries drop in `release`.
+        /// a link's `ClickableSpan` which node to report against. Entries drop in `release`.
         static LABEL_NODE: std::cell::RefCell<std::collections::HashMap<usize, i64>> =
             std::cell::RefCell::new(std::collections::HashMap::new());
         #[allow(clippy::type_complexity)] // host id → (cell identityHashCode → its GlobalRef)
@@ -1686,7 +1686,7 @@ mod imp {
         static DENSITY: Cell<f64> = const { Cell::new(1.0) };
         static ROOT: RefCell<Option<(AHandle, Size)>> = const { RefCell::new(None) };
 
-        /// Secondary DayWindowActivity roots (docs/windows.md): (day node, the root's
+        /// Secondary `DayWindowActivity` roots (docs/windows.md): (day node, the root's
         /// global ref, kept alive alongside the tree's adopted ref).
         static SECONDARY: RefCell<Vec<(u64, Gref)>> = const { RefCell::new(Vec::new()) };
 

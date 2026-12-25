@@ -33,7 +33,7 @@ impl Drop for Source {
 
 day_reactive::tls_slots! {
     vsync;
-    /// Host node pointer → its live VSync source.
+    /// Host node pointer → its live `VSync` source.
     static SOURCES: RefCell<HashMap<usize, Rc<RefCell<Source>>>> = RefCell::new(HashMap::new());
     /// Ticket → (host, callback) for requests not yet delivered.
     static PENDING: RefCell<HashMap<u64, (usize, Deliver)>> = RefCell::new(HashMap::new());

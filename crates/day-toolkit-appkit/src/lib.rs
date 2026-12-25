@@ -148,7 +148,7 @@ day_core::tls_group! {
     static TOGGLE_BOXES: SideTable<()> = SideTable::new();
     /// How each image view renders its glyph (docs/vectors.md "Tint", "Template"): whether it
     /// was realized as a template, and whether a tint is on it now. Template rendering is a
-    /// property of the NSImage, so a source swap has to re-apply it, and a tint patch of `None`
+    /// property of the `NSImage`, so a source swap has to re-apply it, and a tint patch of `None`
     /// keeps a template in the neutral tint rather than returning to the authored art. Swept
     /// on release.
     static IMAGE_MODES: SideTable<ImageMode> = SideTable::new();
@@ -201,7 +201,7 @@ day_core::tls_group! {
         RefCell::new(HashMap::new());
 
     static NAV_STATE: RefCell<HashMap<usize, NavState>> = RefCell::new(HashMap::new());
-    /// Handles whose frames are native-owned (nav pages): set_frame skips them.
+    /// Handles whose frames are native-owned (nav pages): `set_frame` skips them.
     static NAV_PAGES: RefCell<std::collections::HashSet<usize>> =
         RefCell::new(std::collections::HashSet::new());
     /// Each nav page's pane, recorded at realize because `insert` sees only handles
@@ -212,13 +212,13 @@ day_core::tls_group! {
     static PAGE_PANE: SideTable<day_spec::props::Pane> = SideTable::new();
 
     static INSPECTOR_STATE: RefCell<HashMap<usize, InspectorState>> = RefCell::new(HashMap::new());
-    /// INSPECTOR_PANE ptr → is-panel, recorded at realize because `insert` sees only handles.
+    /// `INSPECTOR_PANE` ptr → is-panel, recorded at realize because `insert` sees only handles.
     /// A [`SideTable`]: the release sweep drops it with the view.
     static INSPECTOR_PANES: SideTable<bool> = SideTable::new();
 
     /// Split host (the wrap around an `NSSplitView`, docs/split.md) ptr → its state.
     static SPLIT_STATE: RefCell<HashMap<usize, SplitState>> = RefCell::new(HashMap::new());
-    /// SPLIT_PANE ptr → is-second, recorded at realize because `insert` sees only handles.
+    /// `SPLIT_PANE` ptr → is-second, recorded at realize because `insert` sees only handles.
     static SPLIT_PANES: SideTable<bool> = SideTable::new();
 
     /// Outline ptr → its data source, for [`DayNavOutlineView::menu_for_event`]'s row lookup.
@@ -247,7 +247,7 @@ day_core::tls_group! {
     /// buttons"). Swept on release like `CTX_MENU_FNS`.
     static BUTTON_MENUS: SideTable<day_spec::ContextMenuFn> = SideTable::new();
 
-    /// NAV_MENU scroll-view ptr → (outline, data source) for patches and measure.
+    /// `NAV_MENU` scroll-view ptr → (outline, data source) for patches and measure.
     static NAV_MENUS: RefCell<HashMap<usize, NavMenuEntry>> = RefCell::new(HashMap::new());
 
     /// The app's edit-bridge state (`set_edit_state`), which validateMenuItem consults.
@@ -259,7 +259,7 @@ day_core::tls_group! {
     /// Live modal sheets keyed by request id (for programmatic dismissal).
     static PRESENT_ALERTS: RefCell<HashMap<u64, Retained<objc2_app_kit::NSAlert>>> =
         RefCell::new(HashMap::new());
-    /// Live file-picker sheets (NSOpenPanel is stored via its NSSavePanel supertype).
+    /// Live file-picker sheets (`NSOpenPanel` is stored via its `NSSavePanel` supertype).
     static PRESENT_PANELS: RefCell<HashMap<u64, Retained<objc2_app_kit::NSSavePanel>>> =
         RefCell::new(HashMap::new());
 
@@ -273,7 +273,7 @@ day_core::tls_group! {
     static DISABLED_MENU_ACTIONS: std::cell::RefCell<std::collections::HashSet<u64>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
     /// The primary window's content view, for call sites without backend access that must
-    /// address the main window specifically (cover re-homing, DAY_DUMP). With secondary
+    /// address the main window specifically (cover re-homing, `DAY_DUMP`). With secondary
     /// windows open, `app.windows().firstObject()` is arbitrary (docs/windows.md).
     static PRIMARY_CONTENT: std::cell::RefCell<Option<Retained<NSView>>> =
         const { std::cell::RefCell::new(None) };
@@ -1640,7 +1640,7 @@ define_class!(
     unsafe impl NSObjectProtocol for DayTarget {}
     unsafe impl NSTextFieldDelegate for DayTarget {}
 
-    /// A tabs host's `NSTabView` (docs/navigation.md). A pick emits against the NAV_MENU's
+    /// A tabs host's `NSTabView` (docs/navigation.md). A pick emits against the `NAV_MENU`'s
     /// node, exactly as the sidebar's outline view does, so as far as everything above this
     /// backend is concerned, picking a tab and clicking a sidebar row are the same event, and
     /// neither the pieces layer nor dayscript needs to know which chrome the window wears.
@@ -5144,7 +5144,7 @@ define_class!(
     impl DayNavOutlineView {
         /// The clicked row's context menu (docs/menus.md): NSTableView-family views consume
         /// right-clicks themselves, so per-row menus are served here — resolve the row under
-        /// the click, then build the same NSMenu the piece decorator would.
+        /// the click, then build the same `NSMenu` the piece decorator would.
         #[unsafe(method_id(menuForEvent:))]
         fn menu_for_event(
             &self,
@@ -5971,7 +5971,7 @@ define_class!(
     struct DayListView;
     unsafe impl NSObjectProtocol for DayListView {}
     impl DayListView {
-        /// NSTableView consumes right-clicks before the row's container sees them. Resolve
+        /// `NSTableView` consumes right-clicks before the row's container sees them. Resolve
         /// its summon-time provider from the visible cell, never from the selected row.
         #[unsafe(method_id(menuForEvent:))]
         fn menu_for_event(
@@ -6421,9 +6421,9 @@ define_class!(
     unsafe impl NSControlTextEditingDelegate for DayListData {}
 
     impl DayListData {
-        /// Only a self-sizing list answers `tableView:heightOfRow:`: NSTableView asks that
+        /// Only a self-sizing list answers `tableView:heightOfRow:`: `NSTableView` asks that
         /// of every row on each reload, and a uniform list's fixed `rowHeight` is the fast
-        /// path. NSTableView reads this once, at `setDelegate:`, after `automatic` is set.
+        /// path. `NSTableView` reads this once, at `setDelegate:`, after `automatic` is set.
         #[unsafe(method(respondsToSelector:))]
         fn responds_to_selector(&self, selector: objc2::runtime::Sel) -> bool {
             if selector == objc2::sel!(tableView:heightOfRow:)

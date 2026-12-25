@@ -2271,12 +2271,11 @@ pub fn open_native(dir: &Path, app: &str) -> Result<(), crate::cli::CliError> {
             cmd.arg("-a").arg(app);
         }
         cmd.arg(dir).status().is_ok_and(|s| s.success())
-    } else if app == "Android Studio" {
-        ["studio", "studio.sh", "studio64"]
-            .iter()
-            .any(|bin| Command::new(bin).arg(dir).spawn().is_ok())
     } else {
-        false
+        app == "Android Studio"
+            && ["studio", "studio.sh", "studio64"]
+                .iter()
+                .any(|bin| Command::new(bin).arg(dir).spawn().is_ok())
     };
     if ok {
         Ok(())

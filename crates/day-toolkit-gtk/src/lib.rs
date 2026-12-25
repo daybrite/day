@@ -127,19 +127,19 @@ day_core::tls_group! {
     static MENU_POPOVERS: RefCell<HashMap<usize, gtk4::PopoverMenu>> = RefCell::new(HashMap::new());
 
     static NAV_STATE: RefCell<HashMap<usize, NavState>> = RefCell::new(HashMap::new());
-    /// NAV_PAGE widget → its Day node id (recorded at realize, joined at insert).
+    /// `NAV_PAGE` widget → its Day node id (recorded at realize, joined at insert).
     static NAV_PAGE_IDS: RefCell<HashMap<usize, NodeId>> = RefCell::new(HashMap::new());
-    /// NAV_PAGE widget → its title (for the AdwNavigationPage).
+    /// `NAV_PAGE` widget → its title (for the `AdwNavigationPage`).
     static NAV_PAGE_TITLES: RefCell<HashMap<usize, String>> = RefCell::new(HashMap::new());
     /// The Day window that was active most recently (`Toolkit::active_window`).
     static LAST_ACTIVE_WINDOW: RefCell<Option<gtk4::glib::WeakRef<gtk4::Window>>> = const { RefCell::new(None) };
-    /// NAV_PAGE widget → the pane it belongs to (which `NavSplit` cell takes it).
+    /// `NAV_PAGE` widget → the pane it belongs to (which `NavSplit` cell takes it).
     static NAV_PAGE_PANES: RefCell<HashMap<usize, day_spec::props::Pane>> = RefCell::new(HashMap::new());
-    /// A pushed stack page's filling cell (under its header bar), keyed by the NAV_PAGE
+    /// A pushed stack page's filling cell (under its header bar), keyed by the `NAV_PAGE`
     /// widget: the page's content is the cell's allocation, not the whole host.
     static STACK_PAGE_CELLS: RefCell<HashMap<usize, DayCell>> = RefCell::new(HashMap::new());
 
-    /// NAV_MENU widget → its list box + suppression flag.
+    /// `NAV_MENU` widget → its list box + suppression flag.
     static NAV_MENUS: RefCell<HashMap<usize, NavMenuState>> = RefCell::new(HashMap::new());
 
     // Day's laid-out top-left origin per GtkFixed child. GTK positions a Fixed child *via* its
@@ -163,7 +163,7 @@ day_core::tls_group! {
     /// unparented before every row rebuild so popovers never outlive their rows.
     static NAV_ROW_POPOVERS: RefCell<HashMap<usize, Vec<gtk4::PopoverMenu>>> =
         RefCell::new(HashMap::new());
-    /// NAV_MENU ListBox → its rows' section titles by index (`NavMenuProps::sections`), read
+    /// `NAV_MENU` `ListBox` → its rows' section titles by index (`NavMenuProps::sections`), read
     /// by the box's header func (`nav_menu_headers`).
     static NAV_MENU_SECTIONS: RefCell<HashMap<usize, Vec<Option<String>>>> =
         RefCell::new(HashMap::new());
@@ -212,8 +212,8 @@ day_core::tls_group! {
         RefCell::new(std::collections::HashSet::new());
     /// TREE cell widget key → the token its row currently shows (for row context menus).
     static TREE_CELL_TOKENS: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
-    /// Physical cell (GtkFixed ptr) → the row it is currently bound to, for drag-to-reorder:
-    /// a cell's row changes on every recycle, so the DragSource reads it at drag time. A
+    /// Physical cell (`GtkFixed` ptr) → the row it is currently bound to, for drag-to-reorder:
+    /// a cell's row changes on every recycle, so the `DragSource` reads it at drag time. A
     /// [`SideTable`]: recycling overwrites live entries, but only the release sweep drops a
     /// destroyed cell's — an address GTK reuses must not inherit a stale row.
     static LIST_CELL_ROWS: SideTable<usize> = SideTable::new();
@@ -221,7 +221,7 @@ day_core::tls_group! {
     /// time and day lists only accept their OWN rows, so a thread-local carries what GTK's
     /// value-based content would only hand back asynchronously.
     static DRAG_FROM: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
-    /// A realized NAV_MENU's rows, by widget key: `(node, titles, icon names)`.
+    /// A realized `NAV_MENU`'s rows, by widget key: `(node, titles, icon names)`.
     ///
     /// Recorded at realize, where the props are, and handed to a navigation suite at INSERT — the
     /// first moment the menu has ancestors to walk. Where there is no suite above it (every
@@ -230,24 +230,24 @@ day_core::tls_group! {
     static NAV_MENU_ROWS: RefCell<HashMap<usize, NavRow>> = RefCell::new(HashMap::new());
 
     /// Per-label style state, keyed by widget ptr. Font and color render through one Pango
-    /// attribute list (set_attributes replaces the whole list), but a `LabelPatch` carries only
+    /// attribute list (`set_attributes` replaces the whole list), but a `LabelPatch` carries only
     /// the half that changed — so each patch updates its half here and re-applies the whole.
     /// Entries drop in `release`.
     static LABEL_STYLE: RefCell<HashMap<usize, LabelStyle>> = RefCell::new(HashMap::new());
 
     /// Live modals keyed by request id (for programmatic dismissal).
     static NAV_DIALOGS: RefCell<HashMap<u64, DialogHandle>> = RefCell::new(HashMap::new());
-    /// In-flight GtkFileDialog requests. Membership IS the state: a request in the set is one
+    /// In-flight `GtkFileDialog` requests. Membership IS the state: a request in the set is one
     /// day is still waiting on, and `end_file_dialog` drops it rather than cancelling anything
     /// (see there for why cancelling crashes GTK 4.14).
     static FILE_DIALOGS: RefCell<std::collections::HashSet<u64>> =
         RefCell::new(std::collections::HashSet::new());
 
-    /// Presented emulated covers: (cover widget, its NodeId). `report_content_size` re-sizes
-    /// each on window resize and re-reports FrameChanged (the frame is native-owned while
+    /// Presented emulated covers: (cover widget, its `NodeId`). `report_content_size` re-sizes
+    /// each on window resize and re-reports `FrameChanged` (the frame is native-owned while
     /// presented — docs/cover.md).
     static COVERS: RefCell<Vec<(gtk4::Fixed, NodeId)>> = const { RefCell::new(Vec::new()) };
-    /// Cover widget key → NodeId (set at realize; consumed by the CoverPatch arms). A
+    /// Cover widget key → `NodeId` (set at realize; consumed by the `CoverPatch` arms). A
     /// [`SideTable`], so the release sweep drops it with the cover widget.
     static COVER_IDS: SideTable<NodeId> = SideTable::new();
     /// Covers presented as half sheets (`CoverProps::half`, docs/cover.md): the bottom half
@@ -5674,7 +5674,7 @@ struct TreeEntry {
 }
 
 thread_local! {
-    /// The `notify::expanded` handler each bound row holds while bound, keyed by ListItem ptr.
+    /// The `notify::expanded` handler each bound row holds while bound, keyed by `ListItem` ptr.
     static TREE_ROW_HANDLERS: RefCell<HashMap<usize, (gtk4::TreeListRow, gtk4::glib::SignalHandlerId)>> =
         RefCell::new(HashMap::new());
 }

@@ -4260,7 +4260,7 @@ day_reactive::tls_slots! {
     tree;
     /// The installed tree. `ManuallyDrop` so the thread-local destructor never drops it: the
     /// tree owns the toolkit's native widgets, and dropping those at thread exit runs the
-    /// toolkit's callbacks (a GtkListBox being emptied calls its header func) against
+    /// toolkit's callbacks (a `GtkListBox` being emptied calls its header func) against
     /// thread-locals that may already be gone — Rust destroys them in an order nobody controls,
     /// and a panic inside a C trampoline cannot unwind, so the process aborted on the way out
     /// of a clean exit. At process exit the OS reclaims the widgets; nothing in their drop

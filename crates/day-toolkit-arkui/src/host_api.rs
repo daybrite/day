@@ -96,10 +96,10 @@ day_reactive::tls_slots! {
     static NAV_MENU: Callback<MenuArgs> = const { RefCell::new(None) };
     static NAV_SEARCH: Callback<SearchArgs> = const { RefCell::new(None) };
     static NAV_PAGE_SEARCH: Callback<PageSearchArgs> = const { RefCell::new(None) };
-    /// A pushed page's slot: the NodeContent handle plus a strong reference on the JS object.
-    /// The ArkTS side drops its own reference when the NavDestination disappears, so without
+    /// A pushed page's slot: the `NodeContent` handle plus a strong reference on the JS object.
+    /// The ArkTS side drops its own reference when the `NavDestination` disappears, so without
     /// the ref the content is GC'd while Rust may still detach the page from it; the
-    /// RemoveNode-after-pop then walks freed FrameNodes.
+    /// RemoveNode-after-pop then walks freed `FrameNodes`.
     static NAV_CONTENTS: RefCell<HashMap<u64, (usize, ObjectRef<false>)>> = RefCell::new(HashMap::new());
     // ArkTS-built piece components (docs/extending.md).
     static PIECE_MAKE: Callback<FnArgs<(String, f64, String)>> = const { RefCell::new(None) };

@@ -8494,36 +8494,6 @@ pub mod props {
         }
     }
 
-    #[cfg(test)]
-    mod text_selection_tests {
-        use super::TextSelection;
-
-        #[test]
-        fn orders_and_clamps() {
-            assert_eq!(TextSelection::new(5, 2), TextSelection { start: 2, end: 5 });
-            let r = TextSelection::new(3, usize::MAX).clamped("github.com");
-            assert_eq!(r, TextSelection { start: 3, end: 10 });
-            let past = TextSelection::new(40, 50).clamped("git");
-            assert_eq!(past, TextSelection { start: 3, end: 3 });
-            assert_eq!(
-                TextSelection::new(0, 9).clamped(""),
-                TextSelection::default()
-            );
-        }
-
-        #[test]
-        fn converts_to_native_units() {
-            // "é" is one char, one UTF-16 unit and two bytes; "😀" is one char, two UTF-16
-            // units and four bytes.
-            let text = "aé😀b";
-            assert_eq!(TextSelection::new(1, 3).utf16(text), (1, 4));
-            assert_eq!(TextSelection::new(1, 3).bytes(text), (1, 7));
-            assert_eq!(TextSelection::new(0, usize::MAX).utf16(text), (0, 5));
-            assert_eq!(TextSelection::new(0, usize::MAX).bytes(text), (0, 8));
-            assert_eq!(TextSelection::new(4, 4).bytes(text), (8, 8));
-        }
-    }
-
     /// How an image is scaled to fill its frame (§18.3). Maps to each toolkit's native scaling.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub enum ContentMode {
@@ -9382,6 +9352,36 @@ pub mod props {
         /// (docs/list.md, [`ListProps::editing`]). Ignored where `Cap::ListEditing` is
         /// `Unsupported`.
         Editing(bool),
+    }
+
+    #[cfg(test)]
+    mod text_selection_tests {
+        use super::TextSelection;
+
+        #[test]
+        fn orders_and_clamps() {
+            assert_eq!(TextSelection::new(5, 2), TextSelection { start: 2, end: 5 });
+            let r = TextSelection::new(3, usize::MAX).clamped("github.com");
+            assert_eq!(r, TextSelection { start: 3, end: 10 });
+            let past = TextSelection::new(40, 50).clamped("git");
+            assert_eq!(past, TextSelection { start: 3, end: 3 });
+            assert_eq!(
+                TextSelection::new(0, 9).clamped(""),
+                TextSelection::default()
+            );
+        }
+
+        #[test]
+        fn converts_to_native_units() {
+            // "é" is one char, one UTF-16 unit and two bytes; "😀" is one char, two UTF-16
+            // units and four bytes.
+            let text = "aé😀b";
+            assert_eq!(TextSelection::new(1, 3).utf16(text), (1, 4));
+            assert_eq!(TextSelection::new(1, 3).bytes(text), (1, 7));
+            assert_eq!(TextSelection::new(0, usize::MAX).utf16(text), (0, 5));
+            assert_eq!(TextSelection::new(0, usize::MAX).bytes(text), (0, 8));
+            assert_eq!(TextSelection::new(4, 4).bytes(text), (8, 8));
+        }
     }
 }
 

@@ -97,7 +97,7 @@ day_core::tls_group! {
         release_later((bar.lead, bar.trail, bar.widgets));
     });
     /// Every Day window's header bar (window ptr → bar), registered as the window is built —
-    /// the only way back from a content handle to the chrome, since AdwToolbarView does not
+    /// the only way back from a content handle to the chrome, since `AdwToolbarView` does not
     /// enumerate its bars. Swept by window pointer when a secondary window closes.
     static HEADERS: SideTable<adw::HeaderBar> = SideTable::new();
 

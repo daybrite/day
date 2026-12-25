@@ -33,7 +33,7 @@ define_class!(
     struct RefreshTarget;
 
     impl RefreshTarget {
-        /// UIControl target-action for `UIControlEventValueChanged`: the user pulled.
+        /// `UIControl` target-action for `UIControlEventValueChanged`: the user pulled.
         #[unsafe(method(refreshPulled:))]
         fn refresh_pulled(&self, _sender: &UIRefreshControl) {
             crate::emit(

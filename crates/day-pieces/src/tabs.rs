@@ -470,36 +470,6 @@ impl<K: Route> Piece for DocumentTabs<K> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn document_order_and_selection_are_independent() {
-        let scope = day_reactive::Scope::detached();
-        scope.enter(|| {
-            let tabs = TabSet::new();
-            tabs.open(10, true);
-            tabs.open(20, false);
-            tabs.open(30, false);
-            assert_eq!(tabs.selected(), Some(10));
-            tabs.move_to(&10, 2);
-            assert_eq!(tabs.keys(), vec![20, 30, 10]);
-            assert_eq!(tabs.selected(), Some(10));
-            tabs.close(&10);
-            assert_eq!(tabs.selected(), Some(30));
-            tabs.select_next(false);
-            assert_eq!(tabs.selected(), Some(20));
-            tabs.close(&30);
-            assert_eq!(tabs.selected(), Some(20));
-            tabs.close(&20);
-            assert_eq!(tabs.selected(), None);
-            assert!(!tabs.select(&40));
-            assert!(!tabs.move_to(&40, 0));
-        });
-        scope.dispose();
-    }
-}
-
 /// Commands shared by native and application-drawn tab chrome.
 #[derive(Clone)]
 pub struct TabActions<K: Route> {
@@ -1601,5 +1571,35 @@ pub(crate) mod conformance {
             scope.dispose();
             result
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn document_order_and_selection_are_independent() {
+        let scope = day_reactive::Scope::detached();
+        scope.enter(|| {
+            let tabs = TabSet::new();
+            tabs.open(10, true);
+            tabs.open(20, false);
+            tabs.open(30, false);
+            assert_eq!(tabs.selected(), Some(10));
+            tabs.move_to(&10, 2);
+            assert_eq!(tabs.keys(), vec![20, 30, 10]);
+            assert_eq!(tabs.selected(), Some(10));
+            tabs.close(&10);
+            assert_eq!(tabs.selected(), Some(30));
+            tabs.select_next(false);
+            assert_eq!(tabs.selected(), Some(20));
+            tabs.close(&30);
+            assert_eq!(tabs.selected(), Some(20));
+            tabs.close(&20);
+            assert_eq!(tabs.selected(), None);
+            assert!(!tabs.select(&40));
+            assert!(!tabs.move_to(&40, 0));
+        });
+        scope.dispose();
     }
 }

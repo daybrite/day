@@ -136,7 +136,7 @@ mod imp {
         /// `read_native` can report the state as `checked`.
         static BUTTON_STYLE: RefCell<HashMap<usize, day_spec::props::ButtonStyleSpec>> = RefCell::new(HashMap::new());
         static BUTTON_SELECTED: RefCell<HashMap<usize, bool>> = RefCell::new(HashMap::new());
-        /// Navigation state is keyed by host pointer; page keys are globally unique Day NodeIds.
+        /// Navigation state is keyed by host pointer; page keys are globally unique Day `NodeIds`.
         /// Each host owns its pending children and path. Creating another host must never
         /// clear a sibling tab's state or redirect its Back/search/title callbacks.
         static NAV_HOSTS: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
@@ -146,7 +146,7 @@ mod imp {
         static NAV_ATTACHED: RefCell<HashMap<usize, Vec<(usize, u64)>>> = RefCell::new(HashMap::new());
         static NAV_OWNERS: RefCell<HashMap<u64, usize>> = RefCell::new(HashMap::new());
         static NAV_PUSHED: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
-        /// Keys whose NavDestination already disappeared (`nav_popped`) while the page is
+        /// Keys whose `NavDestination` already disappeared (`nav_popped`) while the page is
         /// still mounted; its Remove must not touch the torn-down ArkTS content.
         static NAV_POPPED_KEYS: RefCell<std::collections::HashSet<u64>> =
             RefCell::new(std::collections::HashSet::new());
@@ -159,7 +159,7 @@ mod imp {
         /// Rust's order of pushed page keys: what a `NavPatch::Popped` pops, so the pop
         /// handler knows which key it retired (ArkTS only reports keys on disappear).
         static NAV_STACK: RefCell<HashMap<usize, Vec<u64>>> = RefCell::new(HashMap::new());
-        /// NAV_PAGE node ptr → day NodeId (recorded at realize; consumed by insert/push).
+        /// `NAV_PAGE` node ptr → day `NodeId` (recorded at realize; consumed by insert/push).
         static NAV_PAGE_IDS: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
         /// The page search field (docs/search.md) as each navigation host last drew it, by the
         /// host's day id: `(page, prompt, text)`, `page` the destination key it rides, -1 for the
@@ -168,17 +168,17 @@ mod imp {
         static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
         /// The window root Stack + content size, set by [`init`] before `run`.
         static ROOT: RefCell<Option<(AHandle, Size)>> = const { RefCell::new(None) };
-        /// Dark mode (docs/localization + theming): resolved once at init. DAY_THEME (the CI
-        /// forced theme) wins, else DAY_ARKUI_DARK (the system color mode the ArkTS host reports
-        /// via setEnv before start()). ArkUI's C-API nodes do not re-theme hardcoded colors, so
+        /// Dark mode (docs/localization + theming): resolved once at init. `DAY_THEME` (the CI
+        /// forced theme) wins, else `DAY_ARKUI_DARK` (the system color mode the ArkTS host reports
+        /// via setEnv before `start()`). ArkUI's C-API nodes do not re-theme hardcoded colors, so
         /// every neutral day-toolkit-arkui paint branches on this flag.
         static IS_DARK: Cell<bool> = const { Cell::new(false) };
-        /// Slider NodeId → (min, max), so ArkUI's 0..100 maps back to day's range. Keyed by the
+        /// Slider `NodeId` → (min, max), so ArkUI's 0..100 maps back to day's range. Keyed by the
         /// id, not the node pointer, because the change event carries only the id: a
         /// pointer-keyed map missed there, and every drag landed in the fallback 0..1.
         static SLIDER_RANGE: RefCell<HashMap<u64, (f64, f64)>> = RefCell::new(HashMap::new());
-        /// ArkTS-built piece nodes (docs/extending.md): wrapper Stack ptr → (day NodeId, the
-        /// ArkTS FrameNode inside it). Release detaches the FrameNode, sends the ArkTS side its
+        /// ArkTS-built piece nodes (docs/extending.md): wrapper Stack ptr → (day `NodeId`, the
+        /// ArkTS `FrameNode` inside it). Release detaches the `FrameNode`, sends the ArkTS side its
         /// disposal (ArkTS owns that node), and disposes only the native wrapper.
         static PIECE_NODES: RefCell<HashMap<usize, (u64, usize)>> = RefCell::new(HashMap::new());
         /// ArkTS picker size by wrapper: Some(chrome) is a menu, None is a segmented row.
@@ -201,29 +201,29 @@ mod imp {
         // (docs/textarea.md).
         static TEXTAREA_LINES: RefCell<HashMap<usize, (u32, u32, f64)>> =
             RefCell::new(HashMap::new());
-        /// A NAV_MENU row's synthetic click id → (menu node, row index). A tap on a menu row is a
-        /// plain NODE_ON_CLICK, so we register it against a fresh synthetic id and translate the
+        /// A `NAV_MENU` row's synthetic click id → (menu node, row index). A tap on a menu row is a
+        /// plain `NODE_ON_CLICK`, so we register it against a fresh synthetic id and translate the
         /// click back into `SelectionChanged(index)` against the menu host (day-toolkit-material does the
         /// same with a per-row listener). See [`on_event`].
         static MENU_ROWS: RefCell<HashMap<u64, (NodeId, i64)>> = RefCell::new(HashMap::new());
-        /// NAV_MENU scroll node ptr → its day NodeId, so `NavMenuPatch::Items` (which only gets
+        /// `NAV_MENU` scroll node ptr → its day `NodeId`, so `NavMenuPatch::Items` (which only gets
         /// the handle) can rebuild the rows against the right menu id, and `release` can purge
         /// the menu's synthetic-row entries from [`MENU_ROWS`].
         static NAV_MENU_IDS: RefCell<HashMap<usize, NodeId>> = RefCell::new(HashMap::new());
-        /// Monotonic synthetic-id counter for menu rows (kept out of day's NodeId space by using the
-        /// high bit, which day-core never allocates).
+        /// Monotonic synthetic-id counter for menu rows (kept out of day's `NodeId` space by using
+        /// the high bit, which day-core never allocates).
         static SYNTH: Cell<u64> = const { Cell::new(1u64 << 63) };
-        /// List host node ptr → its day NodeId, so `attach_list` (which only gets the handle) can
+        /// List host node ptr → its day `NodeId`, so `attach_list` (which only gets the handle) can
         /// key the source by the id the native adapter callbacks report.
         static LIST_NODE: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
-        /// List host NodeId → its injected row-pull source (docs/list.md).
+        /// List host `NodeId` → its injected row-pull source (docs/list.md).
         /// Programmatic selection per list (docs/list.md `ListPatch::Selected`): the list
         /// module paints from this at bind and on a sync (`list::paint_selection`).
         static LIST_SELECTED: RefCell<HashMap<u64, std::collections::BTreeSet<usize>>> =
             RefCell::new(HashMap::new());
         /// Lists with a posted reload not yet run (see the Reload arm): one data change often
         /// fires several watches (shape + expansion + selection), and back-to-back
-        /// ReloadAllItems bursts dropped adapter ADDs, so coalesce to one per drain.
+        /// `ReloadAllItems` bursts dropped adapter ADDs, so coalesce to one per drain.
         static LIST_RELOAD_PENDING: RefCell<std::collections::HashSet<usize>> =
             RefCell::new(std::collections::HashSet::new());
         /// Control/label handle → day node, for echo cells and rebuilt link spans (a patch
@@ -248,13 +248,14 @@ mod imp {
         static TOGGLE_GATE: RefCell<HashMap<u64, ToggleGate>> = RefCell::new(HashMap::new());
         static LIST_SOURCES: RefCell<HashMap<u64, day_spec::ListSource>> =
             RefCell::new(HashMap::new());
-        /// Node ids with a Tap gesture (docs/shapes.md): a NODE_ON_CLICK on these emits `Event::Tap`
-        /// (not `Event::Pressed`), which is how a canvas/shape `.on_tap` (e.g. day-piece-rating's
-        /// stars) receives taps on ArkUI. See [`Toolkit::enable_gesture`] + [`on_event`].
+        /// Node ids with a Tap gesture (docs/shapes.md): a `NODE_ON_CLICK` on these emits
+        /// `Event::Tap` (not `Event::Pressed`), which is how a canvas/shape `.on_tap` (e.g.
+        /// day-piece-rating's stars) receives taps on ArkUI. See [`Toolkit::enable_gesture`] +
+        /// [`on_event`].
         static TAP_NODES: RefCell<std::collections::HashSet<u64>> =
             RefCell::new(std::collections::HashSet::new());
         /// Tap-node handle ptr → its node id, so `release` (which only gets the handle) can drop the
-        /// matching TAP_NODES entry (else a recycling list would grow the set unbounded).
+        /// matching `TAP_NODES` entry (else a recycling list would grow the set unbounded).
         static TAP_HANDLES: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
         /// Each label's paragraph attributes and whether it wraps, kept so a font change can
         /// recompute the spacing and line height it scales (`apply_paragraph`).
@@ -267,7 +268,7 @@ mod imp {
         /// handle ptr. The NDK has no menu to bind, so a press reports `Event::ContextMenu` at the
         /// button's bottom-leading corner and day-pieces presents the composed menu there.
         static MENU_BUTTONS: RefCell<HashMap<u64, usize>> = RefCell::new(HashMap::new());
-        /// Fullscreen covers (docs/cover.md): handle ptr → day NodeId. A cover's frame is
+        /// Fullscreen covers (docs/cover.md): handle ptr → day `NodeId`. A cover's frame is
         /// native-owned (full window while presented), so `set_frame` skips these.
         static COVER_NODES: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
         /// Covers presented as half sheets (`CoverProps::half`, docs/cover.md): the bottom
@@ -278,7 +279,7 @@ mod imp {
         /// layer while presented). Presenting re-homes it, so removals must target this.
         static COVER_PARENTS: RefCell<HashMap<usize, usize>> = RefCell::new(HashMap::new());
         /// Covers currently presented (topped on the cover layer). Separate from
-        /// COVER_PARENTS, which records the parked tree slot; on the cover-fallback
+        /// `COVER_PARENTS`, which records the parked tree slot; on the cover-fallback
         /// tier (docs/windows.md) that slot is the root itself, so parent-comparison cannot
         /// stand in for presented-ness.
         static COVER_PRESENTED: RefCell<std::collections::HashSet<usize>> =
@@ -286,7 +287,7 @@ mod imp {
         /// The root-page Stack + its size, kept for the app's lifetime (unlike [`ROOT`],
         /// which `run` consumes).
         static ROOT_KEEP: Cell<Option<(usize, f64, f64)>> = const { Cell::new(None) };
-        /// Separate host slot above ArkTS Navigation; the root page is below NavDestinations.
+        /// Separate host slot above ArkTS Navigation; the root page is below `NavDestinations`.
         static COVER_ROOT: Cell<Option<(usize, f64, f64)>> = const { Cell::new(None) };
         /// Whether day-core armed the system back for the app's handlers
         /// ([`Toolkit::set_system_back`]): the entry page's `onBackPress` consumes the back.
@@ -325,7 +326,7 @@ mod imp {
         static MENU_SUITE: RefCell<HashMap<u64, usize>> = RefCell::new(HashMap::new());
 
         /// Secondary window roots (docs/windows.md): (day node, the window's Stack node
-        /// pointer): the multiton DayWindowAbility instances' content.
+        /// pointer): the multiton `DayWindowAbility` instances' content.
         static SECONDARY: RefCell<Vec<(u64, usize)>> = const { RefCell::new(Vec::new()) };
         /// Each window's display state as the ArkTS host last reported it, keyed by the node its
         /// `WindowStateChanged` goes to (`WINDOW_NODE` for the primary): what a declined

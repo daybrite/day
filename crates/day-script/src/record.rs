@@ -338,7 +338,7 @@ impl Recorder {
 day_reactive::tls_group! {
     static REC: RefCell<Recorder> = RefCell::new(Recorder::default());
     /// The reactive on/off flag a UI binds to (label/style). Lazily created in the root scope so it
-    /// survives the page that first reads it (Signal::global, docs/reactivity.md).
+    /// survives the page that first reads it (`Signal::global`, docs/reactivity.md).
     static FLAG: OnceCell<Signal<bool>> = const { OnceCell::new() };
     /// A counter bumped on every recorded/cleared step (see [`version`]).
     static VERSION: OnceCell<Signal<u64>> = const { OnceCell::new() };

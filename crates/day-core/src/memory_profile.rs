@@ -32,7 +32,7 @@ impl Stats {
             "Memory profile: min {} MB, max {} MB, avg {} MB, end {} MB ({} samples; 1s interval)",
             mb(self.min.map(|b| b as f64)),
             mb(self.max.map(|b| b as f64)),
-            mb((self.count > 0).then(|| self.total as f64 / self.count as f64)),
+            mb((self.count > 0).then_some(self.total as f64 / self.count as f64)),
             mb(self.end.map(|b| b as f64)),
             self.count
         )

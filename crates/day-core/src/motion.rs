@@ -2218,7 +2218,7 @@ mod tests {
         let heard = Rc::new(Cell::new(None));
         let h = heard.clone();
         playing.on_end(move |outcome| h.set(Some(outcome)));
-        let mut task = Box::pin(playing.clone());
+        let mut task = std::pin::pin!(playing.clone());
         let waker = std::task::Waker::noop();
         let mut cx = Context::from_waker(waker);
         assert!(task.as_mut().poll(&mut cx).is_pending());

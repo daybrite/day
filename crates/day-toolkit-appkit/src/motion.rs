@@ -219,7 +219,7 @@ pub(super) fn progress(from: &Geo, to: &Geo, now: &Geo) -> Option<f64> {
     let (a, b, n, weight) = parts
         .into_iter()
         .max_by(|x, y| ((x.1 - x.0).abs() * x.3).total_cmp(&((y.1 - y.0).abs() * y.3)))?;
-    ((b - a).abs() * weight > 0.01).then(|| (n - a) / (b - a))
+    ((b - a).abs() * weight > 0.01).then_some((n - a) / (b - a))
 }
 
 /// `to`'s rotation unwound so that the run turns by Day's own difference in degrees (a turn

@@ -93,7 +93,7 @@ day_reactive::tls_slots! {
         RefCell::new(HashMap::new());
     /// `measure_label`'s reusable text node (see there).
     static PROBE: Cell<Handle> = const { Cell::new(ptr::null_mut()) };
-    /// The capsule around one line of button text: (pad_w, pad_h, min_h), calibrated once.
+    /// The capsule around one line of button text: (`pad_w`, `pad_h`, `min_h`), calibrated once.
     static BUTTON_CHROME: Cell<Option<(f64, f64, f64)>> = const { Cell::new(None) };
     /// Each styled Text's SPAN children, in order (docs/text-runs.md). ArkUI takes a span
     /// through `addChild` but never hands it back: on OpenHarmony 6.1 (API 18)
@@ -101,7 +101,7 @@ day_reactive::tls_slots! {
     /// while the spans render. So the backend keeps the handles it attached. Clearing a label's
     /// runs reaches the old spans through this list (a child walk found none, so a changed run
     /// list stacked its spans after the old ones), and `native_text` reads each span's own
-    /// NODE_SPAN_CONTENT through it.
+    /// `NODE_SPAN_CONTENT` through it.
     static LABEL_SPANS: RefCell<HashMap<usize, Vec<Handle>>> = RefCell::new(HashMap::new());
     /// Native span handle -> owning Day label and original link target.
     static SPAN_LINKS: RefCell<HashMap<usize, (u64, String)>> = RefCell::new(HashMap::new());

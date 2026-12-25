@@ -893,6 +893,8 @@ jobs:
               fi
               ;;
             android-material)
+              # The runner's PATH has no adb, and the probe runs it by name as well.
+              PATH="$ANDROID_HOME/platform-tools:$PATH"
               avd=$(adb -s "$ANDROID_SERIAL" shell getprop ro.boot.qemu.avd_name | tr -d '\r')
               if [[ "$avd" != *tablet* ]]; then
                 python3 "$probe" android --device "$ANDROID_SERIAL" --output "$output"

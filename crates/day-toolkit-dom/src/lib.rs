@@ -1142,7 +1142,7 @@ thread_local! {
     /// cover), so this only says it may.
     static COVER_SHEET: RefCell<std::collections::HashSet<u32>> = RefCell::new(std::collections::HashSet::default());
     static NAV_STATE: RefCell<HashMap<u32, NavState>> = RefCell::new(HashMap::new());
-    /// NAV_PAGE element → is-sidebar, recorded at realize for the nav `insert`.
+    /// `NAV_PAGE` element → is-sidebar, recorded at realize for the nav `insert`.
     static PAGE_SIDEBAR: RefCell<HashMap<u32, bool>> = RefCell::new(HashMap::new());
     static LISTS: RefCell<HashMap<u32, ListEntry>> = RefCell::new(HashMap::new());
     /// List cell element → (list host element, row index) for selection clicks.
@@ -1160,7 +1160,7 @@ thread_local! {
     static APPEARANCE: Cell<(Option<bool>, Option<bool>)> = const { Cell::new((None, None)) };
     /// The latest viewport size (updated on resize, seeded at launch). A `cover` fills the
     /// viewport (`position:fixed; inset:0`), so presenting it seeds its frame from here
-    /// SYNCHRONOUSLY — without waiting for the async ResizeObserver, whose gap otherwise leaves
+    /// SYNCHRONOUSLY — without waiting for the async `ResizeObserver`, whose gap otherwise leaves
     /// RTL content laid out at width 0 (i.e. off-screen to the left) until the observer fires
     /// (docs/cover.md).
     static LAST_VIEWPORT: Cell<Size> = const { Cell::new(Size::new(0.0, 0.0)) };
@@ -2152,7 +2152,7 @@ thread_local! {
     ///
     /// Every other backend exposes this seam as a `linkme` distributed slice populated at link
     /// time. **That mechanism does not exist on wasm** — `#[distributed_slice]` fails to compile
-    /// for `wasm32-unknown-unknown` with "distributed_slice is not implemented for this platform"
+    /// for `wasm32-unknown-unknown` with "`distributed_slice` is not implemented for this platform"
     /// (checked against linkme 0.3.37) — so web-dom registers at RUNTIME instead, and a piece
     /// self-registers the first time its constructor runs. That happens before its node is
     /// realized, so the renderer is always in place by the time it is needed.
