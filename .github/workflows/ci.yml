@@ -898,6 +898,11 @@ jobs:
               avd=$(adb -s "$ANDROID_SERIAL" shell getprop ro.boot.qemu.avd_name | tr -d '\r')
               if [[ "$avd" != *tablet* ]]; then
                 python3 "$probe" android --device "$ANDROID_SERIAL" --output "$output"
+                # The probe installed the package the build step signed. By now the runner has
+                # a ~/.config/.android, so the Android Gradle plugin signs the script run's
+                # package with the debug key it keeps there, and Android refuses an update
+                # signed with another key.
+                adb -s "$ANDROID_SERIAL" uninstall dev.daybrite.conformance
               fi
               ;;
           esac
