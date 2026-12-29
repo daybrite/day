@@ -5655,9 +5655,9 @@ impl ListEntry {
 
     /// Whether this list still owes the app its viewport report (`Toolkit::ui_idle`, docs/list.md
     /// "Visible rows"): it is shown, and row changes wait for their flush or a move waits for the
-    /// frame that lays it out. Until then the app reads the rows the list showed before, and a
-    /// list that never reported counts as at its end (`follow_end`). A frame is asked for, so
-    /// the report goes out at the next one.
+    /// frame that lays it out, a list's very first frame included. Until then the app reads the
+    /// rows the list showed before, and a list that never reported counts as at its end
+    /// (`follow_end`). A frame is asked for, so the report goes out at the next one.
     fn viewport_owed(&self) -> bool {
         let reports = self
             .source
@@ -5672,8 +5672,7 @@ impl ListEntry {
         }
         let owed = self.viewport_due.get()
             && self.missed.get() < Self::MISSED_FRAMES
-            && self.model.n_items() > 0
-            && self.sw.vadjustment().page_size() > 0.0;
+            && self.model.n_items() > 0;
         if owed {
             self.listview.queue_draw();
         }
