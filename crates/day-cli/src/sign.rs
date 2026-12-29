@@ -371,17 +371,7 @@ pub(crate) fn android_launch_apk(artifact: &Path) -> Result<PathBuf, String> {
 /// the installed app without uninstalling it and losing its data. Distribution packaging
 /// still owns its separate release/shared-dev key policy.
 fn android_debug_keys() -> Result<AndroidKeys, String> {
-    let directory = if let Some(dir) = std::env::var_os("ANDROID_USER_HOME") {
-        PathBuf::from(dir)
-    } else {
-        PathBuf::from(
-            std::env::var_os("ANDROID_SDK_HOME")
-                .or_else(|| std::env::var_os("HOME"))
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound).to_string())?,
-        )
-        .join(".android")
-    };
+    let directory = android_prefs_dir()?;
     let keys = AndroidKeys {
         keystore: directory.join("debug.keystore"),
         key_alias: "androiddebugkey".into(),
@@ -418,6 +408,56 @@ fn android_debug_keys() -> Result<AndroidKeys, String> {
         )?;
     }
     Ok(keys)
+}
+
+/// The folder the Android Gradle plugin signs debug builds from, found in the plugin's own
+/// order (`com.android.prefs.AbstractAndroidLocations`, read from 9.5.3 and checked against
+/// its `signingReport`), so the launch copy and a Gradle debug build carry one signature.
+///
+/// `ANDROID_USER_HOME` names the folder itself. `ANDROID_PREFS_ROOT`, `ANDROID_SDK_HOME` and
+/// `TEST_TMPDIR` name its parent, and count only when they name a directory. Then comes
+/// `$XDG_CONFIG_HOME/.android`, but only once it holds a file: a Linux CI image sets
+/// `XDG_CONFIG_HOME` and the SDK tools fill that folder when they create an emulator, so the
+/// plugin signs from `~/.android` before that and from a new key in that folder after. The
+/// home directory's `.android` is last.
+fn android_prefs_dir() -> Result<PathBuf, String> {
+    let named = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(folder) = named("ANDROID_USER_HOME") {
+        return Ok(folder);
+    }
+    let parent = ["ANDROID_PREFS_ROOT", "ANDROID_SDK_HOME", "TEST_TMPDIR"]
+        .into_iter()
+        .find_map(|name| named(name).filter(|dir| dir.is_dir()));
+    if let Some(parent) = parent {
+        return Ok(parent.join(".android"));
+    }
+    if let Some(shared) = named("XDG_CONFIG_HOME").map(|dir| dir.join(".android"))
+        && holds_a_file(&shared)
+    {
+        return Ok(shared);
+    }
+    named("HOME")
+        .or_else(|| named("USERPROFILE"))
+        .map(|home| home.join(".android"))
+        .ok_or_else(|| {
+            "no folder for the Android debug keystore: set ANDROID_USER_HOME or HOME".to_string()
+        })
+}
+
+/// Whether `dir` holds a regular file at any depth, the plugin's test for a folder in use.
+fn holds_a_file(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| match entry.file_type() {
+        Ok(kind) if kind.is_dir() => holds_a_file(&entry.path()),
+        Ok(_) => entry.path().is_file(),
+        Err(_) => false,
+    })
 }
 
 /// What `apply` signed, for the report.
@@ -2294,6 +2334,19 @@ mod apply_tests {
         let appex = crate::extensions::embedded(&root);
         assert!(appex.iter().any(|p| p.ends_with("PlugIns/Share.appex")));
         assert!(appex.iter().any(|p| p.ends_with("Extensions/Market.appex")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_is_in_use_once_a_file_sits_anywhere_inside_it() {
+        // Depth does not matter: an emulator's settings sit under `.android/avd`.
+        let root = std::env::temp_dir().join(format!("day-sign-prefs-{}", std::process::id()));
+        let avd = root.join(".android/avd");
+        std::fs::create_dir_all(&avd).expect("temp folder");
+        assert!(!holds_a_file(&root));
+        assert!(!holds_a_file(&root.join("missing")));
+        std::fs::write(avd.join("phone.ini"), b"").expect("temp folder");
+        assert!(holds_a_file(&root));
         let _ = std::fs::remove_dir_all(&root);
     }
 

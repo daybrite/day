@@ -6335,7 +6335,7 @@ mod imp {
                     let mut layout_insets = insets;
                     if self.ivars().immersive {
                         layout_insets.top = 0.0;
-                        if leaf == ContentLeaf::Scroll
+                        if matches!(leaf, ContentLeaf::Scroll | ContentLeaf::InsetAwareScroll)
                             && let Some(scroll) = content.as_ref().and_then(|c| first_content_scroll(c, 12))
                         {
                             {
@@ -6354,6 +6354,13 @@ mod imp {
                                 }
                             }
                         }
+                    }
+                    if matches!(leaf, ContentLeaf::Navigation | ContentLeaf::InsetAwareScroll)
+                        && let Some(window) = self.window()
+                    {
+                        let edges = window.safeAreaInsets();
+                        layout_insets.left = crate::metrics::page_side_inset(insets.left, edges.left);
+                        layout_insets.right = crate::metrics::page_side_inset(insets.right, edges.right);
                     }
                     let frame = content_frame(bounds, layout_insets, leaf);
                     if let Some(content) = content {
@@ -6416,12 +6423,13 @@ mod imp {
     enum ContentLeaf {
         Plain,
         Scroll,
+        InsetAwareScroll,
         Navigation,
     }
 
     /// Scroll views absorb top and bottom bars through UIKit's adjusted content inset.
-    /// A nested controller passes those bars to its pages. Both still need to clear
-    /// the sides of their column, including the space its enclosing toolbar occupies.
+    /// A nested controller passes those bars to its pages. The caller supplies
+    /// the side insets the content cannot handle itself.
     fn content_frame(bounds: CGRect, insets: UIEdgeInsets, leaf: ContentLeaf) -> CGRect {
         let (top, bottom) = if leaf == ContentLeaf::Plain {
             (insets.top, insets.bottom)
@@ -6461,6 +6469,14 @@ mod imp {
             });
             if hosted {
                 return ContentLeaf::Navigation;
+            }
+            // UITableView insets the cells, and WebKit handles the viewport and
+            // exposes its safe area to pages with viewport-fit=cover. WebKit is optional.
+            if child.downcast_ref::<objc2_ui_kit::UITableView>().is_some()
+                || objc2::runtime::AnyClass::get(c"WKWebView")
+                    .is_some_and(|class| child.isKindOfClass(class))
+            {
+                return ContentLeaf::InsetAwareScroll;
             }
             match child.downcast::<UIScrollView>() {
                 Ok(_) => return ContentLeaf::Scroll,
@@ -9171,10 +9187,10 @@ mod imp {
                     ensure_hinge_interaction(self);
                     let bounds = self.bounds();
                     let insets = self.safeAreaInsets();
-                    // Only the window's navigation host owns the display edge. A nested
-                    // host stays within its column, where UIKit can show its own tab bar.
+                    // Navigation hosts, tables and web views handle the display edges
+                    // themselves. Nested pages also check for column obstructions.
                     let inner = match content_leaf(self) {
-                        ContentLeaf::Navigation => bounds,
+                        ContentLeaf::Navigation | ContentLeaf::InsetAwareScroll => bounds,
                         leaf => content_frame(bounds, insets, leaf),
                     };
                     #[expect(
@@ -20508,6 +20524,9 @@ mod imp {
                 return self.metrics().list_row;
             };
             let sides = table.layoutMargins();
+            // UIKit has already narrowed each cell's content view by the safe
+            // area. Only the margin inside that view belongs to the Day row.
+            let safe = table.safeAreaInsets();
             let mut row = self.metrics().list_row;
             let (vertical, height) = measured_row();
             row.insets.top = vertical;
@@ -20523,8 +20542,10 @@ mod imp {
             } else {
                 0.0
             };
-            row.insets.leading = sides.left.max(row.insets.leading).max(inset);
-            row.insets.trailing = sides.right.max(row.insets.trailing).max(inset);
+            row.insets.leading = (sides.left - safe.left).max(row.insets.leading).max(inset);
+            row.insets.trailing = (sides.right - safe.right)
+                .max(row.insets.trailing)
+                .max(inset);
             row
         }
 

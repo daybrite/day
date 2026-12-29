@@ -2738,6 +2738,15 @@ void day_xaml_scroll_offset(void* sv, double* out_x, double* out_y) {
         *out_y = s.VerticalOffset();
     }
 }
+// Where the last ChangeView `day_xaml_scroll_to_rect` made is taking a viewer, until the
+// viewer next reports a view change. ChangeView takes effect on a later tick, and until then
+// the viewer reports the offsets it had. A viewer has an entry from its first such scroll on.
+struct DayScrollHeading {
+    bool pending = false;
+    double x = 0, y = 0;
+};
+static std::map<void*, DayScrollHeading> g_scroll_headings;
+
 void day_xaml_scroll_to_rect(void* sv, double x, double y, double w, double h, int animated) {
     // Reveal the minimum on each axis, including the physical right edge of an RTL strip.
     auto s = elem(sv).try_as<WUXC::ScrollViewer>();
@@ -2753,10 +2762,26 @@ void day_xaml_scroll_to_rect(void* sv, double x, double y, double w, double h, i
         if (start + size > off + viewport) return start + size - viewport;
         return off;
     };
-    double left = s.HorizontalOffset(), top = s.VerticalOffset();
+    // Measure from where the view is going. A second scroll in the turn of the first would
+    // otherwise be measured against the offsets the first is about to leave: a target equal
+    // to those looks revealed already, nothing is asked for, and the first scroll lands.
+    auto going = g_scroll_headings.find(sv);
+    const bool pending = going != g_scroll_headings.end() && going->second.pending;
+    const double left = pending ? going->second.x : s.HorizontalOffset();
+    const double top = pending ? going->second.y : s.VerticalOffset();
     double tx = reveal(x, w, left, s.ViewportWidth());
     double ty = reveal(y, h, top, s.ViewportHeight());
-    if (tx != left || ty != top) s.ChangeView(tx, ty, nullptr, animated == 0);
+    if (tx == left && ty == top) return;
+    if (!s.ChangeView(tx, ty, nullptr, animated == 0)) return;
+    if (going == g_scroll_headings.end()) {
+        going = g_scroll_headings.emplace(sv, DayScrollHeading{}).first;
+        s.ViewChanged([sv](WF::IInspectable const&,
+                           WUXC::ScrollViewerViewChangedEventArgs const&) {
+            const auto landed = g_scroll_headings.find(sv);
+            if (landed != g_scroll_headings.end()) landed->second.pending = false;
+        });
+    }
+    going->second = {true, tx, ty};
     // KNOWN GAP — a screenshot taken in the SAME dayscript request as this scroll, with no step
     // between, captures the PREVIOUS scroll position (the walkthrough's `controls-pickers` shot
     // is the standing example). A ScrollViewer moves its content with a compositor
@@ -4232,6 +4257,7 @@ void day_xaml_delete(void* h) {
 #endif
     g_clip_geometry.erase(h);
     g_scroll_states.erase(h);
+    g_scroll_headings.erase(h);
     g_line_multiple.erase(h);
     g_label_wraps.erase(h);
     g_surfaces.erase(h);

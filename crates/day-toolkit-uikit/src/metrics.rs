@@ -5,6 +5,13 @@
 
 use day_spec::{Insets, RowMetrics, ToolkitMetrics};
 
+/// A nested controller, table or web view handles a display edge itself.
+/// A larger inset belongs to the enclosing column (for example a floating
+/// sidebar), so keep the entire obstruction outside the content frame.
+pub(super) fn page_side_inset(page: f64, window: f64) -> f64 {
+    if page <= window { 0.0 } else { page }
+}
+
 pub(super) const TOUCH_TARGET: f64 = 44.0;
 pub(super) const CELL: RowMetrics = RowMetrics {
     insets: Insets::symmetric(16.0, 11.0),
@@ -105,6 +112,16 @@ pub(super) fn default_size(style: &objc2_ui_kit::UIFontTextStyle) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_edge_is_handled_once_but_sidebar_still_clears() {
+        // The Duo's outer screen reports the same trailing safe area on the
+        // window and the tab page. Its navigation controller must see all 466 pt.
+        assert_eq!(466.0 - page_side_inset(84.0, 84.0), 466.0);
+        assert_eq!(page_side_inset(0.0, 84.0), 0.0);
+        assert_eq!(page_side_inset(330.0, 0.0), 330.0);
+        assert_eq!(page_side_inset(330.0, 84.0), 330.0);
+    }
 
     #[test]
     fn system_generation_changes_grouped_shape_and_switch_height() {

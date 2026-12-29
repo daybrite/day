@@ -77,6 +77,7 @@ case "$1" in
     [ "$DAY_SIGN_STORE_PASS" = android ] || exit 1
     [ "$DAY_SIGN_KEY_PASS" = android ] || exit 1
     [ "$4" = --ks-key-alias ] && [ "$5" = androiddebugkey ] || exit 1
+    [ -z "$KEYSTORE_SEEN" ] || printf '%s' "$3" > "$KEYSTORE_SEEN"
     printf '\nsigned fixture\n' >> "$last" ;;
   verify)
     [ -z "$FAIL_VERIFY" ] || exit 1
@@ -228,6 +229,93 @@ esac
         assert_eq!(
             std::fs::read_to_string(&signing_props).unwrap(),
             "synthetic signing config: leave untouched"
+        );
+    }
+
+    // The launch copy takes its key from the folder the Android Gradle plugin signs a debug
+    // build from, so the two can replace each other on a device. The order is the plugin's.
+    let home = root.join("home");
+    let sdk_home = root.join("sdk-home");
+    let in_use = root.join("xdg-in-use");
+    let unused = root.join("xdg-unused");
+    let missing = root.join("no-such-folder");
+    for folder in [&home, &sdk_home, &in_use] {
+        std::fs::create_dir_all(folder.join(".android")).unwrap();
+        std::fs::write(
+            folder.join(".android/debug.keystore"),
+            "synthetic debug key",
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(unused.join(".android/avd")).unwrap();
+    let seen = root.join("keystore-seen");
+    for (variables, expected) in [
+        // The named folder wins over everything else.
+        (
+            vec![
+                ("ANDROID_USER_HOME", &android_user),
+                ("ANDROID_SDK_HOME", &sdk_home),
+                ("XDG_CONFIG_HOME", &in_use),
+            ],
+            android_user.clone(),
+        ),
+        // The older variable names the folder's parent.
+        (
+            vec![
+                ("ANDROID_SDK_HOME", &sdk_home),
+                ("XDG_CONFIG_HOME", &in_use),
+            ],
+            sdk_home.join(".android"),
+        ),
+        // It is ignored when it names no directory, and a config folder in use comes next.
+        (
+            vec![("ANDROID_SDK_HOME", &missing), ("XDG_CONFIG_HOME", &in_use)],
+            in_use.join(".android"),
+        ),
+        // A config folder holding no file is not in use yet: the home folder still signs.
+        (vec![("XDG_CONFIG_HOME", &unused)], home.join(".android")),
+    ] {
+        std::fs::write(&unsigned, "keystore fixture").unwrap();
+        let _ = std::fs::remove_file(&seen);
+        let output = Command::new(env!("CARGO_BIN_EXE_day"))
+            .arg("--project")
+            .arg(root)
+            .args([
+                "launch",
+                "-t",
+                "android-material",
+                "--profile",
+                "release",
+                "--skip-build",
+                "--detach",
+            ])
+            .env("ANDROID_HOME", root.join("sdk"))
+            .env("ANDROID_SERIAL", "identity-device")
+            .env("ADB_CALLS", root.join("adb-calls"))
+            .env("EXPECTED_APP_ID", "dev.example.base")
+            .env("DAY_NO_UPDATE_CHECK", "1")
+            .env("KEYSTORE_SEEN", &seen)
+            .env("HOME", &home)
+            .env_remove("DAY_FLAVOR")
+            .env_remove("FAIL_VERIFY")
+            .env_remove("ANDROID_USER_HOME")
+            .env_remove("ANDROID_PREFS_ROOT")
+            .env_remove("ANDROID_SDK_HOME")
+            .env_remove("TEST_TMPDIR")
+            .env_remove("XDG_CONFIG_HOME")
+            .envs(variables.iter().copied())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{variables:?}: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&seen).unwrap(),
+            expected.join("debug.keystore").to_str().unwrap(),
+            "{variables:?}"
         );
     }
 }

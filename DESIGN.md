@@ -2140,16 +2140,19 @@ changes all three values and the text scale from inside a callback.
 > **not implemented** — no app has needed to read the values directly yet. The policy below
 > remains the design of record for when one does. **UIKit safe-area layout.**
 > A window-level navigation, split or tab controller fills the window.
-> UIKit positions its bars and passes the remaining safe area to each page. A nested controller
-> clears the sides of its enclosing column. The window-level controller reaches the edge,
-> so UIKit can move eligible toolbar and tab
-> items to the side on iPhone Duo. In a split view the detail column can use that edge.
+> UIKit positions its bars and passes the remaining safe area to each page. A nested navigation
+> controller, table or web view extends to the display edge when the page reports the window's
+> side inset. This lets UIKit place bars on the side of iPhone Duo without each nested page
+> subtracting the same space. UIKit insets table cells, so Day applies only the remaining
+> margin inside the cell. WebKit handles the viewport, and pages using `viewport-fit=cover`
+> must protect their own text and controls with CSS safe-area insets.
 > A scroll view fills its page vertically and uses UIKit’s adjusted content insets to clear
 > the bars. While a page hosts navigation search, its controller extends under the opaque
 > navigation bar. UIKit therefore includes the expanded search field in the top inset on
 > the first presentation, including for inline titles. Removing the field restores the
-> page’s previous layout setting. The scroll view’s frame respects side insets, including
-> an overlapping iPad sidebar. A form or canvas stays inside all four safe-area edges.
+> page’s previous layout setting. A side inset larger than the window's, such as an
+> overlapping iPad sidebar, still narrows the page. Other scroll views clear both side
+> insets. A form or canvas stays inside all four safe-area edges.
 > The window and its pages apply these rules
 > again when their content changes (`content_leaf`, `reask_content_frame`).
 >
@@ -6238,10 +6241,12 @@ using the same alignment, signing, and verification pipeline as `day sign apply`
 regenerated for each launch (including `--skip-build`) and shared across the selected devices.
 Already signed debug/release outputs retain their signatures. The unsigned build artifact and
 Gradle signing properties stay untouched, so launching cannot change `day pack --no-sign` output.
-The key is `debug.keystore` under `ANDROID_USER_HOME` (default `~/.android`, with the legacy
-`ANDROID_SDK_HOME/.android` override supported), created with the standard Android debug alias
-and passwords if absent. This keeps local debug/release updates compatible without deleting
-app data. Custom debug signing and previously installed distribution signatures still require
+The key is `debug.keystore` in the folder the Android Gradle plugin signs debug builds from,
+found in the plugin's order: `ANDROID_USER_HOME`; else `.android` under `ANDROID_PREFS_ROOT`,
+`ANDROID_SDK_HOME` or `TEST_TMPDIR`, each only when it names a directory; else
+`$XDG_CONFIG_HOME/.android` once that folder holds a file; else `~/.android`. It is created
+with the standard Android debug alias and passwords if absent. This keeps local debug/release
+updates compatible without deleting app data. Custom debug signing and previously installed distribution signatures still require
 matching keys. This development signature is for local installation, not distribution.
 Regression coverage: `crates/day-cli/tests/android_identity.rs` checks launch-copy freshness,
 unsigned input preservation, and failure before installation when signature verification fails.
