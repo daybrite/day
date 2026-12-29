@@ -16,10 +16,11 @@ A [`canvas`](https://docs.rs/day-pieces/latest/day_pieces/fn.canvas.html) redraw
 read by its drawing closure changes.
 
 The [`canvas`](https://docs.rs/day-pieces/latest/day_pieces/fn.canvas.html) piece records a display list (a `Vec<DrawOp>`) that each toolkit replays with its
-own native 2-D API: CoreGraphics on Apple, cairo on GTK, [`QPainter`](https://doc.qt.io/qt-6/qpainter.html) on Qt, `android.graphics` on
+own native 2-D API: Core Graphics and [SwiftUI's GPU canvas](#how-apple-platforms-draw) on Apple, cairo on GTK, [`QPainter`](https://doc.qt.io/qt-6/qpainter.html) on Qt, `android.graphics` on
 Android, [`OH_Drawing`](https://github.com/openharmony/docs/blob/master/en/application-dev/reference/apis-arkgraphics2d/capi-drawing.md) on HarmonyOS, Win2D on Windows, and Canvas2D on the web. The closure
 re-records on any tracked read and on `FrameChanged`, and replay is equality-gated, so a canvas
-that draws the same list twice costs nothing the second time.
+that draws the same list twice costs nothing the second time. A canvas clips its drawing to its
+bounds.
 
 ```rust
 canvas(|d, size| {
@@ -50,12 +51,20 @@ and [localization setup](/docs/how-to/localization).
 | [`stamp(shape, at, paint)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.stamp) | Fill ONE shape at many positions, as one op ([Stamping](#stamping)) |
 | [`stamp_styled(shape, at, paint, style)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.stamp_styled) | The same, stroking each copy |
 | [`clip(shape)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.clip) / [`clipped(shape, f)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.clipped) | Confine what follows to a shape |
+| [`clip_out(&shape)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.clip_out) | Keep what follows out of a shape |
 | [`text(text, at, style)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.text) | One line of text at a point, in a size, color and [font](fonts.md) |
+| [`text_in(text, rect, style)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.text_in) | Text wrapped into a rectangle ([Wrapped text](#wrapped-text)) |
 | [`image(&bitmap, rect)`](https://docs.rs/day-pieces/latest/day_pieces/fn.image.html) / [`image_with_opacity(…)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.image_with_opacity) | A decoded [image](images.md) scaled into a rect — the handle, never bytes |
 | [`image_region(&bitmap, source, rect)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.image_region) / [`image_region_with_opacity(…)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.image_region_with_opacity) | One region of a decoded image, in its pixels, scaled into a rect — a sprite sheet's cell |
+| [`image_tiled(&bitmap, rect, tile)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.image_tiled) | Copies of a decoded image covering a rect ([Tiling](images.md#tiling)) |
+| [`shadowed(shadow, f)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.shadowed) | Cast a shadow from everything `f` draws ([Shadows](#shadows)) |
+| [`blended(mode, f)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.blended) | Combine what `f` draws with what is there ([Blend modes](#blend-modes)) |
+| [`layer(style, f)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.layer) / [`masked(mask, f)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.masked) | Fade, blur, recolor or mask what `f` draws as one picture ([Layers](#layers)) |
 | [`save`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.save) / [`restore`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.restore) / [`concat(affine)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.concat) | Transform and clip state |
 
-`Shape` covers `Rect`, `RoundedRect`, `Ellipse`, `Arc`, `Line`, `Polygon`, and `Path`.
+`Shape` covers `Rect`, `RoundedRect`, `Ellipse`, `Arc`, `Line`, `Polygon`, and `Path`. An arc
+follows the ellipse inscribed in its rectangle, and filling one fills the area between the arc and
+the line that joins its ends.
 
 ## Paths
 
@@ -162,6 +171,14 @@ API. Request round caps explicitly for lines with rounded ends.
 native 2-D context works this way, so there is no "unclip". [`clipped(shape, f)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.clipped) wraps the
 save/clip/restore for you.
 
+A shape clips to what filling it paints, so an arc keeps the area between the curve and the line
+that joins its ends. A line has no inside; it clips to its bounding box.
+
+[`clip_out(&shape)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.clip_out) keeps what
+follows outside a shape, for a spotlight or a label that a grid line should not cross. It narrows
+the clip the same way and ends with the same `restore`. Everything the shape covers by its fill
+rule stays clear, also where a path overlaps itself.
+
 ## Colors
 
 Every color a canvas takes is an `Ink` ([color.md](color.md)):
@@ -174,6 +191,26 @@ nothing. For arithmetic on a color (a tint mixed from a role), resolve it yourse
 [`day::resolve(ink)`](https://docs.rs/day-core/latest/day_core/fn.resolve.html), which is tracked the same way.
 [`TextStyle::color`](https://docs.rs/day-pieces/latest/day_pieces/struct.TextStyle.html#structfield.color) defaults to
 `SystemColor::Text`, so canvas text is legible in both appearances without a color.
+
+## Repeated gradients
+
+Every gradient can run its colors several times over the same span.
+[`repeated(n)`](https://docs.rs/day-spec/latest/day_spec/struct.LinearGradient.html#method.repeated) starts again at each end, which
+gives stripes and rings; [`mirrored(n)`](https://docs.rs/day-spec/latest/day_spec/struct.LinearGradient.html#method.mirrored) runs there
+and back, which gives waves.
+
+```rust
+// Hazard stripes: two flat colors, twelve times across.
+let stripes = LinearGradient::new(
+    UnitPoint::LEADING,
+    UnitPoint::TRAILING,
+    [(0.0, AMBER), (0.5, AMBER), (0.5, INK), (1.0, INK)],
+)
+.repeated(12);
+```
+
+Stops that begin after `0` or end before `1` leave room at the ends of the span. Every run keeps
+that room, filled with its first and last color.
 
 ## Conic gradients
 
@@ -230,11 +267,53 @@ d.blended(BlendMode::Erase, |d| d.fill(Shape::Ellipse(hole), Color::BLACK));
 | `Overlay` | Multiplies dark backdrops and screens light ones |
 | `Darken`, `Lighten` | The darker or the lighter of the two, per channel |
 | `Add` | Adds the colors, clamped |
+| `ColorDodge`, `ColorBurn` | Brightens or darkens the old drawing by the new color |
+| `HardLight`, `SoftLight` | Multiplies or screens by the new color, strongly or gently |
+| `Difference`, `Exclusion` | The distance between the two colors; `Exclusion` has less contrast |
 | `Erase` | Removes what has been drawn, by the new drawing's alpha |
 
 The backdrop is the canvas's own drawing, never the views behind it: a canvas is its own
 compositing group. `Erase` leaves the canvas transparent, so whatever is behind the canvas view
 shows through the hole. The mode is graphics state, scoped by `save` and `restore`.
+
+## Layers
+
+[`layer(style, f)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.layer) draws `f`
+separately and then places the result on the canvas as one picture:
+
+```rust
+// Two overlapping circles fade together, with no darker patch where they meet.
+d.layer(LayerStyle::opacity(0.5), |d| {
+    d.fill(Shape::Ellipse(left), RED);
+    d.fill(Shape::Ellipse(right), RED);
+});
+```
+
+A [`LayerStyle`](https://docs.rs/day-spec/latest/day_spec/struct.LayerStyle.html) says what happens to the finished picture:
+
+| Field | Effect |
+| --- | --- |
+| `opacity` | Fades the picture |
+| `blur` | Softens it. The measure is a shadow's `blur`: the width of the soft edge in points, whatever the transform |
+| `colors` | Recolors it with a [`ColorMatrix`](https://docs.rs/day-spec/latest/day_spec/struct.ColorMatrix.html): [`grayscale()`](https://docs.rs/day-spec/latest/day_spec/struct.ColorMatrix.html#method.grayscale), [`saturation(s)`](https://docs.rs/day-spec/latest/day_spec/struct.ColorMatrix.html#method.saturation), [`brightness(b)`](https://docs.rs/day-spec/latest/day_spec/struct.ColorMatrix.html#method.brightness), [`contrast(c)`](https://docs.rs/day-spec/latest/day_spec/struct.ColorMatrix.html#method.contrast), [`hue_rotation(angle)`](https://docs.rs/day-spec/latest/day_spec/struct.ColorMatrix.html#method.hue_rotation), `INVERT`, or twenty numbers. [`a.then(b)`](https://docs.rs/day-spec/latest/day_spec/struct.ColorMatrix.html#method.then) chains two |
+| `mask` | Draws nothing, and keeps what is already on the canvas only where the layer is opaque |
+
+The matrix is applied first, then the blur, then the opacity. The shadow and the blend mode in
+force outside apply to the finished picture; inside, drawing starts with neither.
+
+[`masked(mask, f)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.masked) is the
+usual way to use a mask. `f` shows where `mask` drew, by the mask's alpha; its colors do not matter:
+
+```rust
+// A list that fades out toward the bottom.
+d.masked(
+    |m| m.fill(Shape::Rect(all), LinearGradient::vertical(Color::BLACK, Color::CLEAR)),
+    |d| draw_rows(d),
+);
+```
+
+A layer costs an offscreen picture as large as the clip. Clip to the area a small layer needs,
+and set opacity on the color when only one shape fades.
 
 ## Toolkit support
 
@@ -244,22 +323,18 @@ Everything above works on every toolkit except where noted.
 
 | Toolkit | Limitation |
 | --- | --- |
-| **[Web](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom")** | A gradient stroke paints the gradient across the path's interior rather than only the stroked band. Canvas2D has no "convert stroke to path", so there is no region to clip to. It looks correct for thin lines and diverges as the width grows. |
-| **[windows-winui](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui")** | Win2D supports geometric clips, including paths and ellipses, with the same painter for screen and bitmap export. |
-| **[appkit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")**, **[uikit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")** | Solid fills, solid strokes and clips of plain shapes go straight to the Core Graphics context as path calls, the rest through [`NSBezierPath`](https://developer.apple.com/documentation/appkit/nsbezierpath) or `UIBezierPath`. No visual difference; a dense drawing paints several times faster. Where a path object is still used on [AppKit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit"), quadratic segments are elevated to cubics, exactly (`NSBezierPath`'s own quadratic API is [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") 14+). |
-| **[gtk](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk")**, **[arkui](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui")** | Same quadratic elevation, for the same reason: cairo and [`OH_Drawing`](https://github.com/openharmony/docs/blob/master/en/application-dev/reference/apis-arkgraphics2d/capi-drawing.md) have cubics. |
+| **[appkit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")**, **[uikit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")** | Conic gradients are the system's on macOS 14 and iOS 17, and computed per pixel through the shape's clip before that. On screen, macOS blends in the display's color space, so a blended color can differ slightly from its export. Core Graphics' `ColorDodge`, `ColorBurn` and `SoftLight` differ a little from the other toolkits when the new color is translucent. In PDF export `Add` draws as `Normal`, drawing under `Erase` is omitted, and a layer that blurs, recolors, masks or erases becomes an image. |
+| **[android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")** | Shadows are a blurred pass per drawing call (`BlurMaskFilter`); color-bitmap glyphs cast none, and on API 24 to 27 a canvas that sets a shadow renders in a software layer. Blurred layers use the GPU from API 31; before that they are computed on the UI thread, at 35 to 50 ms for a full screen, so avoid animating them there. The platform has the last six blend modes from API 29. Before that `ColorDodge` draws as `Add`, `ColorBurn` as `Darken`, `HardLight` and `SoftLight` as `Overlay`, and `Difference` and `Exclusion` as `Normal`; `Multiply` over a part of the canvas with nothing drawn on it draws nothing. In PDF export a layer with a blur, a shadow or a color matrix becomes an image, and drawing under `Erase` darkens translucent ink already on the page. |
+| **[gtk](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk")** | Conic gradients are a cairo mesh; hard color edges between stops are not antialiased. Where the system's cairo cannot paint a mesh (Ubuntu 26.04's x86-64-v3 build), they are a fan of wedges no wider than 2° while the color changes, each a linear gradient across its rim. Shadows are an offscreen mask and blur per drawing call. In PDF export shadows, layers that blur, recolor or mask, and drawing that uses `Add` or `Erase` become images. |
+| **[qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt")** | Shadows are an offscreen layer and blur per drawing call. A canvas that uses a blend mode composes offscreen, so its text is grayscale-antialiased. `QPdfWriter` has no blend modes and no group opacity: in PDF export shadows, conic gradients, layers and any page that blends become images. |
+| **[winui](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui")** | Conic gradients are a fan of 360 to 1440 flat wedges and do not apply to text. Every blend mode that reads the colors underneath (all but `Normal`, `Add` and `Erase`) paints the canvas through two offscreen targets; a canvas too large for a texture draws them as `Normal`. |
+| **[web](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom")** | Safari's canvas has no filters, so Day computes a layer's blur and color matrix there itself, which takes longer. Conic gradients are the engine's; on Safari before 16.1 they are a wedge fan. |
+| **[arkui](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui")** | A layer that casts a shadow draws its content twice. An image drawn faded or blended takes a layer. |
+| **[qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt")**, **[android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")**, **[winui](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui")** | Dash patterns are specified in pixels by Day and converted to those APIs' stroke-width units on the way in. A zero-width stroke falls back to a width of 1 for the conversion. |
 | **[Web](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom")** | [`font_families()`](https://docs.rs/day-core/latest/day_core/fn.font_families.html) is the CSS generic families plus the bundled fonts, not the machine's: a browser lists local fonts only through `queryLocalFonts()`, which is Chromium-only, asynchronous, and behind a permission prompt. `Cap::FontList` answers `Emulated`. |
 | **[android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")** | [`font_families()`](https://docs.rs/day-core/latest/day_core/fn.font_families.html) is read from `/system/etc/fonts.xml`, the configuration `Typeface.create` resolves names from, so the system's alias families (`sans-serif-condensed`, `sans-serif-medium`, …) appear as families of their own. |
 | **[arkui](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui")** | Canvas fonts and the font list compile against the SDK's `OH_Drawing_FontMgr` API and are exercised by CI on a device, not by a local emulator run. |
 | all | A weight or slant the family does not ship is synthesized where the platform does that (Skia, DirectWrite, CSS) and rounded to the nearest face elsewhere (Pango, CoreText). `face_for` on the family's `FontFamilyInfo` says which face will actually draw. |
-| **appkit**, **uikit** | Conic gradients are Core Graphics' own on macOS 14 and iOS 17. Below that, AppKit computes the gradient per pixel and UIKit draws half-degree wedges, both through the shape's clip. In PDF export `Add` draws as `Normal` and drawing under `Erase` is omitted. |
-| **android** | Shadows are a blurred pass per drawing call (`BlurMaskFilter`); color-bitmap glyphs cast none, and on API 24 to 27 a canvas that sets a shadow renders in a software layer. On API 24 to 28 `Multiply` over a part of the canvas with nothing drawn on it draws nothing. |
-| **gtk** | Conic gradients are a cairo mesh; hard color edges between stops are not antialiased. Where the system's cairo cannot paint a mesh (Ubuntu 26.04's x86-64-v3 build), they are a fan of wedges no wider than 2° while the color changes, each a linear gradient across its rim. Shadows are an offscreen mask and blur per drawing call, an image in PDF. |
-| **qt** | Shadows are an offscreen layer and blur per drawing call. A canvas that uses a blend mode composes offscreen, so its text is grayscale-antialiased. In PDF export blend modes draw as `Normal`, drawing under `Erase` is omitted, and shadows and conic gradients are images. |
-| **winui** | Conic gradients are a fan of 360 to 1440 flat wedges and do not apply to text. `Multiply`, `Screen`, `Overlay`, `Darken` and `Lighten` paint the canvas through two offscreen targets; a canvas too large for a texture draws them as `Normal`. |
-| **web** | Conic gradients are the engine's own; on Safari before 16.1 they are a wedge fan. |
-| **arkui** | A gradient-painted shape casts its shadow at full strength. A canvas that uses a blend mode is drawn through a layer its own size, so a shadow reaching past its edge is cut there. |
-| **[Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt")**, **[Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")**, **[WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui")** | Dash patterns are specified in pixels by Day and converted to those APIs' stroke-width units on the way in. A zero-width stroke falls back to a width of 1 for the conversion. |
 
 Gradient strokes on Apple work by converting the stroke to the region it covers
 ([`CGContextReplacePathWithStrokedPath`](https://developer.apple.com/documentation/coregraphics/cgcontext/replacepathwithstrokedpath())) and drawing the gradient through that clip, which is exact.
@@ -295,12 +370,29 @@ d.text(
 
 `TextStyle` is a size in absolute canvas points, a color, an anchor and a [`CanvasFont`](fonts.md):
 a family (a platform family or a bundled one, `None` for the platform's face), a weight and a
-slant. Fill what you set and take the rest from `..Default::default()`. One line: a newline is
-drawn as the engine draws it, not as a line break.
+slant. Fill what you set and take the rest from `..Default::default()`. It draws one line, and a
+line break or tab in the text becomes a space; [Wrapped text](#wrapped-text) covers several lines.
 
 Canvas text takes a size, not a `FontSpec`: it is for labels and type inside a drawing, and it
 carries neither the reader's font-scale setting nor RTL mirroring. Anything a user reads as
 content belongs in a [`label`](https://docs.rs/day-pieces/latest/day_pieces/fn.label.html) piece, which does.
+
+### Wrapped text
+
+[`text_in(text, rect, style)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.text_in)
+breaks text into lines that fit a rectangle's width, and answers the box the lines take up:
+
+```rust
+let used = d.text_in(&caption, card, TextStyle { size: 13.0, ..Default::default() });
+let below = Point::new(used.min_x(), used.max_y() + 4.0);
+```
+
+Lines break between words and at every newline in the text. A word breaks only when it is wider
+than the rectangle by itself. Text that does not fit the height ends in an ellipsis. The first
+line is drawn even where the rectangle is a little shorter than it, because line heights differ
+between platforms. A rectangle with no width or no height gets no text, and the box it answers is
+empty. The style's anchor places the block: `TextAnchor::CENTERED` centers it both ways, with each
+line centered.
 
 ### Anchors
 
@@ -361,6 +453,22 @@ Wire both when a press should count as a pick: a press that never moves is a tap
 and a zero-length drag on others, and since both handlers write the same value, a toolkit that
 reports both costs nothing. (Day-Sketch, whose tap TOGGLES a selection, cannot be idempotent that
 way and carries a 30 ms cross-recognizer guard instead — `src/canvas.rs`'s `handle_click`.)
+
+### Hit testing
+
+[`Shape::contains(point)`](https://docs.rs/day-spec/latest/day_spec/enum.Shape.html#method.contains) tells whether a point is inside a
+shape as filling it would show, holes and fill rule included.
+[`Shape::outline_contains(point, width)`](https://docs.rs/day-spec/latest/day_spec/enum.Shape.html#method.outline_contains) tests the
+line instead; pass about 20 points to accept a touch near a thin line.
+
+```rust
+canvas(draw).on_tap_at(move |p| {
+    selected.set(countries.iter().position(|c| c.shape.contains(p)));
+})
+```
+
+Points are in the canvas's coordinates. For a shape drawn under a transform, map the point back
+through the transform's inverse first.
 
 ### Keys
 
@@ -500,9 +608,9 @@ draws anything**. As one stamp it is 800 KB and 1.2 ms: the equality check is 9�
 23×, and the whole per-frame overhead 3.1×. On the wire to a serializing toolkit it is a quarter
 of the numbers. Day-Viz's scatter records **120,037 marks as 40 ops**.
 
-Toolkits draw a batch as a single native path — one [`NSBezierPath`](https://developer.apple.com/documentation/appkit/nsbezierpath), one `Path2D`, one [`QPainter`](https://doc.qt.io/qt-6/qpainter.html)
-transform per copy into one geometry — so the rasterizer is entered once however many copies there
-are, rather than once per mark.
+Each copy is drawn separately, as if by a `fill` or `stroke` of its own: a gradient spans each copy,
+and translucent copies add up where they overlap. A toolkit joins copies into larger paths only
+where the result is the same, which is an opaque color with no shadow and the normal blend mode.
 
 ## Exporting
 
@@ -620,7 +728,34 @@ op count is stable and small. Two ways to keep it that way:
   (about 250 ops for a year of daily closes, every corner unjoined) to a single path op.
 - **One stamp over many identical marks** — see [Stamping](#stamping) above.
 
+### Off the canvas
+
+Day leaves out what cannot show before the list reaches the toolkit: operations whose bounds,
+stroke and shadow included, fall outside the canvas or the current clip. A map can draw its whole
+world at any zoom. Recording still visits every item, so skip large groups in the draw closure
+when their bounds are known.
+
 ### Reuse geometry
 
-Keep paths and polygons stable when their geometry has not changed. Toolkits cache decoded
-geometry, so animating a transform can reuse a path instead of rebuilding its segments.
+Keep paths and polygons stable when their geometry has not changed. The Qt, Android, web, WinUI
+and ArkUI toolkits keep the native path they built for an outline, so moving it with
+[`transformed`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.transformed) costs less than
+recording new points.
+
+### How Apple platforms draw
+
+On iOS and macOS a canvas has two painters that draw the same picture from the same list:
+
+- **Core Graphics** draws still canvases of fewer than 1,000 shapes, and every export.
+- **SwiftUI's [`Canvas`](https://developer.apple.com/documentation/swiftui/canvas)** draws on the
+  GPU. Day moves a canvas there when its list reaches 1,000 shapes, or when it draws four times in
+  a row less than 150 ms apart, as an animation does. The canvas stays there afterwards.
+
+The change needs nothing from the app, and works on every version Day supports (iOS 15 and
+macOS 13). Core Graphics stays in use for a canvas with a side longer than 8,192 pixels. The GPU
+painter takes more memory: in release builds on an iPhone 13 mini, an app with one full-screen
+canvas typically used 176 MB with it and 37 MB without. To compare the two, set `DAY_CANVAS_GPU` to `never` or `always` when launching:
+
+```sh
+day launch -t ios-uikit --env DAY_CANVAS_GPU=never
+```

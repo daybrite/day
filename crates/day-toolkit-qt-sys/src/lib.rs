@@ -520,11 +520,16 @@ unsafe extern "C" {
     pub fn day_qt_native_free(n: *mut DayQtNative);
 
     pub fn day_qt_canvas_new() -> *mut c_void;
+    /// Take a drawing as `day_spec::encode_ops_with_geometry` flattens it: `n` numbers, the texts
+    /// joined with U+001F, and `count` numbers of path and polygon points. Decoded in the call,
+    /// so nothing is kept of the pointers.
     pub fn day_qt_canvas_set_ops(
         w: *mut c_void,
         nums: *const c_double,
         n: c_int,
         texts_joined: *const c_char,
+        points: *const c_double,
+        count: c_int,
     );
     // Canvas export (docs/canvas.md "Exporting"): the widget's painter, replayed offscreen.
     /// Render encoded ops into a `pw`×`ph` pixel bitmap at `scale` pixels per point and store it
@@ -534,6 +539,8 @@ unsafe extern "C" {
         nums: *const c_double,
         n: c_int,
         texts_joined: *const c_char,
+        points: *const c_double,
+        count: c_int,
         pw: c_int,
         ph: c_int,
         scale: c_double,
@@ -922,8 +929,7 @@ unsafe extern "C" {
 }
 
 /// One page of [`day_qt_canvas_render_pdf`] (shim.cpp's `DayQtPdfPage`): its size in PDF points
-/// and its ops as `day_spec::encode_ops` flattens them, texts joined with U+001F. The pointers
-/// are borrowed for the call.
+/// and its ops as [`day_qt_canvas_set_ops`] takes them. The pointers are borrowed for the call.
 #[repr(C)]
 pub struct DayQtPdfPage {
     pub w: c_double,
@@ -931,6 +937,8 @@ pub struct DayQtPdfPage {
     pub nums: *const c_double,
     pub n: c_int,
     pub texts: *const c_char,
+    pub points: *const c_double,
+    pub count: c_int,
 }
 
 /// A widget's native state as `day_qt_read_native` writes it (shim.cpp's `DayQtNative`). Each

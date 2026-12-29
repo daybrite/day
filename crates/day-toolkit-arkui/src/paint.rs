@@ -122,57 +122,42 @@ pub fn sweep_stops(start_deg: f32, stops: &[(f32, u32)]) -> Vec<(f32, u32)> {
     out
 }
 
-/// The linear part of the canvas transform Day has concatenated so far, in points: what a
-/// shadow needs to stay untransformed (docs/canvas.md "Shadows"). Column vectors, the layout of
-/// `day_geometry::Affine`: `x' = a·x + c·y`, `y' = b·x + d·y`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Linear {
-    pub a: f32,
-    pub b: f32,
-    pub c: f32,
-    pub d: f32,
+/// The vector that `m` maps onto (`dx`, `dy`): how far to translate, in the current coordinates,
+/// to move a drawing by that many points on the canvas (docs/canvas.md "Shadows"). `None` when
+/// the transform has collapsed and nothing it draws is visible.
+///
+/// A transform here is `day_geometry::Affine::as_array`'s six numbers `[a, b, c, d, tx, ty]`,
+/// column vectors: `x' = a·x + c·y + tx`, `y' = b·x + d·y + ty`.
+#[must_use]
+pub fn unmap(m: [f64; 6], dx: f32, dy: f32) -> Option<(f32, f32)> {
+    let [a, b, c, d, ..] = inverse(m)?;
+    let (dx, dy) = (f64::from(dx), f64::from(dy));
+    Some(((a * dx + c * dy) as f32, (b * dx + d * dy) as f32))
 }
 
-impl Linear {
-    pub const IDENTITY: Linear = Linear {
-        a: 1.0,
-        b: 0.0,
-        c: 0.0,
-        d: 1.0,
-    };
+/// How much `m` enlarges a blur radius: the geometric mean of what it does to the two axes, the
+/// rule Skia scales a blur's sigma by.
+#[must_use]
+pub fn radius_scale(m: [f64; 6]) -> f32 {
+    (m[0].hypot(m[1]) * m[2].hypot(m[3])).sqrt() as f32
+}
 
-    /// This transform with `m` applied first: what a canvas `concat(m)` leaves.
-    #[must_use]
-    pub fn concat(self, m: Linear) -> Linear {
-        Linear {
-            a: self.a * m.a + self.c * m.b,
-            b: self.b * m.a + self.d * m.b,
-            c: self.a * m.c + self.c * m.d,
-            d: self.b * m.c + self.d * m.d,
-        }
+/// The transform that undoes `m`, or `None` when `m` has collapsed and nothing does.
+#[must_use]
+pub fn inverse(m: [f64; 6]) -> Option<[f64; 6]> {
+    let [a, b, c, d, tx, ty] = m;
+    let det = a * d - b * c;
+    if !det.is_finite() || det.abs() < 1e-9 {
+        return None;
     }
-
-    /// The vector that this transform maps onto (`dx`, `dy`): how far to translate, in the
-    /// current coordinates, to move a drawing by that many points on the canvas. `None` when
-    /// the transform has collapsed and nothing it draws is visible.
-    #[must_use]
-    pub fn unmap(self, dx: f32, dy: f32) -> Option<(f32, f32)> {
-        let det = self.a * self.d - self.b * self.c;
-        if !det.is_finite() || det.abs() < 1e-9 {
-            return None;
-        }
-        Some((
-            (self.d * dx - self.c * dy) / det,
-            (self.a * dy - self.b * dx) / det,
-        ))
-    }
-
-    /// How much this transform enlarges a blur radius: the geometric mean of what it does to
-    /// the two axes, the rule Skia scales a blur's sigma by.
-    #[must_use]
-    pub fn radius_scale(self) -> f32 {
-        (self.a.hypot(self.b) * self.c.hypot(self.d)).sqrt()
-    }
+    Some([
+        d / det,
+        -b / det,
+        -c / det,
+        a / det,
+        (c * ty - d * tx) / det,
+        (b * tx - a * ty) / det,
+    ])
 }
 
 /// A surface's linear gradient as ArkUI's `NODE_LINEAR_GRADIENT` takes one: an angle in
@@ -528,49 +513,44 @@ mod tests {
     }
 
     #[test]
-    fn linear_concat_and_unmap() {
-        let scale = Linear::IDENTITY.concat(Linear {
-            a: 2.0,
-            b: 0.0,
-            c: 0.0,
-            d: 2.0,
-        });
+    fn shadow_offsets_are_worked_back_through_the_transform() {
+        let double = [2.0, 0.0, 0.0, 2.0, 0.0, 0.0];
         // 20 points down the canvas is 10 units in a doubled coordinate system.
-        assert_eq!(scale.unmap(0.0, 20.0), Some((0.0, 10.0)));
-        assert!((scale.radius_scale() - 2.0).abs() < 1e-6);
+        let (vx, vy) = unmap(double, 0.0, 20.0).unwrap();
+        assert!(vx.abs() < 1e-6 && (vy - 10.0).abs() < 1e-6);
+        assert!((radius_scale(double) - 2.0).abs() < 1e-6);
 
-        // A quarter turn clockwise (y down): local +x points down the canvas.
-        let turn = Linear {
-            a: 0.0,
-            b: 1.0,
-            c: -1.0,
-            d: 0.0,
-        };
-        let (vx, vy) = turn.unmap(0.0, 6.0).unwrap();
+        // A quarter turn clockwise (y down): local +x points down the canvas. Where the
+        // coordinates start makes no difference to an offset.
+        let turn = [0.0, 1.0, -1.0, 0.0, 40.0, -7.0];
+        let (vx, vy) = unmap(turn, 0.0, 6.0).unwrap();
         assert!((vx - 6.0).abs() < 1e-6 && vy.abs() < 1e-6);
-        assert!((turn.radius_scale() - 1.0).abs() < 1e-6);
-
-        // Whatever the transform, mapping the answer back gives the offset asked for.
-        let m = scale.concat(turn).concat(Linear {
-            a: 1.0,
-            b: 0.3,
-            c: -0.2,
-            d: 1.5,
-        });
-        let (vx, vy) = m.unmap(3.0, -7.0).unwrap();
-        assert!((m.a * vx + m.c * vy - 3.0).abs() < 1e-4);
-        assert!((m.b * vx + m.d * vy + 7.0).abs() < 1e-4);
+        assert!((radius_scale(turn) - 1.0).abs() < 1e-6);
     }
 
     #[test]
-    fn collapsed_transform_casts_no_shadow() {
-        let flat = Linear {
-            a: 1.0,
-            b: 0.0,
-            c: 0.0,
-            d: 0.0,
+    fn inverse_undoes_the_transform() {
+        let m = [2.0, 0.3, -0.2, 1.5, 11.0, -4.0];
+        let back = inverse(m).unwrap();
+        let map = |m: [f64; 6], (x, y): (f64, f64)| {
+            (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
         };
-        assert_eq!(flat.unmap(1.0, 1.0), None);
+        for p in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (-30.0, 12.5)] {
+            let q = map(back, map(m, p));
+            assert!((q.0 - p.0).abs() < 1e-9 && (q.1 - p.1).abs() < 1e-9);
+        }
+        // And an offset mapped forward again is the one asked for.
+        let (vx, vy) = unmap(m, 3.0, -7.0).unwrap();
+        let (vx, vy) = (f64::from(vx), f64::from(vy));
+        assert!((m[0] * vx + m[2] * vy - 3.0).abs() < 1e-5);
+        assert!((m[1] * vx + m[3] * vy + 7.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn collapsed_transform_has_no_way_back() {
+        let flat = [1.0, 0.0, 0.0, 0.0, 5.0, 5.0];
+        assert_eq!(unmap(flat, 1.0, 1.0), None);
+        assert_eq!(inverse(flat), None);
     }
 
     #[test]

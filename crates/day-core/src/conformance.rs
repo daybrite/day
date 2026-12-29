@@ -118,6 +118,9 @@ pub enum DriveOp {
     AssertDisplayed(String, DisplayedExpect),
     /// The color at a point of an element (fractions of its frame), `#rrggbb`.
     SamplePixel(String, f64, f64, String),
+    /// The colors at several points of an element, read from one capture, every channel within
+    /// the tolerance.
+    SamplePixels(String, Vec<(f64, f64, String)>, u8),
     /// A URL the app asked to open during the run.
     AssertOpenedUrl(String),
     /// Activate a list's row (a double click, Return, a tap on the phones), by position.
@@ -446,6 +449,17 @@ impl Drive {
     /// unread where the toolkit has no capture.
     pub fn sample_pixel(&self, id: &str, x: f64, y: f64, color: &str) -> OpFuture {
         self.op(DriveOp::SamplePixel(id.into(), x, y, color.into()))
+    }
+    /// [`Drive::sample_pixel`] for many points of one capture, each with every channel within
+    /// `tolerance` of its color. The plain form takes anything within 64, which tells red from
+    /// blue but not one shade from the next.
+    pub fn sample_pixels(
+        &self,
+        id: &str,
+        points: Vec<(f64, f64, String)>,
+        tolerance: u8,
+    ) -> OpFuture {
+        self.op(DriveOp::SamplePixels(id.into(), points, tolerance))
     }
     /// That the app asked to open `url` (a link, `day::open_url`) during the run; in a run
     /// nothing actually opens.

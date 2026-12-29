@@ -87,6 +87,7 @@
 #include <QMetaObject>
 #include <QTimer>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <map>
 #include <vector>
@@ -126,7 +127,10 @@
 #include <QPlainTextEdit>
 #include <QTextDocument>
 #include <QTextBlock>
+#include <QScopeGuard>
 #include <QTextLayout>
+#include <QStaticText>
+#include <QRegion>
 
 #include <cstdint>
 
@@ -1028,30 +1032,64 @@ int day_qt_blur_boxes(double sigma, int out[6]) {
     return 1;
 }
 
-/// Blur a `w`×`h` coverage plane in place with three box passes per axis (see
-/// `day_qt_blur_boxes`). What lies outside the plane counts as empty, so the caller pads the
-/// plane by the blur's reach. QPainter has no blur of its own, and Qt's internal
-/// `qt_blurImage` is not public API, so this is hand-written.
-void day_qt_blur_alpha(float *plane, int w, int h, double sigma) {
+/// Blur a `w`×`h` picture of `channels` bytes to the pixel in place, `stride` bytes to the row,
+/// with three box passes per axis (see `day_qt_blur_boxes`). Premultiplied color comes out
+/// right, and what lies outside the picture counts as empty, so the caller pads it by the blur's
+/// reach. QPainter has no blur of its own, and Qt's internal `qt_blurImage` is not public API,
+/// so this is hand-written.
+///
+/// Each pass goes from one buffer to the other. A column pass keeps one running sum per byte of
+/// a row and works along the rows, which is the order memory is in; walking the columns one by
+/// one took five times as long.
+void day_qt_blur_bytes(unsigned char *px, int w, int h, int stride, int channels, double sigma) {
     int boxes[6];
-    if (!plane || w <= 0 || h <= 0 || !day_qt_blur_boxes(sigma, boxes)) return;
-    std::vector<float> line(std::max(w, h));
-    // One running-sum box pass over `n` samples `stride` apart.
-    auto pass = [&](float *v, int n, int stride, int left, int right) {
-        const float norm = 1.0f / float(left + right + 1);
-        float sum = 0;
-        for (int i = 0; i <= right && i < n; i++) sum += v[i * stride];
-        for (int i = 0; i < n; i++) {
-            line[i] = sum * norm;
-            const int out = i - left, in = i + right + 1;
-            if (out >= 0) sum -= v[out * stride];
-            if (in < n) sum += v[in * stride];
-        }
-        for (int i = 0; i < n; i++) v[i * stride] = line[i];
+    if (!px || w <= 0 || h <= 0 || channels <= 0 || !day_qt_blur_boxes(sigma, boxes)) return;
+    const int row = w * channels;
+    std::vector<uchar> other(size_t(row) * h);
+    std::vector<quint32> sums(row);
+    uchar *from = px, *to = other.data();
+    qptrdiff fromStride = stride, toStride = row;
+    auto turn = [&]() {
+        std::swap(from, to);
+        std::swap(fromStride, toStride);
     };
     for (int k = 0; k < 3; k++) {
-        for (int y = 0; y < h; y++) pass(plane + (size_t)y * w, w, 1, boxes[k * 2], boxes[k * 2 + 1]);
-        for (int x = 0; x < w; x++) pass(plane + x, h, w, boxes[k * 2], boxes[k * 2 + 1]);
+        const int left = boxes[k * 2], right = boxes[k * 2 + 1];
+        // Dividing by the window, rounded, as a multiplication: a sum is at most 255 windows,
+        // so the product stays inside 32 bits.
+        const quint32 share = (quint32(1) << 24) / quint32(left + right + 1);
+        const quint32 half = quint32(1) << 23;
+        for (int y = 0; y < h; y++) {
+            const uchar *s = from + y * fromStride;
+            uchar *d = to + y * toStride;
+            for (int c = 0; c < channels; c++) {
+                quint32 sum = 0;
+                for (int x = 0; x <= right && x < w; x++) sum += s[x * channels + c];
+                for (int x = 0; x < w; x++) {
+                    d[x * channels + c] = uchar((sum * share + half) >> 24);
+                    if (x + right + 1 < w) sum += s[(x + right + 1) * channels + c];
+                    if (x >= left) sum -= s[(x - left) * channels + c];
+                }
+            }
+        }
+        turn();
+        std::fill(sums.begin(), sums.end(), 0);
+        auto add = [&](int y) {
+            const uchar *s = from + y * fromStride;
+            for (int x = 0; x < row; x++) sums[x] += s[x];
+        };
+        auto drop = [&](int y) {
+            const uchar *s = from + y * fromStride;
+            for (int x = 0; x < row; x++) sums[x] -= s[x];
+        };
+        for (int y = 0; y <= right && y < h; y++) add(y);
+        for (int y = 0; y < h; y++) {
+            uchar *d = to + y * toStride;
+            for (int x = 0; x < row; x++) d[x] = uchar((sums[x] * share + half) >> 24);
+            if (y + right + 1 < h) add(y + right + 1);
+            if (y >= left) drop(y - left);
+        }
+        turn();
     }
 }
 
@@ -1062,22 +1100,24 @@ static QImage day_qt_shadow_image(const QImage &layer, const QColor &color, doub
     const int w = layer.width(), h = layer.height();
     QImage out(w, h, QImage::Format_ARGB32_Premultiplied);
     if (out.isNull() || layer.format() != QImage::Format_ARGB32_Premultiplied) return QImage();
-    std::vector<float> plane((size_t)w * h);
+    std::vector<uchar> plane((size_t)w * h);
     for (int y = 0; y < h; y++) {
         const QRgb *src = reinterpret_cast<const QRgb *>(layer.constScanLine(y));
-        float *dst = plane.data() + (size_t)y * w;
-        for (int x = 0; x < w; x++) dst[x] = float(qAlpha(src[x]));
+        uchar *dst = plane.data() + (size_t)y * w;
+        for (int x = 0; x < w; x++) dst[x] = uchar(qAlpha(src[x]));
     }
-    day_qt_blur_alpha(plane.data(), w, h, sigma);
-    const float ca = float(color.alphaF());
-    const float cr = float(color.redF()), cg = float(color.greenF()), cb = float(color.blueF());
+    day_qt_blur_bytes(plane.data(), w, h, w, 1, sigma);
+    // The tint at every coverage there is.
+    QRgb tint[256];
+    for (int v = 0; v < 256; v++) {
+        const float a = v * float(color.alphaF());
+        tint[v] = qRgba(int(float(color.redF()) * a + 0.5f), int(float(color.greenF()) * a + 0.5f),
+                        int(float(color.blueF()) * a + 0.5f), int(a + 0.5f));
+    }
     for (int y = 0; y < h; y++) {
         QRgb *dst = reinterpret_cast<QRgb *>(out.scanLine(y));
-        const float *src = plane.data() + (size_t)y * w;
-        for (int x = 0; x < w; x++) {
-            const float a = std::min(255.0f, std::max(0.0f, src[x] * ca));
-            dst[x] = qRgba(int(cr * a + 0.5f), int(cg * a + 0.5f), int(cb * a + 0.5f), int(a + 0.5f));
-        }
+        const uchar *src = plane.data() + (size_t)y * w;
+        for (int x = 0; x < w; x++) dst[x] = tint[src[x]];
     }
     return out;
 }
@@ -1126,8 +1166,9 @@ static QPainterPath day_qt_corner_path(const QRectF &r, double radius, int corne
 
 // A Day gradient as a Qt brush over `bounds` (docs/surfaces.md, docs/canvas.md). `kind` 0 is
 // linear (a,b to c,d, unit points of `bounds`), 1 radial (a,b center, c radius, unit space, so
-// a circle renders elliptically in a non-square box, the rule on every backend: ObjectMode maps
-// the unit square onto the drawn shape's bounding rect), 2 conic (a,b center, c the start
+// a circle renders elliptically in a non-square box, the rule on every backend: the brush's own
+// transform maps the unit square onto the box. QGradient::ObjectMode would too, but QPainter
+// then draws the shape a slower way, and for a stroke takes the outline's box), 2 conic (a,b center, c the start
 // angle in degrees). Day's conic angle is clockwise from +x on screen and its stops run
 // clockwise; QConicalGradient's angle and stops both run COUNTER-clockwise. The same direction
 // is `-start`, and stop `t` of a clockwise turn is stop `1 - t` of the counter-clockwise one,
@@ -1147,10 +1188,14 @@ static QBrush day_qt_gradient_brush(int kind, double a, double b, double c, doub
         return QBrush(cg);
     }
     if (kind == 1) {
+        // A box with no area has only the ramp's end to show.
+        if (bounds.width() <= 0 || bounds.height() <= 0)
+            return QBrush(stops.isEmpty() ? QColor(Qt::transparent) : stops.last().second);
         QRadialGradient rg(QPointF(a, b), c, QPointF(a, b));
-        rg.setCoordinateMode(QGradient::ObjectMode);
         rg.setStops(day_qt_distinct_stops(stops));
-        return QBrush(rg);
+        QBrush brush(rg);
+        brush.setTransform(QTransform(bounds.width(), 0, 0, bounds.height(), bounds.x(), bounds.y()));
+        return brush;
     }
     QLinearGradient lg(bounds.x() + a * bounds.width(), bounds.y() + b * bounds.height(),
                        bounds.x() + c * bounds.width(), bounds.y() + d * bounds.height());
@@ -4445,31 +4490,56 @@ void day_qt_post_delayed(int ms, void (*cb)(void *), void *data) {
     QTimer::singleShot(ms, Qt::PreciseTimer, qApp, [cb, data]() { cb(data); });
 }
 
-// One pump per native window. Qt uses platform vsync where available and owns any fallback;
-// Day never schedules a synthetic frame timer. Do not consume UpdateRequest: QWidgetWindow's
-// normal backing-store processing must still see it.
+// One pump per native window: the platform's own vsync, through QWindow::requestUpdate. Qt owns
+// any fallback, and Day never schedules a synthetic frame timer.
+//
+// The request comes back as an UpdateRequest, which QWidgetWindow takes for an order to repaint
+// the whole window: every canvas and control in it, once per frame of an animation that may have
+// changed none of them (27 ms a frame for a drawing of 5,000 rectangles standing still). So a
+// request this pump made stops here. The top-level widget gets the same event instead, for which
+// a QWidget paints exactly what was marked as changed. A request someone else made passes through.
 class DayFramePump : public QObject {
 public:
     QPointer<QWindow> window;
+    // The top-level widget shown in the window, which can go first.
+    QPointer<QWidget> host;
     unsigned long long token = 0;
     void (*callback)(unsigned long long, double) = nullptr;
+    // A request is out, whether or not its frame is still wanted.
+    bool asked = false;
     QElapsedTimer epoch;
     explicit DayFramePump(QWindow *w) : QObject(w), window(w) {
         epoch.start();
         w->installEventFilter(this);
     }
+    void ask() {
+        asked = true;
+        window->requestUpdate();
+    }
     bool eventFilter(QObject *, QEvent *event) override {
-        if (event->type() == QEvent::UpdateRequest && token) {
-            auto id = token;
-            auto cb = callback;
-            token = 0;
+        if (event->type() == QEvent::UpdateRequest && asked) {
+            asked = false;
             QPointer<QWindow> alive = window;
-            cb(id, epoch.nsecsElapsed() / 1e9);
-            // A frame callback may close its window. Qt must not continue dispatching to it.
+            if (token) {
+                auto id = token;
+                auto cb = callback;
+                token = 0;
+                cb(id, epoch.nsecsElapsed() / 1e9);
+            }
+            // A frame callback may close its window. Qt must not continue dispatching to it, and
+            // this object went with it.
             if (!alive) return true;
-        } else if (event->type() == QEvent::Expose && token && window && window->isExposed()) {
-            window->requestUpdate();
+            // A window some widget did not make paints itself, and wants the event.
+            if (!host || host->windowHandle() != window || !window->inherits("QWidgetWindow")) return false;
+            // Wayland paces requests by the frames it is given: with nothing new to show it
+            // would answer the next one at once, over and over. One pixel is something to show.
+            static const bool paced = !QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+            if (!paced && token) host->update(0, 0, 1, 1);
+            QEvent flush(QEvent::UpdateRequest);
+            QCoreApplication::sendEvent(host, &flush);
+            return true;
         }
+        if (event->type() == QEvent::Expose && token && window && window->isExposed()) ask();
         return false;
     }
 };
@@ -4484,9 +4554,10 @@ void day_qt_request_frame(void *host, unsigned long long token, void (*cb)(unsig
         pump = new DayFramePump(window);
         QObject::connect(window, &QObject::destroyed, qApp, [window]() { g_frame_pumps.erase(window); });
     }
+    pump->host = widget;
     pump->token = token;
     pump->callback = cb;
-    window->requestUpdate();
+    pump->ask();
 }
 void day_qt_cancel_frame(unsigned long long token) {
     for (auto const &entry : g_frame_pumps) {
@@ -4754,550 +4825,1041 @@ void day_qt_measure_text(const char *text, double size, int weight, int italic,
 
 } // extern "C"
 
-// Decoded geometry, keyed by the encoder's content key (day_spec::geometry_key). Paths and
-// polygons are the only ops whose geometry arrives as TEXT, and re-parsing it was this backend's
-// per-frame cost: every segment of every path split and converted again for a drawing that had
-// not moved. The key IS the content, so an entry can never go stale — the cap only stops a
-// long-lived canvas from holding every path it has ever drawn. A canvas widget keeps one across
-// paints (surviving them is the whole point); an export starts from an empty one.
-// `QPainterPath`/`QPolygonF` are copy-on-write, so handing back a copy is cheap and no caller can
-// disturb the cached original.
-struct DayCanvasCaches {
-    QHash<qint64, QPainterPath> pathCache;
-    QHash<qint64, QPolygonF> polyCache;
+// The outer block gives everything C linkage, which a template cannot have.
+extern "C++" {
+
+// ---- the canvas painter (docs/canvas.md) ----------------------------------------------------
+
+// A cache that forgets what has not been asked for lately. Entries live in two generations: a
+// look-up moves an entry to the young one, and when that has grown to `limit` it becomes the
+// old one, taking the place of everything not used since the last time.
+template <typename K, typename V>
+class DayGenerations {
+    QHash<K, V> young, old;
+    qint64 size = 0;
+    const qint64 limit;
+
+public:
+    explicit DayGenerations(qint64 most) : limit(most) {}
+    // The entry for `key`, or the one `make` gives. `cost` is an entry's share of the limit.
+    template <typename Make, typename Cost>
+    V get(const K &key, Make make, Cost cost) {
+        const auto hit = young.constFind(key);
+        if (hit != young.constEnd()) return *hit;
+        const auto kept = old.constFind(key);
+        const V v = kept != old.constEnd() ? *kept : make();
+        if (size >= limit) {
+            old = young;
+            young.clear();
+            size = 0;
+        }
+        size += cost(v);
+        young.insert(key, v);
+        return v;
+    }
+    void clear() {
+        young.clear();
+        old.clear();
+        size = 0;
+    }
+    template <typename Gone>
+    void forget(Gone gone) {
+        for (QHash<K, V> *map : {&young, &old})
+            for (auto it = map->begin(); it != map->end();)
+                it = gone(it.key()) ? map->erase(it) : ++it;
+    }
 };
 
-/// The canvas painter (docs/canvas.md): replay one encoded op list (day_spec::encode_ops) onto
-/// `p`. The on-screen widget, the offscreen bitmap and every PDF page all paint through this one
-/// function, so an export matches the screen. `fontScale` multiplies canvas text point sizes:
-/// 1 wherever the device resolves points at the screen's DPI, and screen DPI / 72 on a PDF page,
-/// where one unit is one PDF point.
-///
-/// `logical` is the canvas's size in points, and `layerScale` how many pixels a point gets in
-/// the offscreen layers shadows are built in: the device's pixel ratio on a raster device, a
-/// chosen density on a PDF page.
-static void day_paint_ops(QPainter &p, const QVector<double> &nums, const QStringList &texts,
-                          DayCanvasCaches &caches, double fontScale, const QSizeF &logical,
-                          double layerScale) {
-    QHash<qint64, QPainterPath> &pathCache = caches.pathCache;
-    QHash<qint64, QPolygonF> &polyCache = caches.polyCache;
-    int ti = 0;
-    // Shadow and blend are graphics STATE (kinds 24 and 25), scoped by save and restore.
-    // QPainter saves its composition mode itself; it has no shadow, so that rides a stack kept
-    // in step with the painter's.
-    DayShadow shadow;
-    // Set while the mode is Erase on a device that cannot erase (a PDF page): the records are
-    // skipped, since drawing them normally would paint the eraser's own color.
-    bool muted = false;
-    QVector<QPair<DayShadow, bool>> shadowStack;
-    // Which composition modes the device takes: a raster device takes all of them, a PDF page
-    // only some (see kind 25).
-    const QPaintEngine *engine = p.paintEngine();
-    const bool canBlend = engine && engine->hasFeature(QPaintEngine::BlendModes);
-    const bool canPorterDuff = engine && engine->hasFeature(QPaintEngine::PorterDuff);
-    const bool canConic = engine && engine->hasFeature(QPaintEngine::ConicalGradientFill);
-    // A decoded kind-14 record (set-gradient): type (0 linear, 1 radial, 2 conic) + unit geometry +
-    // stops, applied as the brush of the next fill-shape record (resolved against that
-    // shape's bounding rect).
-    bool gradPending = false;
-    int gradType = 0;
-    double gsx = 0, gsy = 0, gex = 0, gey = 0;
-    QGradientStops gstops;
-    // A decoded kind-18 record (stroke style), applied to the next stroke record only.
-    bool stylePending = false;
-    int sCap = 0, sJoin = 0; double sMiter = 10.0, sPhase = 0.0;
-    QVector<qreal> sDash;
-    // A decoded kind-19 record (font), applied to the next text record only.
-    bool fontPending = false;
-    // A decoded kind-23 record (image source): the region, in the image's own pixels, the next
-    // image record draws instead of the whole image.
-    bool srcPending = false;
-    QRectF srcRect;
-    // A decoded kind-20 record (stamp): the positions the next shape record is drawn at, once
-    // each. Empty means the ordinary one-shape-one-record case (docs/canvas.md "Stamping").
-    QVector<QPointF> stampAt;
-    int stampN = 0;
-    int fWeight = 0; bool fItalic = false; QString fFamily;
-    // Parse "M x y L x y Q .. C .. Z" (day_spec::encode_path) into a QPainterPath.
-    auto parsePath = [](const QString &spec, int rule) {
-        QPainterPath path;
-        path.setFillRule(rule == 1 ? Qt::OddEvenFill : Qt::WindingFill);
-        const QStringList tok = spec.split(' ', Qt::SkipEmptyParts);
-        for (int i = 0; i < tok.size();) {
-            const QString &op = tok[i++];
-            auto num = [&]() { return i < tok.size() ? tok[i++].toDouble() : 0.0; };
-            if (op == "M") { double x = num(), y = num(); path.moveTo(x, y); }
-            else if (op == "L") { double x = num(), y = num(); path.lineTo(x, y); }
-            else if (op == "Q") { double cx = num(), cy = num(), x = num(), y = num(); path.quadTo(cx, cy, x, y); }
-            else if (op == "C") { double ax = num(), ay = num(), bx = num(), by = num(), x = num(), y = num(); path.cubicTo(ax, ay, bx, by, x, y); }
-            else if (op == "Z") path.closeSubpath();
+// Paths by the encoder's content key (day_spec::geometry_key), so an entry can never go stale.
+// A canvas keeps them from one drawing to the next: what usually changes is where a path is
+// drawn. QPainterPath is copy-on-write and carries what Qt derived from it, so both are kept.
+using DayCanvasPaths = DayGenerations<qint64, QPainterPath>;
+
+// What the rarer operations hold beside their numbers.
+struct DayCanvasExtra {
+    QString text, family;             // a line of text and its font
+    int weight = 0;
+    bool italic = false;
+    QRectF source;                    // the part of an image, in its own pixels
+    bool part = false;
+    QVector<QPointF> at;              // where a stamp's copies go
+};
+
+// A layer: how it is finished, and what decoding found out about what it holds.
+struct DayCanvasLayer {
+    double opacity = 1, blur = 0;
+    bool mask = false, recolor = false;
+    float colors[20] = {};
+    int end = 0;                      // its Restore, or the end of the list
+    QRectF ink;                       // where it can show, in points of the canvas
+    int marks = 0;                    // how many things it paints
+    bool pixels = false;              // it combines with its own pixels, so it needs some
+};
+
+// One operation with everything the records before it said about it: a gradient, a stroke
+// style, a font, an image's part and a stamp's places have all been folded in.
+struct DayCanvasOp {
+    int kind = 0;                     // day_spec::OpCode; see `day_qt_canvas_decode`
+    double a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0;
+    QColor color;
+    QPen pen;
+    QBrush brush;
+    QPainterPath path;
+    int extra = -1, layer = -1;
+    QRectF rect() const { return QRectF(a, b, c, d); }
+};
+
+// A drawing, decoded once when it arrives and painted as often as the window asks.
+struct DayCanvasList {
+    QVector<DayCanvasOp> ops;
+    QVector<DayCanvasExtra> extras;
+    QVector<DayCanvasLayer> layers;
+    // The drawing as a whole, for one that has to be composed apart from what is behind it: it
+    // blends or masks outside any layer of its own.
+    DayCanvasLayer whole;
+    bool apart = false;
+};
+
+// The texts channel, one entry at a time: UTF-8 joined with U+001F, positional.
+class DayCanvasTexts {
+    const char *at;
+
+public:
+    explicit DayCanvasTexts(const char *joined) : at(joined) {}
+    QByteArray next() {
+        if (!at) return QByteArray();
+        const char *end = strchr(at, 0x1f);
+        const QByteArray out = end ? QByteArray(at, end - at) : QByteArray(at);
+        at = end ? end + 1 : nullptr;
+        return out;
+    }
+    QVector<double> numbers() {
+        QVector<double> out;
+        for (const QByteArray &v : next().split(' '))
+            if (!v.isEmpty()) out << v.toDouble();
+        return out;
+    }
+};
+
+// The boxes and pictures a layer or a shadow may take: past this many pixels, none.
+static const qint64 DAY_CANVAS_PIXELS = qint64(64) * 1024 * 1024;
+
+// How far a stroke can reach from its line: half its width, or the longest miter, or a square
+// cap's corner.
+static double day_qt_pen_reach(const QPen &pen, bool corners) {
+    const double miter = corners && pen.joinStyle() == Qt::MiterJoin ? pen.miterLimit() : 1.0;
+    return pen.widthF() / 2.0 * qMax(miter, 1.4142135623730951);
+}
+
+static bool day_qt_is_stroke(int kind) {
+    return kind == 1 || kind == 4 || kind == 6 || kind == 13 || kind == 16;
+}
+
+// The font a line of canvas text is drawn and measured with; `scale` is 1 wherever the device
+// resolves points at the screen's DPI.
+// Whether `text` may hold an emoji (day_spec::may_hold_emoji). Each of those outside the basic
+// plane is a pair of surrogates, as are rarer letters, which cost nothing but the longer way.
+static bool day_qt_may_hold_emoji(const QString &text) {
+    for (const QChar c : text) {
+        const ushort u = c.unicode();
+        if (c.isSurrogate() || u == 0xa9 || u == 0xae || (u >= 0x203c && u <= 0x2bff) || u == 0x3030
+            || u == 0x303d || u == 0x3297 || u == 0x3299 || u == 0xfe0f)
+            return true;
+    }
+    return false;
+}
+
+static QFont day_qt_line_font(const DayCanvasOp &op, const DayCanvasExtra &x, double scale) {
+    return day_qt_canvas_font(QApplication::font(), op.e * scale, x.weight, x.italic, x.family);
+}
+
+// From a line box's anchor to its top left corner, as TextAnchor::offset in day-spec.
+static QPointF day_qt_anchor_offset(int anchor, double width, double height, double ascent) {
+    const int h = anchor / 4, v = anchor % 4;
+    return QPointF(h == 1 ? -width / 2.0 : h == 2 ? -width : 0.0,
+                   v == 1 ? -height / 2.0 : v == 2 ? -ascent : v == 3 ? -height : 0.0);
+}
+
+// Where one operation can put ink, in the coordinates it is given in. Too large costs time and
+// too small would cut a shadow or a layer, so it is generous.
+static QRectF day_qt_op_ink(const DayCanvasList &list, const DayCanvasOp &op) {
+    QRectF box;
+    double grow = 1.0;
+    switch (op.kind) {
+        case 0: case 1: case 2: case 3: case 4: case 13: case 22: case 27:
+            box = op.rect().normalized();
+            break;
+        case 6: box = QRectF(QPointF(op.a, op.b), QPointF(op.c, op.d)).normalized(); break;
+        case 7: {
+            const DayCanvasExtra &x = list.extras[op.extra];
+            const QFontMetricsF fm(day_qt_line_font(op, x, 1.0));
+            const double w = fm.horizontalAdvance(x.text);
+            box = QRectF(QPointF(op.a, op.b) + day_qt_anchor_offset((int)op.f, w, fm.height(), fm.ascent()),
+                         QSizeF(w, fm.height()));
+            // A line box is not an ink box: slanted and swashed glyphs overhang it.
+            grow = fm.height();
+            break;
         }
-        return path;
+        case 15: case 16: box = op.path.controlPointRect(); break;
+        default: return QRectF();
+    }
+    if (day_qt_is_stroke(op.kind)) grow += day_qt_pen_reach(op.pen, op.kind == 16);
+    box.adjust(-grow, -grow, grow, grow);
+    if (op.kind == 7 || op.extra < 0 || list.extras[op.extra].at.isEmpty()) return box;
+    QRectF all;
+    for (const QPointF &p : list.extras[op.extra].at) all |= box.translated(p);
+    return all;
+}
+
+// Fill in what the painter wants to know before it opens a layer: where the layer ends, where
+// it shows, how much it holds, and whether it combines with its own pixels.
+static void day_qt_canvas_survey(DayCanvasList &list) {
+    struct Reach {
+        QTransform ctm;
+        QRectF clip = QRectF(-1e7, -1e7, 2e7, 2e7);
+        DayShadow shadow;
+        int layer = -1;
+        // A mark that fills `e`, in points of the canvas, shadow included.
+        QRectF shows(const QRectF &e) const {
+            if (!shadow.on()) return e & clip;
+            const double r = shadow.reach();
+            return (e | e.translated(shadow.dx, shadow.dy).adjusted(-r, -r, r, r)) & clip;
+        }
     };
-    // The cached forms. A key of 0 means the encoder offered none — parse as before.
-    auto cachedPath = [&](double key, const QString &spec, int rule) {
-        const qint64 kk = (qint64)key;
-        if (kk == 0) return parsePath(spec, rule);
-        const auto it = pathCache.constFind(kk);
-        if (it != pathCache.constEnd()) return it.value();
-        QPainterPath built = parsePath(spec, rule);
-        if (pathCache.size() > 512) pathCache.clear();
-        pathCache.insert(kk, built);
-        return built;
-    };
-    auto cachedPolygon = [&](double key, const QString &pts) {
-        const qint64 kk = (qint64)key;
-        if (kk != 0) {
-            const auto it = polyCache.constFind(kk);
-            if (it != polyCache.constEnd()) return it.value();
-        }
-        QPolygonF poly;
-        for (const QString &pair : pts.split(' ', Qt::SkipEmptyParts)) {
-            int comma = pair.indexOf(',');
-            if (comma > 0)
-                poly << QPointF(pair.left(comma).toDouble(), pair.mid(comma + 1).toDouble());
-        }
-        if (kk != 0) {
-            if (polyCache.size() > 512) polyCache.clear();
-            polyCache.insert(kk, poly);
-        }
-        return poly;
-    };
-    // The current gradient over a shape's box (day_qt_gradient_brush: a,b,c = gsx, gsy, gex
-    // for radial and conic).
-    auto gradBrush = [&](const QRectF &bounds) {
-        const QBrush brush = day_qt_gradient_brush(gradType, gsx, gsy, gex, gey, gstops, bounds);
-        if (gradType != 2 || canConic) return brush;
-        // A device with no conical fill (a PDF page): the gradient rendered into a texture
-        // over the shape's box, three pixels to the point.
-        const double k = 3.0;
-        const QSize px((int)std::ceil(bounds.width() * k), (int)std::ceil(bounds.height() * k));
-        if (px.isEmpty() || px.width() > 4096 || px.height() > 4096) return QBrush(gstops.first().second);
-        QImage tex(px, QImage::Format_ARGB32_Premultiplied);
-        tex.fill(Qt::transparent);
-        {
-            QPainter tp(&tex);
-            tp.scale(k, k);
-            tp.translate(-bounds.topLeft());
-            tp.fillRect(bounds, brush);
-        }
-        QBrush textured(tex);
-        textured.setTransform(QTransform::fromTranslate(bounds.x(), bounds.y()).scale(1.0 / k, 1.0 / k));
-        return textured;
-    };
-    for (int i = 0; i + 8 < nums.size(); i += 9) {
-        int k = (int)nums[i];
-        double a = nums[i+1], b = nums[i+2], c = nums[i+3], d = nums[i+4];
-        double e = nums[i+5], f = nums[i+6], g = nums[i+7];
-        unsigned col = (unsigned)nums[i+8];
-        QColor color((col >> 16) & 0xff, (col >> 8) & 0xff, col & 0xff, (col >> 24) & 0xff);
-        QPen pen(color); pen.setWidthF(g);
-        // Day's default cap is BUTT (this backend used to force RoundCap); a kind-18 record
-        // overrides cap/join/miter/dash for the one stroke that follows it.
-        pen.setCapStyle(Qt::FlatCap);
-        if (stylePending) {
-            pen.setCapStyle(sCap == 1 ? Qt::RoundCap : sCap == 2 ? Qt::SquareCap : Qt::FlatCap);
-            pen.setJoinStyle(sJoin == 1 ? Qt::RoundJoin : sJoin == 2 ? Qt::BevelJoin : Qt::MiterJoin);
-            pen.setMiterLimit(sMiter);
-            if (!sDash.isEmpty()) {
-                // Qt's dash pattern is in PEN WIDTHS, not pixels.
-                QVector<qreal> scaled;
-                const qreal wdt = g > 0.0 ? g : 1.0;
-                for (qreal v : sDash) scaled << v / wdt;
-                pen.setDashPattern(scaled);
-                pen.setDashOffset(sPhase / wdt);
-            }
-            // Consumed by whichever stroke record this is; cleared at the end of the case.
-        }
-        // Stamp prefix and its coordinate records: collected, never drawn on their own.
-        if (k == 20) { stampAt.clear(); stampN = (int)a; continue; }
-        if (k == 21) {
-            // Four points per record, in slot pairs (1,2) (3,4) (5,6) (7,8) — the fourth
-            // point's y rides the slot other records use for their color. The last record of
-            // a run is padded with zeros, so the header's count is what says where the real
-            // ones stop.
-            const double xs[4] = { a, c, e, g };
-            const double ys[4] = { b, d, f, (double)nums[i+8] };
-            for (int q = 0; q < 4 && stampAt.size() < stampN; ++q)
-                stampAt.append(QPointF(xs[q], ys[q]));
-            continue;
-        }
-        // Graphics state first: these touch the real painter only, never a shadow layer.
-        if (k == 8) { p.save(); shadowStack.append(qMakePair(shadow, muted)); continue; }
-        if (k == 9) {
-            p.restore();
-            if (!shadowStack.isEmpty()) {
-                const auto was = shadowStack.takeLast();
-                shadow = was.first;
-                muted = was.second;
-            }
-            continue;
-        }
-        if (k == 24) { // set-shadow: a,b offset · c blur · the color slot; clear = no shadow
-            shadow.color = color; shadow.dx = a; shadow.dy = b; shadow.blur = qMax(0.0, c);
-            continue;
-        }
-        if (k == 25) { // set-blend: a = day_spec::BlendMode::wire(); unknown draws as normal
-            QPainter::CompositionMode mode = QPainter::CompositionMode_SourceOver;
-            bool porterDuff = false;
-            switch ((int)a) {
-                case 1: mode = QPainter::CompositionMode_Multiply; break;
-                case 2: mode = QPainter::CompositionMode_Screen; break;
-                case 3: mode = QPainter::CompositionMode_Overlay; break;
-                case 4: mode = QPainter::CompositionMode_Darken; break;
-                case 5: mode = QPainter::CompositionMode_Lighten; break;
-                case 6: mode = QPainter::CompositionMode_Plus; porterDuff = true; break;
-                case 7: mode = QPainter::CompositionMode_DestinationOut; porterDuff = true; break;
-                default: break;
-            }
-            // A device that cannot do the mode (QPainter would warn and ignore it) draws normal.
-            const bool can = mode == QPainter::CompositionMode_SourceOver
-                          || (porterDuff ? canPorterDuff : canBlend);
-            muted = !can && mode == QPainter::CompositionMode_DestinationOut;
-            p.setCompositionMode(can ? mode : QPainter::CompositionMode_SourceOver);
-            continue;
-        }
-        // The records that put ink down, which are the ones that cast a shadow.
-        const bool draws = (k >= 0 && k <= 7) || (k >= 11 && k <= 13) || k == 15 || k == 16 || k == 22;
-        // The template is replayed once per position under a translated transform. `ti` is
-        // rewound each time so a template with a texts payload (a polygon, a path) reads the
-        // Same entry every repetition and consumes it exactly once overall; a pending gradient
-        // is put back the same way, so every repetition (and the shadow pass) is painted with it.
-        const int reps = stampAt.isEmpty() ? 1 : stampAt.size();
-        const int tiStart = ti;
-        const bool gradWas = gradPending;
-        // A stroke's pen: the record's own, carrying the pending gradient when there is one.
-        auto strokePen = [&](const QRectF &bounds) {
-            QPen sp = pen;
-            if (gradPending) sp.setBrush(gradBrush(bounds));
-            return sp;
+    Reach now;
+    QVector<Reach> saved;
+    // The layer each save opened, or -1 for a plain one.
+    QVector<int> opened;
+    list.whole.end = (int)list.ops.size();
+    for (int i = 0; i < list.ops.size(); i++) {
+        const DayCanvasOp &op = list.ops[i];
+        auto inside = [&]() -> DayCanvasLayer & { return now.layer < 0 ? list.whole : list.layers[now.layer]; };
+        auto pixels = [&]() {
+            inside().pixels = true;
+            if (now.layer < 0) list.apart = true;
         };
-        // Where one drawing record puts ink, in its own coordinates, generously: the stroke's
-        // half width (and a miter's reach) and a pixel of antialiasing are added. It sizes the
-        // shadow's layer, so too large costs time and too small would cut the shadow.
-        auto opBounds = [&]() -> QRectF {
-            const double grow = g / 2.0 * qMax(1.0, stylePending ? sMiter : 2.0) + 1.0;
-            const auto &entry = [&]() { return tiStart < texts.size() ? texts[tiStart] : QString(); };
-            switch (k) {
-                case 0: case 2: case 3: case 22:
-                    return QRectF(a, b, c, d).normalized().adjusted(-1, -1, 1, 1);
-                case 1: case 4: case 5: case 13:
-                    return QRectF(a, b, c, d).normalized().adjusted(-grow, -grow, grow, grow);
-                case 6:
-                    return QRectF(QPointF(a, b), QPointF(c, d)).normalized().adjusted(-grow, -grow, grow, grow);
-                case 7: {
-                    const QFont font = day_qt_canvas_font(p.font(), e * fontScale,
-                                                          fontPending ? fWeight : 0,
-                                                          fontPending && fItalic,
-                                                          fontPending ? fFamily : QString());
-                    const QFontMetricsF fm(font, p.device());
-                    const int ah = (int)f / 4, av = (int)f % 4;
-                    const double w = fm.horizontalAdvance(entry());
-                    const double dx = ah == 1 ? -w / 2.0 : ah == 2 ? -w : 0.0;
-                    const double dy = av == 1 ? -fm.height() / 2.0 : av == 2 ? -fm.ascent()
-                                    : av == 3 ? -fm.height() : 0.0;
-                    // A line box is not an ink box: slanted and swashed glyphs overhang it.
-                    const double over = fm.height();
-                    return QRectF(a + dx, b + dy, w, fm.height()).adjusted(-over, -over, over, over);
-                }
-                case 11: case 12: {
-                    const double by = k == 12 ? grow : 1.0;
-                    return cachedPolygon(a, entry()).boundingRect().adjusted(-by, -by, by, by);
-                }
-                case 15: case 16: {
-                    const double by = k == 16 ? grow : 1.0;
-                    return cachedPath(a, entry(), (int)f).boundingRect().adjusted(-by, -by, by, by);
-                }
-                default: return QRectF();
-            }
-        };
-        // One record drawn once onto `q`: the real painter, or a shadow's layer.
-        auto drawOne = [&](QPainter &q, int rep) {
-        ti = tiStart;
-        gradPending = gradWas;
-        if (!stampAt.isEmpty()) { q.save(); q.translate(stampAt[rep]); }
-        switch (k) {
-            case 0:
-                if (gradPending) { q.setPen(Qt::NoPen); q.setBrush(gradBrush(QRectF(a, b, c, d))); q.drawRect(QRectF(a, b, c, d)); }
-                else q.fillRect(QRectF(a, b, c, d), color);
+        switch (op.kind) {
+            case 8: saved << now; opened << -1; break;
+            case 26:
+                if (list.layers[op.layer].mask) pixels();
+                saved << now;
+                opened << op.layer;
+                now.layer = op.layer;
+                now.shadow = DayShadow();
                 break;
-            case 1: q.setPen(strokePen(QRectF(a, b, c, d))); q.setBrush(Qt::NoBrush); q.drawRect(QRectF(a, b, c, d)); break;
-            case 2: q.setPen(Qt::NoPen); q.setBrush(gradPending ? gradBrush(QRectF(a, b, c, d)) : QBrush(color)); q.drawRoundedRect(QRectF(a, b, c, d), e, e); break;
-            case 13: q.setPen(strokePen(QRectF(a, b, c, d))); q.setBrush(Qt::NoBrush); q.drawRoundedRect(QRectF(a, b, c, d), e, e); break;
-            case 3: q.setPen(Qt::NoPen); q.setBrush(gradPending ? gradBrush(QRectF(a, b, c, d)) : QBrush(color)); q.drawEllipse(QRectF(a, b, c, d)); break;
-            case 4: q.setPen(strokePen(QRectF(a, b, c, d))); q.setBrush(Qt::NoBrush); q.drawEllipse(QRectF(a, b, c, d)); break;
-            case 5: // arc: spec is clockwise-degrees; Qt is CCW 1/16°
-                q.setPen(strokePen(QRectF(a, b, c, d))); q.setBrush(Qt::NoBrush);
-                q.drawArc(QRectF(a, b, c, d), (int)(-e * 16.0), (int)(-f * 16.0));
-                break;
-            case 6: q.setPen(strokePen(QRectF(QPointF(a, b), QPointF(c, d)).normalized())); q.drawLine(QPointF(a, b), QPointF(c, d)); break;
-            case 7: { // text at (a,b); e=size, f=anchor packed as h*4+v (TextAnchor::pack)
-                QString t = ti < texts.size() ? texts[ti++] : QString();
-                QFont font = day_qt_canvas_font(q.font(), e * fontScale,
-                                                fontPending ? fWeight : 0,
-                                                fontPending && fItalic,
-                                                fontPending ? fFamily : QString());
-                q.setFont(font);
-                q.setPen(QPen(color));
-                // drawText takes the BASELINE; the anchor positions the line box
-                // (ascent + descent), the box day_qt_measure_text reports. Same arithmetic
-                // as TextAnchor::offset in day-spec, from metrics this draw already holds.
-                // The PAINTER's device resolves the point size (a widget, an export image and a
-                // PDF page can differ in DPI), so the metrics must come from that device too.
-                QFontMetricsF fm(font, q.device());
-                const int ah = (int)f / 4, av = (int)f % 4;
-                const double w = fm.horizontalAdvance(t);
-                const double dx = ah == 1 ? -w / 2.0 : ah == 2 ? -w : 0.0;
-                const double dy = av == 1   ? -fm.height() / 2.0
-                                  : av == 2 ? -fm.ascent()
-                                  : av == 3 ? -fm.height()
-                                            : 0.0;
-                q.drawText(QPointF(a + dx, b + dy + fm.ascent()), t);
+            case 9: {
+                if (saved.isEmpty()) break;
+                now = saved.takeLast();
+                const int was = opened.takeLast();
+                if (was < 0) break;
+                DayCanvasLayer &done = list.layers[was];
+                done.end = i;
+                // A mask only takes away.
+                if (done.mask) break;
+                const double r = std::ceil(done.blur * 1.5);
+                inside().ink |= now.shows(done.ink.adjusted(-r, -r, r, r));
+                inside().marks += now.shadow.on() ? 2 : 1;
                 break;
             }
-            case 19: { // font for the next text: a weight (0 default), b italic; family on texts
-                fFamily = ti < texts.size() ? texts[ti++] : QString();
-                fWeight = (int)a; fItalic = b > 0.5;
-                fontPending = true;
-                break;
-            }
-            case 10:
-                // Packed affine (a,b,c,d,tx,ty); QTransform(m11,m12,m21,m22,dx,dy) has the same
-                // row-vector meaning. combine=true concatenates onto the current world transform.
-                q.setWorldTransform(QTransform(a, b, c, d, e, f), true);
-                break;
-            case 11: case 12: { // polygon (11 fill / 12 stroke); points in texts as "x,y x,y …"
-                // The texts entry is consumed either way: that channel is positional, so a
-                // cache hit that skipped it would desynchronize every record after this one.
-                QString t = ti < texts.size() ? texts[ti++] : QString();
-                QPolygonF poly = cachedPolygon(a, t);
-                if (poly.size() >= 2) {
-                    if (k == 11) {
-                        q.setPen(Qt::NoPen);
-                        q.setBrush(gradPending ? gradBrush(poly.boundingRect()) : QBrush(color));
-                        q.drawPolygon(poly);
-                    }
-                    else { q.setPen(strokePen(poly.boundingRect())); q.setBrush(Qt::NoBrush); q.drawPolygon(poly); }
-                }
-                break;
-            }
-            case 15: case 16: { // path (15 fill / 16 stroke); segments in texts, f = fill rule
-                QString spec = ti < texts.size() ? texts[ti++] : QString();
-                QPainterPath path = cachedPath(a, spec, (int)f);
-                if (k == 15) {
-                    q.setPen(Qt::NoPen);
-                    q.setBrush(gradPending ? gradBrush(path.boundingRect()) : QBrush(color));
-                    q.drawPath(path);
-                } else {
-                    q.setPen(strokePen(path.boundingRect())); q.setBrush(Qt::NoBrush); q.drawPath(path);
-                }
-                break;
-            }
-            case 17: { // clip: f names the shape, a..d geometry, e radius or fill rule
-                QPainterPath clip;
-                switch ((int)f) {
-                    case 1: clip.addRoundedRect(QRectF(a, b, c, d), e, e); break;
-                    case 2: clip.addEllipse(QRectF(a, b, c, d)); break;
-                    // Both take a CACHED copy: `clip` is a local, so adding to it leaves the
-                    // cached geometry untouched, and `setClipPath` only ever reads it.
-                    case 3: clip = cachedPath(a, ti < texts.size() ? texts[ti++] : QString(), (int)e); break;
-                    case 4: clip.addPolygon(cachedPolygon(a, ti < texts.size() ? texts[ti++] : QString())); break;
-                    default: clip.addRect(QRectF(a, b, c, d)); break;
-                }
-                // IntersectClip, matching the spec: a clip only ever narrows until restore.
-                q.setClipPath(clip, Qt::IntersectClip);
-                break;
-            }
-            case 18: { // stroke style for the next stroke: a cap, b join, c miter, d phase
-                QString t = ti < texts.size() ? texts[ti++] : QString();
-                sCap = (int)a; sJoin = (int)b; sMiter = c; sPhase = d;
-                sDash.clear();
-                for (const QString &v : t.split(' ', Qt::SkipEmptyParts)) sDash << v.toDouble();
-                stylePending = true;
-                break;
-            }
-            case 14: { // set-gradient (f = type): stops ride the texts channel as "offset,aarrggbb …"
-                QString t = ti < texts.size() ? texts[ti++] : QString();
-                gradType = (int)f;
-                gstops.clear();
-                for (const QString &pair : t.split(' ', Qt::SkipEmptyParts)) {
-                    int comma = pair.indexOf(',');
-                    if (comma <= 0) continue;
-                    double off = pair.left(comma).toDouble();
-                    unsigned bits = pair.mid(comma + 1).toUInt(nullptr, 16);
-                    gstops << QGradientStop(off, QColor((bits >> 16) & 0xff, (bits >> 8) & 0xff,
-                                                        bits & 0xff, (bits >> 24) & 0xff));
-                }
-                gsx = a; gsy = b; gex = c; gey = d;
-                gradPending = !gstops.isEmpty();
-                break;
-            }
-            case 22: { // image: a,b origin · c,d size · e the BitmapId · f opacity (docs/images.md)
-                auto it = day_qt_bitmaps().constFind((quint64)e);
-                // A released bitmap draws nothing rather than a placeholder: a canvas
-                // re-records on every tracked read, so a handle can be dropped between the
-                // record and this replay.
-                if (it == day_qt_bitmaps().constEnd()) break;
-                QRectF target(a, b, c, d);
-                QRectF src(0, 0, it->width(), it->height());
-                if (srcPending) {
-                    // The region is in the image's pixels, which is what QPainter's source
-                    // rect takes whatever the image's devicePixelRatio. Clamped to the image
-                    // with its mapping into the target kept (day_spec::clamp_image_source); an
-                    // empty intersection draws nothing.
-                    const QRectF inside = srcRect.intersected(src);
-                    if (srcRect.isEmpty() || inside.isEmpty()) break;
-                    const qreal kx = c / srcRect.width(), ky = d / srcRect.height();
-                    target = QRectF(a + (inside.x() - srcRect.x()) * kx, b + (inside.y() - srcRect.y()) * ky,
-                                    inside.width() * kx, inside.height() * ky);
-                    src = inside;
-                }
-                const qreal was = q.opacity();
-                q.setOpacity(was * qBound(0.0, f, 1.0));
-                q.drawImage(target, *it, src);
-                q.setOpacity(was);
-                break;
-            }
-            case 23: { // image source for the next image: a,b origin · c,d size, in pixels
-                srcRect = QRectF(a, b, c, d);
-                srcPending = true;
-                break;
+            case 10: now.ctm = QTransform(op.a, op.b, op.c, op.d, op.e, op.f) * now.ctm; break;
+            case 17: now.clip &= now.ctm.mapRect(op.f == 0 ? op.rect() : op.path.controlPointRect()); break;
+            case 24: now.shadow = DayShadow{op.color, op.c, op.a, op.b}; break;
+            case 25: if (op.a != 0) pixels(); break;
+            default: {
+                inside().ink |= now.shows(now.ctm.mapRect(day_qt_op_ink(list, op)));
+                const int copies = op.extra < 0 ? 1 : qMax(1, (int)list.extras[op.extra].at.size());
+                inside().marks += now.shadow.on() ? 2 * copies : copies;
             }
         }
-        if (!stampAt.isEmpty()) q.restore();
-        };
-        if (draws && muted) {
-            // Consume what the record would have, and draw nothing.
-            if (k == 7 || k == 11 || k == 12 || k == 15 || k == 16) ti = tiStart + 1;
-            gradPending = false;
-            stampAt.clear();
-            stylePending = fontPending = srcPending = false;
-            continue;
-        }
-        if (draws && shadow.on() && layerScale > 0) {
-            // QPainter has no shadow. The record is drawn alone into a transparent layer, in
-            // pixels, under the same transform; the layer's alpha is blurred, tinted and drawn
-            // back at the offset with the transform reset, so the offset and the blur stay in
-            // points whatever the canvas has been scaled or turned by. The current clip and
-            // blend mode still apply to it, as they will to the record itself.
-            QRectF box = opBounds();
-            if (box.isValid()) {
-                QRectF dev;
-                const QTransform world = p.worldTransform();
-                for (int rep = 0; rep < reps; ++rep)
-                    dev |= world.mapRect(stampAt.isEmpty() ? box : box.translated(stampAt[rep]));
-                const double reach = shadow.reach();
-                // Only a silhouette whose shadow can land on the canvas matters.
-                const QRectF useful = QRectF(QPointF(0, 0), logical)
-                    .translated(-shadow.dx, -shadow.dy).adjusted(-reach, -reach, reach, reach);
-                dev = dev.adjusted(-reach, -reach, reach, reach) & useful;
-                const QRect px = QRectF(dev.x() * layerScale, dev.y() * layerScale,
-                                        dev.width() * layerScale, dev.height() * layerScale).toAlignedRect();
-                if (!px.isEmpty() && (qint64)px.width() * px.height() <= (qint64)64 * 1024 * 1024) {
-                    QImage layer(px.size(), QImage::Format_ARGB32_Premultiplied);
-                    if (!layer.isNull()) {
-                        layer.fill(Qt::transparent);
-                        // Point sizes resolve against the device's DPI: give the layer the
-                        // real device's, or text would cast a shadow of another size.
-                        if (const QPaintDevice *device = p.device()) {
-                            layer.setDotsPerMeterX(qRound(device->logicalDpiX() / 0.0254));
-                            layer.setDotsPerMeterY(qRound(device->logicalDpiY() / 0.0254));
-                        }
-                        {
-                            QPainter lp(&layer);
-                            lp.setRenderHints(p.renderHints());
-                            lp.setFont(p.font());
-                            lp.setWorldTransform(world * QTransform::fromScale(layerScale, layerScale)
-                                                 * QTransform::fromTranslate(-px.x(), -px.y()));
-                            for (int rep = 0; rep < reps; ++rep) drawOne(lp, rep);
-                        }
-                        const QImage cast = day_qt_shadow_image(layer, shadow.color,
-                                                                shadow.blur / 2.0 * layerScale);
-                        if (!cast.isNull()) {
-                            p.save();
-                            p.resetTransform();
-                            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-                            p.drawImage(QRectF(px.x() / layerScale + shadow.dx, px.y() / layerScale + shadow.dy,
-                                               px.width() / layerScale, px.height() / layerScale), cast);
-                            p.restore();
-                        }
-                    }
-                }
-            }
-        }
-        for (int rep = 0; rep < reps; ++rep) drawOne(p, rep);
-        // A gradient belongs to the one record after it, whichever kind that was.
-        if (draws) gradPending = false;
-        stampAt.clear();
-        // A style record applies to one stroke; anything else that consumed the pen clears it
-        // too, so it can never leak into a later record. Same for a font and its text.
-        if (k != 18) stylePending = false;
-        if (k != 19) fontPending = false;
-        if (k != 23) srcPending = false;
+    }
+    // A layer nothing closed runs to the end of the list.
+    while (!opened.isEmpty()) {
+        now = saved.takeLast();
+        const int open = opened.takeLast();
+        if (open < 0) continue;
+        list.layers[open].end = (int)list.ops.size();
+        DayCanvasLayer &outer = now.layer < 0 ? list.whole : list.layers[now.layer];
+        outer.ink |= now.shows(list.layers[open].ink);
+        outer.marks += 2;
     }
 }
+
+// A gradient over `bounds` as a brush, its conic form as a picture for a document, which has no
+// conical fill: three pixels to the point.
+static QBrush day_qt_canvas_brush(int kind, const double at[4], const QGradientStops &stops,
+                                  const QRectF &bounds, bool vector) {
+    const QBrush brush = day_qt_gradient_brush(kind, at[0], at[1], at[2], at[3], stops, bounds);
+    if (kind != 2 || !vector) return brush;
+    const double k = 3.0;
+    const QSize px((int)std::ceil(bounds.width() * k), (int)std::ceil(bounds.height() * k));
+    if (px.isEmpty() || px.width() > 4096 || px.height() > 4096) return QBrush(stops.first().second);
+    QImage picture(px, QImage::Format_ARGB32_Premultiplied);
+    picture.fill(Qt::transparent);
+    {
+        QPainter q(&picture);
+        q.scale(k, k);
+        q.translate(-bounds.topLeft());
+        q.fillRect(bounds, brush);
+    }
+    QBrush textured(picture);
+    textured.setTransform(QTransform::fromTranslate(bounds.x(), bounds.y()).scale(1.0 / k, 1.0 / k));
+    return textured;
+}
+
+/// Decode an op list (day_spec::encode_ops_with_geometry): nine numbers to a record, the texts
+/// joined with U+001F, and the points of every path and polygon as numbers. `paths` keeps paths
+/// across drawings, or is null. The kinds that come out are the ones day-spec sends, but that an
+/// arc and a polygon have become paths (15 and 16), and the records that only describe the next
+/// one (14, 18 to 21, 23) are gone, folded into it. They come in any order and all of them count.
+static DayCanvasList day_qt_canvas_decode(const double *nums, int n, const char *joined,
+                                          const double *points, int count, DayCanvasPaths *paths,
+                                          bool vector) {
+    DayCanvasList list;
+    if (!nums || n < 9) return list;
+    list.ops.reserve(n / 9);
+    DayCanvasTexts texts(joined);
+    // What the records so far say about the next operation.
+    int gradient = -1;
+    double place[4] = {0, 0, 0, 0};
+    QGradientStops stops;
+    bool styled = false;
+    int cap = 0, join = 0;
+    double miter = 10.0, phase = 0.0;
+    QVector<double> dash;
+    DayCanvasExtra extra;
+    bool hasExtra = false;
+    int copies = 0;
+    // The last flat brush and pen, for the runs of one color most drawings are made of.
+    QBrush flat(Qt::black);
+    QPen line;
+    bool lineSet = false;
+    // The run of the geometry channel a record names, or nothing if it is out of bounds.
+    auto run = [&](double from, double many, int &size) -> const double * {
+        size = 0;
+        if (!points || !(from >= 0) || !(many > 0) || from + many > count) return nullptr;
+        size = (int)many;
+        return points + (qptrdiff)from;
+    };
+    // The path of a record whose key, offset and count are in slots a, b and c.
+    auto pathOf = [&](const double *r, bool polygon, bool evenOdd) {
+        int size = 0;
+        const double *v = run(r[2], r[3], size);
+        auto build = [&]() {
+            QPainterPath path;
+            path.setFillRule(evenOdd ? Qt::OddEvenFill : Qt::WindingFill);
+            if (polygon) {
+                path.reserve(size / 2 + 1);
+                for (int i = 0; i + 1 < size; i += 2) {
+                    if (i == 0) path.moveTo(v[0], v[1]);
+                    else path.lineTo(v[i], v[i + 1]);
+                }
+                if (size >= 2) path.closeSubpath();
+                return path;
+            }
+            path.reserve(size / 3 + 1);
+            // day_spec::path_numbers: a command, then its points.
+            static const int takes[5] = {2, 2, 4, 6, 0};
+            for (int i = 0; i < size;) {
+                const int cmd = (int)v[i++];
+                if (cmd < 0 || cmd > 4 || i + takes[cmd] > size) break;
+                switch (cmd) {
+                    case 0: path.moveTo(v[i], v[i + 1]); break;
+                    case 1: path.lineTo(v[i], v[i + 1]); break;
+                    case 2: path.quadTo(v[i], v[i + 1], v[i + 2], v[i + 3]); break;
+                    case 3: path.cubicTo(v[i], v[i + 1], v[i + 2], v[i + 3], v[i + 4], v[i + 5]); break;
+                    default: path.closeSubpath(); break;
+                }
+                i += takes[cmd];
+            }
+            return path;
+        };
+        const qint64 key = (qint64)r[1];
+        if (key == 0 || !paths) return build();
+        return paths->get(key, build, [](const QPainterPath &p) { return (qint64)p.elementCount() + 8; });
+    };
+    bool layered = false;
+    for (int i = 0; i + 8 < n; i += 9) {
+        const double *r = nums + i;
+        const int k = (int)r[0];
+        const unsigned bits = (unsigned)r[8];
+        const QColor color((bits >> 16) & 0xff, (bits >> 8) & 0xff, bits & 0xff, (bits >> 24) & 0xff);
+        switch (k) {
+            case 14: { // set-gradient (f = type): stops ride the texts channel as "offset,aarrggbb …"
+                stops.clear();
+                for (const QByteArray &pair : texts.next().split(' ')) {
+                    const int comma = (int)pair.indexOf(',');
+                    if (comma <= 0) continue;
+                    const unsigned c = pair.mid(comma + 1).toUInt(nullptr, 16);
+                    stops << QGradientStop(pair.left(comma).toDouble(),
+                                           QColor((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff, (c >> 24) & 0xff));
+                }
+                gradient = stops.isEmpty() ? -1 : (int)r[6];
+                for (int j = 0; j < 4; j++) place[j] = r[1 + j];
+                continue;
+            }
+            case 18: // stroke style: a cap, b join, c miter, d phase; the dashes in texts
+                styled = true;
+                cap = (int)r[1]; join = (int)r[2]; miter = r[3]; phase = r[4];
+                dash = texts.numbers();
+                continue;
+            case 19: // font: a weight (0 default), b italic; the family in texts
+                extra.weight = (int)r[1];
+                extra.italic = r[2] > 0.5;
+                extra.family = QString::fromUtf8(texts.next());
+                hasExtra = true;
+                continue;
+            case 20: // stamp: a = how many places follow
+                extra.at.clear();
+                copies = qMax(0, (int)r[1]);
+                extra.at.reserve(qMin(copies, n / 9 * 4));
+                hasExtra = true;
+                continue;
+            case 21:
+                // Four points per record, the last one's y in the color's slot. The last record of
+                // a run is padded with zeros, so the header's count says where the real ones stop.
+                for (int j = 0; j < 4 && extra.at.size() < copies; j++)
+                    extra.at << QPointF(r[1 + 2 * j], r[2 + 2 * j]);
+                continue;
+            case 23: // image source: a,b origin · c,d size, in the image's pixels
+                extra.source = QRectF(r[1], r[2], r[3], r[4]);
+                extra.part = true;
+                hasExtra = true;
+                continue;
+            default: break;
+        }
+        DayCanvasOp op;
+        op.kind = k;
+        op.a = r[1]; op.b = r[2]; op.c = r[3]; op.d = r[4]; op.e = r[5]; op.f = r[6]; op.g = r[7];
+        QRectF bounds = op.rect();
+        // Qt limits a corner's two radii separately, which makes an ellipse of a radius past half
+        // the short side; everywhere else that is a capsule.
+        if (k == 2 || k == 13 || (k == 17 && op.f == 1))
+            op.e = qBound(0.0, op.e, qMin(qAbs(op.c), qAbs(op.d)) / 2.0);
+        bool fills = false, strokes = false, known = true;
+        switch (k) {
+            case 0: case 2: case 3: fills = true; break;
+            case 1: case 4: case 13: strokes = true; break;
+            case 5: // arc: Day's angles run clockwise, Qt's the other way
+                op.kind = 16;
+                op.path.arcMoveTo(bounds, -op.e);
+                op.path.arcTo(bounds, -op.e, -op.f);
+                strokes = true;
+                break;
+            case 6:
+                bounds = QRectF(QPointF(op.a, op.b), QPointF(op.c, op.d)).normalized();
+                strokes = true;
+                break;
+            case 7:
+                extra.text = QString::fromUtf8(texts.next());
+                op.color = color;
+                hasExtra = true;
+                break;
+            case 11: case 12: case 15: case 16:
+                texts.next();
+                op.path = pathOf(r, k <= 12, k == 15 && r[6] == 1);
+                op.kind = k == 11 || k == 15 ? 15 : 16;
+                bounds = op.path.boundingRect();
+                fills = op.kind == 15;
+                strokes = !fills;
+                break;
+            case 17: // clip: f names the shape, a..d geometry, e radius or fill rule
+                if (op.f == 3 || op.f == 4) {
+                    texts.next();
+                    op.path = pathOf(r, op.f == 4, op.f == 3 && op.e == 1);
+                } else if (op.f == 1) {
+                    op.path.addRoundedRect(bounds, op.e, op.e);
+                } else if (op.f == 2) {
+                    op.path.addEllipse(bounds);
+                }
+                break;
+            case 24: // set-shadow: a,b offset · c blur · the color slot; clear = no shadow
+                op.color = color;
+                op.c = qMax(0.0, op.c);
+                break;
+            case 26: { // layer: a opacity · b blur · c mask · d a matrix in texts
+                DayCanvasLayer layer;
+                layer.opacity = qBound(0.0, op.a, 1.0);
+                layer.blur = qMax(0.0, op.b);
+                layer.mask = op.c > 0.5;
+                const QVector<double> m = texts.numbers();
+                layer.recolor = m.size() == 20;
+                for (int j = 0; layer.recolor && j < 20; j++) layer.colors[j] = (float)m[j];
+                op.layer = (int)list.layers.size();
+                list.layers << layer;
+                layered = true;
+                break;
+            }
+            case 25: layered |= op.a != 0; break;
+            case 8: case 9: case 10: case 22: case 27: break;
+            default: known = false; break;
+        }
+        if (fills || strokes) {
+            QBrush ink;
+            if (gradient >= 0) {
+                ink = day_qt_canvas_brush(gradient, place, stops, bounds, vector);
+            } else {
+                if (flat.color() != color) flat = QBrush(color);
+                ink = flat;
+            }
+            if (fills) {
+                op.brush = ink;
+            } else if (lineSet && !styled && gradient < 0 && line.widthF() == r[7] && line.color() == color) {
+                op.pen = line;
+            } else {
+                // Day's defaults, a butt cap and a miter join, are not Qt's.
+                QPen pen(ink, r[7]);
+                pen.setCapStyle(!styled || cap == 0 ? Qt::FlatCap : cap == 1 ? Qt::RoundCap : Qt::SquareCap);
+                pen.setJoinStyle(!styled || join == 0 ? Qt::MiterJoin : join == 1 ? Qt::RoundJoin : Qt::BevelJoin);
+                pen.setMiterLimit(styled ? miter : 10.0);
+                double total = 0, least = 0;
+                for (double v : dash) { total += v; least = qMin(least, v); }
+                if (styled && total > 0 && least >= 0) {
+                    // Qt's dash pattern is in pen widths, and wants an even count: an odd one
+                    // runs through twice, dashes and gaps changing places.
+                    const double unit = r[7] > 0.0 ? r[7] : 1.0;
+                    QList<qreal> pattern;
+                    for (int turn = 0; turn < 1 + dash.size() % 2; turn++)
+                        for (double v : dash) pattern << v / unit;
+                    pen.setDashPattern(pattern);
+                    pen.setDashOffset(phase / unit);
+                }
+                op.pen = pen;
+                lineSet = !styled && gradient < 0;
+                if (lineSet) line = pen;
+            }
+        }
+        const bool draws = fills || strokes || k == 7 || k == 22 || k == 27;
+        if (draws && hasExtra) {
+            op.extra = (int)list.extras.size();
+            list.extras << extra;
+        }
+        if (known) list.ops << op;
+        // All of it belonged to this one operation, whichever kind that was.
+        gradient = -1;
+        styled = false;
+        dash.clear();
+        if (hasExtra) extra = DayCanvasExtra();
+        hasExtra = false;
+    }
+    if (layered) day_qt_canvas_survey(list);
+    return list;
+}
+
+// A line of canvas text laid out, with the box its anchor refers to.
+struct DayCanvasLine {
+    QFont font;
+    QStaticText text;
+    double width = 0, height = 0, ascent = 0;
+};
+
+// The lines laid out lately, by text, font and the DPI points are resolved at: shaping a line
+// costs several times what drawing it does, and a label that moves is the same line.
+static DayCanvasLine day_qt_canvas_line(const DayCanvasOp &op, const DayCanvasExtra &x, QPaintDevice *device) {
+    using Key = std::pair<std::pair<QString, QString>, std::pair<double, int>>;
+    // Never freed: fonts must not outlive the application object, which goes before statics do.
+    static auto &lines = *new DayGenerations<Key, DayCanvasLine>(2048);
+    static QFont &ui = *new QFont;
+    const QFont now = QApplication::font();
+    if (ui != now) {
+        ui = now;
+        lines.clear();
+    }
+    const int dpi = device ? device->logicalDpiY() : 0;
+    const Key key{{x.text, x.family}, {op.e, dpi * 2048 + x.weight * 2 + (x.italic ? 1 : 0)}};
+    return lines.get(key, [&]() {
+        DayCanvasLine line;
+        line.font = day_qt_line_font(op, x, 1.0);
+        const QFontMetricsF fm = device ? QFontMetricsF(line.font, device) : QFontMetricsF(line.font);
+        line.width = fm.horizontalAdvance(x.text);
+        line.height = fm.height();
+        line.ascent = fm.ascent();
+        line.text.setTextFormat(Qt::PlainText);
+        // One line, whatever it holds.
+        line.text.setText(QString(x.text).replace(QLatin1Char('\n'), QLatin1Char(' ')));
+        return line;
+    }, [](const DayCanvasLine &) { return 1; });
+}
+
+// A copy of part of a bitmap at one size in pixels.
+struct DayCopyKey {
+    quint64 id;
+    QRect part;
+    QSize size;
+    bool operator==(const DayCopyKey &o) const { return id == o.id && part == o.part && size == o.size; }
+    friend size_t qHash(const DayCopyKey &k, size_t seed = 0) {
+        return qHashMulti(seed, k.id, k.part.x(), k.part.y(), k.part.width(), k.part.height(),
+                          k.size.width(), k.size.height());
+    }
+};
+static DayGenerations<DayCopyKey, QImage> &day_qt_canvas_copies() {
+    // 32 MB to a generation.
+    static DayGenerations<DayCopyKey, QImage> copies(qint64(32) << 20);
+    return copies;
+}
+
+// The part of a bitmap scaled to `size`, in the one pixel format QPainter draws without
+// converting. Scaling down well means averaging, so a sprite drawn a hundred times, or on every
+// frame, is averaged once and then laid down pixel for pixel.
+static QImage day_qt_scaled_copy(quint64 id, const QImage &from, const QRect &part, const QSize &size) {
+    return day_qt_canvas_copies().get(DayCopyKey{id, part, size}, [&]() {
+        QImage copy = part == from.rect() ? from : from.copy(part);
+        copy.setDevicePixelRatio(1.0);
+        copy = std::move(copy).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        return copy.size() == size ? copy
+                                   : copy.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }, [](const QImage &copy) { return (qint64)copy.sizeInBytes(); });
+}
+
+// Recolor premultiplied pixels by a 4 × 5 matrix over straight color, clamped
+// (day_spec::ColorMatrix::apply_premultiplied).
+static void day_qt_recolor(QImage &picture, const float m[20]) {
+    for (int y = 0; y < picture.height(); y++) {
+        QRgb *row = reinterpret_cast<QRgb *>(picture.scanLine(y));
+        for (int x = 0; x < picture.width(); x++) {
+            const QRgb px = row[x];
+            const float a = float(qAlpha(px));
+            // Nothing drawn here, and nothing the matrix adds of its own.
+            if (a == 0 && m[19] <= 0) continue;
+            const float k = a > 0 ? 1.0f / a : 0.0f;
+            const float in[4] = {qRed(px) * k, qGreen(px) * k, qBlue(px) * k, a / 255.0f};
+            float out[4];
+            for (int i = 0; i < 4; i++) {
+                const float *w = m + i * 5;
+                out[i] = qBound(0.0f, w[0] * in[0] + w[1] * in[1] + w[2] * in[2] + w[3] * in[3] + w[4], 1.0f);
+            }
+            const float t = out[3] * 255.0f;
+            row[x] = qRgba(int(out[0] * t + 0.5f), int(out[1] * t + 0.5f), int(out[2] * t + 0.5f), int(t + 0.5f));
+        }
+    }
+}
+
+// Paints a decoded list, or one layer of it. The widget, the offscreen bitmap and every PDF page
+// go through this one class, so an export matches the screen.
+class DayCanvasPainter {
+    QPainter &p;
+    const DayCanvasList &list;
+    // From points of the canvas to `p`'s own space. The offset and the blur of a shadow, and a
+    // layer's blur, are in points of the canvas as a whole, so they take this and never the
+    // current transform.
+    const QTransform base;
+    // Pixels to one unit of `p`'s own space: the screen's ratio, or the fineness chosen for the
+    // pictures on a PDF page.
+    const double density;
+    // Multiplies text sizes: 1 wherever the device resolves points at the screen's DPI, and
+    // screen DPI / 72 on a PDF page, where one unit is one PDF point.
+    const double fontScale;
+    // A PDF page, where shapes, text and images stay what they are.
+    const bool vector;
+    // The graphics state QPainter does not keep, or not in a form that can be asked for.
+    struct State {
+        DayShadow shadow;
+        int blend = 0;
+        QRectF clip; // the box round the clip, in pixels
+    } now;
+
+public:
+    DayCanvasPainter(QPainter &painter, const DayCanvasList &ops, const QTransform &points,
+                     double pixels, double fonts, bool document, const QRectF &clip)
+        : p(painter), list(ops), base(points), density(pixels), fontScale(fonts), vector(document) {
+        now.clip = clip;
+        p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    }
+
+    // The whole drawing, onto something that holds other things too.
+    void paint() {
+        if (list.apart) layer(list.whole, 0);
+        else run(0, (int)list.ops.size());
+    }
+    // The whole drawing, onto a clear picture of its own.
+    void paintAlone() { run(0, (int)list.ops.size()); }
+
+private:
+    QTransform toPixels() const { return QTransform::fromScale(density, density); }
+    double scale() const { return std::sqrt(std::abs(base.determinant())) * density; }
+
+    static QPainter::CompositionMode composition(int blend) {
+        switch (blend) { // day_spec::BlendMode::wire()
+            case 1: return QPainter::CompositionMode_Multiply;
+            case 2: return QPainter::CompositionMode_Screen;
+            case 3: return QPainter::CompositionMode_Overlay;
+            case 4: return QPainter::CompositionMode_Darken;
+            case 5: return QPainter::CompositionMode_Lighten;
+            case 6: return QPainter::CompositionMode_Plus;
+            case 7: return QPainter::CompositionMode_DestinationOut;
+            case 8: return QPainter::CompositionMode_ColorDodge;
+            case 9: return QPainter::CompositionMode_ColorBurn;
+            case 10: return QPainter::CompositionMode_HardLight;
+            case 11: return QPainter::CompositionMode_SoftLight;
+            case 12: return QPainter::CompositionMode_Difference;
+            case 13: return QPainter::CompositionMode_Exclusion;
+            default: return QPainter::CompositionMode_SourceOver;
+        }
+    }
+
+    void run(int from, int to) {
+        QVector<State> saved;
+        for (int i = from; i < to; i++) {
+            const DayCanvasOp &op = list.ops[i];
+            switch (op.kind) {
+                case 8: p.save(); saved.append(now); break;
+                case 9: // one with no save to match would unwind the caller's own state
+                    if (saved.isEmpty()) break;
+                    p.restore();
+                    now = saved.takeLast();
+                    break;
+                // QTransform(m11,m12,m21,m22,dx,dy) means what Day's affine does.
+                case 10: p.setWorldTransform(QTransform(op.a, op.b, op.c, op.d, op.e, op.f), true); break;
+                case 17: {
+                    const bool plain = op.f == 0;
+                    now.clip &= pixels(plain ? op.rect() : op.path.controlPointRect());
+                    if (plain) p.setClipRect(op.rect(), Qt::IntersectClip);
+                    else p.setClipPath(op.path, Qt::IntersectClip);
+                    break;
+                }
+                case 24: now.shadow = DayShadow{op.color, op.c, op.a, op.b}; break;
+                case 25:
+                    now.blend = (int)op.a;
+                    p.setCompositionMode(composition(now.blend));
+                    break;
+                case 26: {
+                    const DayCanvasLayer &inner = list.layers[op.layer];
+                    layer(inner, i + 1);
+                    i = inner.end;
+                    break;
+                }
+                default: mark(op); break;
+            }
+        }
+        for (qsizetype k = saved.size(); k > 0; k--) p.restore();
+    }
+
+    // A box in the current coordinates, as pixels.
+    QRectF pixels(const QRectF &box) const { return toPixels().mapRect(p.worldTransform().mapRect(box)); }
+
+    // One operation, or each copy of a stamp: a mark of its own, with its own shadow.
+    void mark(const DayCanvasOp &op) {
+        const DayCanvasExtra *x = op.extra < 0 ? nullptr : &list.extras[op.extra];
+        if (!x || x->at.isEmpty()) {
+            one(op, pixelsOfMark(op));
+            return;
+        }
+        const QTransform world = p.worldTransform();
+        for (const QPointF &at : x->at) {
+            p.setWorldTransform(QTransform::fromTranslate(at.x(), at.y()) * world);
+            one(op, pixelsOfMark(op));
+        }
+        p.setWorldTransform(world);
+    }
+    // Where a mark can show. Only a shadow asks.
+    QRectF pixelsOfMark(const DayCanvasOp &op) const {
+        if (!now.shadow.on()) return QRectF();
+        if (op.extra < 0 || list.extras[op.extra].at.isEmpty()) return pixels(day_qt_op_ink(list, op));
+        DayCanvasOp single = op;
+        // Text is never stamped, so nothing here needs the extra.
+        single.extra = -1;
+        return pixels(day_qt_op_ink(list, single));
+    }
+    void one(const DayCanvasOp &op, const QRectF &ink) {
+        if (now.shadow.on()) {
+            const QTransform world = p.worldTransform() * toPixels();
+            cast(ink, [&](QPainter &q) {
+                q.setWorldTransform(world, true);
+                draw(q, op, 1.0);
+            });
+        }
+        draw(p, op, density);
+    }
+
+    // An empty picture whose text comes out the size it does on the device itself.
+    QImage picture(const QSize &size) const {
+        QImage out;
+        if (size.isEmpty() || (qint64)size.width() * size.height() > DAY_CANVAS_PIXELS) return out;
+        out = QImage(size, QImage::Format_ARGB32_Premultiplied);
+        if (out.isNull()) return out;
+        out.fill(Qt::transparent);
+        if (const QPaintDevice *device = p.device()) {
+            out.setDotsPerMeterX(qRound(device->logicalDpiX() / 0.0254));
+            out.setDotsPerMeterY(qRound(device->logicalDpiY() / 0.0254));
+        }
+        return out;
+    }
+
+    // Lay a picture down pixel on pixel with its corner at `at`, under the clip and mode in force.
+    void lay(const QImage &img, const QPoint &at, double opacity) {
+        const QTransform world = p.worldTransform();
+        const qreal was = p.opacity();
+        p.setWorldTransform(QTransform::fromScale(1.0 / density, 1.0 / density));
+        p.setOpacity(was * opacity);
+        p.drawImage(QPointF(at), img);
+        p.setOpacity(was);
+        p.setWorldTransform(world);
+    }
+
+    // Draw the shadow in force of what `ink` paints: QPainter has none. It is painted alone
+    // onto a clear picture, already moved by the offset, and its blurred, tinted coverage is
+    // laid under the clip. `box` is where it can show, in pixels.
+    template <typename Ink>
+    void cast(const QRectF &box, Ink ink) {
+        const DayShadow &s = now.shadow;
+        const double sigma = s.blur / 2.0 * scale();
+        const double reach = std::ceil(sigma * 3.0) + 1.0;
+        const QPointF off = (base.map(QPointF(s.dx, s.dy)) - base.map(QPointF(0, 0))) * density;
+        const QRect area = (box.translated(off).adjusted(-reach, -reach, reach, reach)
+                            & now.clip.adjusted(-reach, -reach, reach, reach)).toAlignedRect();
+        QImage alone = picture(area.size());
+        if (alone.isNull()) return;
+        {
+            QPainter q(&alone);
+            q.setRenderHints(p.renderHints());
+            q.translate(off - area.topLeft());
+            ink(q);
+        }
+        const QImage shade = day_qt_shadow_image(alone, s.color, sigma);
+        if (!shade.isNull()) lay(shade, area.topLeft(), 1.0);
+    }
+
+    void layer(const DayCanvasLayer &l, int from) {
+        const State outside = now;
+        const bool plain = !l.mask && !l.recolor && l.blur <= 0 && !l.pixels
+                           && !now.shadow.on() && now.blend == 0;
+        // Nothing to compose: what a single thing does under an opacity is what it does in a
+        // layer with that opacity. Several things have to be opaque for that, and a layer
+        // around this one may have been left out the same way and be fading them already.
+        if (plain && (l.marks <= 1 || (l.opacity >= 1.0 && p.opacity() >= 1.0))) {
+            p.save();
+            p.setOpacity(p.opacity() * l.opacity);
+            run(from, l.end);
+            p.restore();
+            now = outside;
+            return;
+        }
+        const double sigma = l.blur / 2.0 * scale();
+        const double spread = std::ceil(sigma * 3.0) + 1.0;
+        // What can be seen of the finished layer: the part inside the clip, and the part whose
+        // shadow falls inside it. The content that blurs into that part is wanted too.
+        QRectF seen = now.clip;
+        if (now.shadow.on() && !l.mask) {
+            const DayShadow &s = now.shadow;
+            const double r = std::ceil(s.blur * 1.5 * scale()) + 1.0;
+            const QPointF off = (base.map(QPointF(s.dx, s.dy)) - base.map(QPointF(0, 0))) * density;
+            seen |= now.clip.translated(-off).adjusted(-r, -r, r, r);
+        }
+        seen.adjust(-spread, -spread, spread, spread);
+        // A matrix that adds alpha of its own colors what the content leaves empty as well.
+        const QRectF ink = l.recolor && l.colors[19] > 0
+            ? seen
+            : toPixels().mapRect(base.mapRect(l.ink)).adjusted(-spread, -spread, spread, spread);
+        const QRect area = (ink & seen).toAlignedRect();
+        QImage held = picture(area.size());
+        if (held.isNull()) {
+            if (l.mask) {
+                // A mask with nothing in it leaves nothing.
+                emptyAround(QRect());
+            } else if (!area.isEmpty()) {
+                // More pixels than a picture may hold: the content as it is, unfiltered.
+                p.save();
+                run(from, l.end);
+                p.restore();
+                now = outside;
+            }
+            return;
+        }
+        {
+            QPainter q(&held);
+            const QTransform place = toPixels() * QTransform::fromTranslate(-area.x(), -area.y());
+            q.setWorldTransform(p.worldTransform() * place);
+            DayCanvasPainter inner(q, list, base * place, 1.0, fontScale, false, QRectF(held.rect()));
+            inner.run(from, l.end);
+        }
+        if (l.recolor) day_qt_recolor(held, l.colors);
+        day_qt_blur_bytes(held.bits(), held.width(), held.height(), (int)held.bytesPerLine(), 4, sigma);
+        double opacity = l.opacity;
+        // These two are not the same thing as a lighter picture under a painter's opacity.
+        if (opacity < 1.0 && (l.mask || now.blend == 6)) {
+            QPainter q(&held);
+            q.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+            q.fillRect(held.rect(), QColor(0, 0, 0, qRound(opacity * 255.0)));
+            opacity = 1.0;
+        }
+        if (l.mask) {
+            p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+            lay(held, area.topLeft(), 1.0);
+            emptyAround(area);
+            return;
+        }
+        if (now.shadow.on())
+            cast(QRectF(area), [&](QPainter &q) {
+                q.setOpacity(opacity);
+                q.drawImage(QPointF(area.topLeft()), held);
+            });
+        lay(held, area.topLeft(), opacity);
+    }
+
+    // Clear what the clip leaves open outside `area`, which a mask's picture does not reach,
+    // and go back to the mode in force.
+    void emptyAround(const QRect &area) {
+        const QTransform world = p.worldTransform();
+        p.setWorldTransform(QTransform::fromScale(1.0 / density, 1.0 / density));
+        p.setCompositionMode(QPainter::CompositionMode_Clear);
+        for (const QRect &r : QRegion(now.clip.toAlignedRect()).subtracted(QRegion(area)))
+            p.fillRect(r, Qt::black);
+        p.setWorldTransform(world);
+        p.setCompositionMode(composition(now.blend));
+    }
+
+    // Paint one operation once on `q`: the real painter, or a shadow's. `fine` is how many
+    // pixels one unit of `q`'s own space takes.
+    void draw(QPainter &q, const DayCanvasOp &op, double fine) const {
+        switch (op.kind) {
+            case 0: q.fillRect(op.rect(), op.brush); break;
+            case 1: q.setPen(op.pen); q.setBrush(Qt::NoBrush); q.drawRect(op.rect()); break;
+            case 2: q.setPen(Qt::NoPen); q.setBrush(op.brush); q.drawRoundedRect(op.rect(), op.e, op.e); break;
+            case 13: q.setPen(op.pen); q.setBrush(Qt::NoBrush); q.drawRoundedRect(op.rect(), op.e, op.e); break;
+            case 3: q.setPen(Qt::NoPen); q.setBrush(op.brush); q.drawEllipse(op.rect()); break;
+            case 4: q.setPen(op.pen); q.setBrush(Qt::NoBrush); q.drawEllipse(op.rect()); break;
+            case 6: q.setPen(op.pen); q.drawLine(QPointF(op.a, op.b), QPointF(op.c, op.d)); break;
+            case 7: text(q, op); break;
+            case 15: q.fillPath(op.path, op.brush); break;
+            case 16: q.strokePath(op.path, op.pen); break;
+            case 22: image(q, op, fine); break;
+            case 27: tile(q, op, fine); break;
+            default: break;
+        }
+    }
+
+    void text(QPainter &q, const DayCanvasOp &op) const {
+        const DayCanvasExtra &x = list.extras[op.extra];
+        const QPointF at(op.a, op.b);
+        // A pen's alpha does not reach an emoji's own colors, but the painter's opacity does.
+        const double opacity = q.opacity();
+        const auto restore = qScopeGuard([&] { q.setOpacity(opacity); });
+        QColor ink = op.color;
+        if (ink.alpha() < 255 && day_qt_may_hold_emoji(x.text)) {
+            q.setOpacity(opacity * ink.alphaF());
+            ink.setAlpha(255);
+        }
+        q.setPen(ink);
+        if (vector || fontScale != 1.0) {
+            // Onto a page, as text, so that a reader finds the words; or onto a picture for one.
+            // A page resolves point sizes itself, so the metrics come from it.
+            const QFont font = day_qt_line_font(op, x, fontScale);
+            const QFontMetricsF fm(font, q.device());
+            q.setFont(font);
+            q.drawText(at + day_qt_anchor_offset((int)op.f, fm.horizontalAdvance(x.text), fm.height(), fm.ascent())
+                           + QPointF(0, fm.ascent()), x.text);
+            return;
+        }
+        const DayCanvasLine line = day_qt_canvas_line(op, x, q.device());
+        q.setFont(line.font);
+        q.drawStaticText(at + day_qt_anchor_offset((int)op.f, line.width, line.height, line.ascent), line.text);
+    }
+
+    // How many pixels `size` comes to along each of `q`'s current axes.
+    static QSizeF pixelSize(const QPainter &q, const QSizeF &size, double fine) {
+        const QTransform &m = q.worldTransform();
+        return QSizeF(size.width() * std::hypot(m.m11(), m.m12()) * fine,
+                      size.height() * std::hypot(m.m21(), m.m22()) * fine);
+    }
+
+    // An image, or a part of it (docs/images.md): a,b origin · c,d size · e the BitmapId · f
+    // opacity. A released bitmap draws nothing rather than a placeholder: a canvas re-records on
+    // every tracked read, so a handle can be dropped between record and replay.
+    void image(QPainter &q, const DayCanvasOp &op, double fine) const {
+        const quint64 id = (quint64)op.e;
+        const auto it = day_qt_bitmaps().constFind(id);
+        if (it == day_qt_bitmaps().constEnd()) return;
+        const QImage from = *it;
+        QRectF target = op.rect();
+        QRectF src(QPointF(0, 0), QSizeF(from.size()));
+        if (op.extra >= 0 && list.extras[op.extra].part) {
+            // Clamped to the image with its mapping into the target kept
+            // (day_spec::clamp_image_source); an empty intersection draws nothing.
+            const QRectF want = list.extras[op.extra].source;
+            const QRectF inside = want.intersected(src);
+            if (want.isEmpty() || inside.isEmpty()) return;
+            const double kx = op.c / want.width(), ky = op.d / want.height();
+            target = QRectF(op.a + (inside.x() - want.x()) * kx, op.b + (inside.y() - want.y()) * ky,
+                            inside.width() * kx, inside.height() * ky);
+            src = inside;
+        }
+        if (target.isEmpty() || src.isEmpty()) return;
+        const qreal was = q.opacity();
+        q.setOpacity(was * qBound(0.0, op.f, 1.0));
+        place(q, id, from, src, target, fine);
+        q.setOpacity(was);
+    }
+    void place(QPainter &q, quint64 id, const QImage &from, const QRectF &src, const QRectF &target, double fine) const {
+        const QSizeF want = pixelSize(q, target.size(), fine);
+        // A page keeps every pixel, and something this large is drawn from the bitmap itself.
+        if (vector || want.width() * want.height() > 4.0 * 1024 * 1024) {
+            q.drawImage(target, from, src);
+            return;
+        }
+        // Whole pixels of the bitmap, scaled so that the part of them wanted has the right size.
+        const QRect part = src.toAlignedRect() & from.rect();
+        const double kx = want.width() / src.width(), ky = want.height() / src.height();
+        const QSize size(qMax(1, qRound(part.width() * kx)), qMax(1, qRound(part.height() * ky)));
+        const QImage copy = day_qt_scaled_copy(id, from, part, size);
+        const QTransform m = q.worldTransform();
+        if (QRectF(part) == src && m.type() <= QTransform::TxScale && m.m11() > 0 && m.m22() > 0) {
+            // Upright, so the copy's pixels are the device's.
+            const QPointF at = m.map(target.topLeft()) * fine;
+            q.setWorldTransform(QTransform::fromScale(1.0 / fine, 1.0 / fine));
+            q.drawImage(at, copy);
+            q.setWorldTransform(m);
+            return;
+        }
+        const double cx = double(size.width()) / part.width(), cy = double(size.height()) / part.height();
+        q.drawImage(target, copy, QRectF((src.x() - part.x()) * cx, (src.y() - part.y()) * cy,
+                                         src.width() * cx, src.height() * cy));
+    }
+
+    // A rectangle covered with copies of an image from its corner (docs/images.md "Tiling"):
+    // a..d the rectangle · e the BitmapId · f,g the size of one.
+    void tile(QPainter &q, const DayCanvasOp &op, double fine) const {
+        const quint64 id = (quint64)op.e;
+        const auto it = day_qt_bitmaps().constFind(id);
+        const QSizeF size(op.f, op.g);
+        if (it == day_qt_bitmaps().constEnd() || size.isEmpty() || it->isNull()) return;
+        QImage one = *it;
+        const QSizeF want = pixelSize(q, size, fine);
+        // The brush repeats a copy at the very size it is drawn, so each tile looks as the image
+        // does on its own, with nothing of one running into the next.
+        if (!vector && want.width() * want.height() <= 4.0 * 1024 * 1024)
+            one = day_qt_scaled_copy(id, *it, it->rect(),
+                                     QSize(qMax(1, qRound(want.width())), qMax(1, qRound(want.height()))));
+        one.setDevicePixelRatio(1.0);
+        QBrush brush(one);
+        brush.setTransform(QTransform(size.width() / one.width(), 0, 0, size.height() / one.height(), op.a, op.b));
+        q.fillRect(op.rect(), brush);
+    }
+};
 
 class DayCanvasWidget : public QWidget {
 public:
-    QVector<double> nums;
-    QStringList texts;
-    // Kept across paints (see DayCanvasCaches): a drawing that has not moved re-parses nothing.
-    DayCanvasCaches caches;
+    DayCanvasList list;
+    DayCanvasPaths paths{100000};
     using QWidget::QWidget;
 
 protected:
-    void paintEvent(QPaintEvent *) override {
-        const qreal dpr = devicePixelRatioF();
-        if (!blends) {
-            QPainter p(this);
-            p.setRenderHint(QPainter::Antialiasing, true);
-            day_paint_ops(p, nums, texts, caches, 1.0, QSizeF(size()), dpr);
-            return;
-        }
-        // A blend mode combines with what THIS canvas has drawn, and Erase leaves it clear
-        // (docs/canvas.md "Blend modes"). The widget's painter draws straight into the
-        // window's backing store, where the backdrop is every widget behind the canvas and
-        // there is no alpha to clear; so a drawing that blends is composed in a transparent
-        // image of its own and laid over the window once.
-        QImage group(size() * dpr, QImage::Format_ARGB32_Premultiplied);
-        if (group.isNull()) return;
-        group.setDevicePixelRatio(dpr);
-        group.fill(Qt::transparent);
-        {
-            QPainter gp(&group);
-            gp.setRenderHint(QPainter::Antialiasing, true);
-            gp.setFont(font());
-            day_paint_ops(gp, nums, texts, caches, 1.0, QSizeF(size()), dpr);
-        }
+    void paintEvent(QPaintEvent *event) override {
         QPainter p(this);
-        p.drawImage(QPointF(0, 0), group);
+        // The pixels of what is really painted on, which a capture chooses for itself.
+        const double k = p.deviceTransform().m11();
+        const double density = k > 0 ? k : devicePixelRatioF();
+        const QRectF open = QRectF(event->rect() & rect());
+        DayCanvasPainter(p, list, QTransform(), density, 1.0, false,
+                         QRectF(open.topLeft() * density, open.size() * density)).paint();
     }
-
-public:
-    // Whether the drawing sets a blend mode other than normal (a kind-25 record).
-    bool blends = false;
 };
 
-// The encoded op list's two channels, as the painter reads them.
-static QVector<double> day_qt_ops_nums(const double *nums, int n) {
-    QVector<double> out;
-    out.reserve(n > 0 ? n : 0);
-    for (int i = 0; i < n; i++) out.append(nums[i]);
-    return out;
-}
-// 0x1f unit separator; keep empties — one entry per kind-7/11/12 record.
-static QStringList day_qt_ops_texts(const char *texts_joined) {
-    return QString::fromUtf8(texts_joined ? texts_joined : "").split(QChar(0x1f));
-}
+} // extern "C++"
 
 void *day_qt_canvas_new() { return new DayCanvasWidget(); }
-void day_qt_canvas_set_ops(void *w, const double *nums, int n, const char *texts_joined) {
+void day_qt_canvas_set_ops(void *w, const double *nums, int n, const char *texts,
+                           const double *points, int count) {
     DayCanvasWidget *c = static_cast<DayCanvasWidget *>(w);
-    c->nums = day_qt_ops_nums(nums, n);
-    c->texts = day_qt_ops_texts(texts_joined);
-    c->blends = false;
-    for (int i = 0; i + 8 < c->nums.size(); i += 9)
-        if ((int)c->nums[i] == 25 && (int)c->nums[i + 1] != 0) { c->blends = true; break; }
+    c->list = day_qt_canvas_decode(nums, n, texts, points, count, &c->paths, false);
     c->update();
 }
 
@@ -5308,8 +5870,8 @@ void day_qt_canvas_set_ops(void *w, const double *nums, int n, const char *texts
 /// canvas image op all take it. Premultiplied ARGB32, filled transparent, with a device pixel
 /// ratio of `scale` so the painter works in points exactly as the widget does. Returns 0 when the
 /// image could not be allocated.
-int day_qt_canvas_render_image(unsigned long long id, const double *nums, int n,
-                               const char *texts_joined, int pw, int ph, double scale) {
+int day_qt_canvas_render_image(unsigned long long id, const double *nums, int n, const char *texts,
+                               const double *points, int count, int pw, int ph, double scale) {
     try {
         QImage img(pw, ph, QImage::Format_ARGB32_Premultiplied);
         if (img.isNull()) return 0;
@@ -5318,11 +5880,10 @@ int day_qt_canvas_render_image(unsigned long long id, const double *nums, int n,
         {
             QPainter p(&img);
             if (!p.isActive()) return 0;
-            p.setRenderHint(QPainter::Antialiasing, true);
-            DayCanvasCaches caches;
-            day_paint_ops(p, day_qt_ops_nums(nums, n), day_qt_ops_texts(texts_joined), caches,
-                          1.0, QSizeF(pw / (scale > 0 ? scale : 1.0), ph / (scale > 0 ? scale : 1.0)),
-                          scale > 0 ? scale : 1.0);
+            const DayCanvasList list = day_qt_canvas_decode(nums, n, texts, points, count, nullptr, false);
+            // Nothing is behind it, so nothing has to be composed apart.
+            DayCanvasPainter(p, list, QTransform(), scale > 0 ? scale : 1.0, 1.0, false,
+                             QRectF(img.rect())).paintAlone();
         }
         day_qt_bitmaps().insert(id, img);
         return 1;
@@ -5337,7 +5898,13 @@ struct DayQtPdfPage {
     const double *nums;
     int n;
     const char *texts;
+    const double *points;
+    int count;
 };
+// Pixels per point of what a PDF page can only hold as a picture (288 per inch): a shadow, a
+// blurred, recolored or masked layer, one that fades several things together, and a drawing that
+// blends, since QPdfWriter takes no blend mode. Everything else on a page is vector art.
+static const double DAY_PDF_DENSITY = 4.0;
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 9, 0)
 // An XMP packet naming the title and author, for a Qt whose QPdfWriter has no setAuthor.
@@ -5412,16 +5979,14 @@ unsigned char *day_qt_canvas_render_pdf(const DayQtPdfPage *pages, int count, co
                         return fail("QPdfWriter could not start a new page");
                     }
                 }
-                p.setRenderHint(QPainter::Antialiasing, true);
-                DayCanvasCaches caches;
                 // Saved and restored per page: a clip or transform a page leaves behind must
                 // not carry over to the next one.
                 p.save();
-                // A shadow is a blurred image on the page; three pixels to the point keeps
-                // its edge smooth in print without swelling the file.
-                day_paint_ops(p, day_qt_ops_nums(pages[i].nums, pages[i].n),
-                              day_qt_ops_texts(pages[i].texts), caches, fontScale,
-                              QSizeF(pages[i].w, pages[i].h), 3.0);
+                const DayQtPdfPage &pg = pages[i];
+                const DayCanvasList list =
+                    day_qt_canvas_decode(pg.nums, pg.n, pg.texts, pg.points, pg.count, nullptr, true);
+                DayCanvasPainter(p, list, QTransform(), DAY_PDF_DENSITY, fontScale, true,
+                                 QRectF(0, 0, pg.w * DAY_PDF_DENSITY, pg.h * DAY_PDF_DENSITY)).paint();
                 p.restore();
             }
             if (!p.end()) return fail("QPdfWriter could not finish the document");
@@ -5635,7 +6200,10 @@ unsigned char *day_qt_image_encode(unsigned long long id, const char *format, in
 void day_qt_bytes_free(unsigned char *p) { free(p); }
 
 /// Drop a decoded bitmap; day-core calls this when the app's last handle goes.
-void day_qt_image_release(unsigned long long id) { day_qt_bitmaps().remove(id); }
+void day_qt_image_release(unsigned long long id) {
+    day_qt_bitmaps().remove(id);
+    day_qt_canvas_copies().forget([id](const DayCopyKey &key) { return key.id == id; });
+}
 
 /// An image widget showing a DECODED bitmap rather than a staged file (docs/images.md).
 void *day_qt_image_new_bitmap(unsigned long long id, int mode, const char *tint) {

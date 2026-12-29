@@ -44,195 +44,6 @@ mod toolbar_policy;
 #[cfg(target_os = "ios")]
 mod transfer;
 
-/// The pure half of the canvas painter (docs/canvas.md "Shadows", "Blend modes", "Conic
-/// gradients"): the graphics state the replay tracks beside Core Graphics' own, and the
-/// arithmetic of the conic gradient. Kept free of UIKit so host tests cover it.
-#[cfg(any(target_os = "ios", test))]
-mod canvas_state {
-    use day_spec::{BlendMode, Color, DrawOp, Shadow};
-
-    /// How many wedges the conic fallback draws for a full turn: half a degree each, which is
-    /// under a pixel of arc out to a 340-point radius at 3x.
-    pub(super) const CONIC_WEDGES: u32 = 720;
-
-    #[derive(Clone, Copy, Default, PartialEq, Debug)]
-    struct Gstate {
-        shadow: bool,
-        blend: BlendMode,
-    }
-
-    /// The shadow and blend mode in force at each point of a replay.
-    ///
-    /// Core Graphics keeps both in its own graphics state and saves and restores them itself.
-    /// This mirror exists because the context has no getter for either, and two things need
-    /// the answer: a gradient is drawn through a clip, which would cut its own shadow off
-    /// unless the draw is grouped first, and `UIImage` drawing names its blend mode per call.
-    #[derive(Default, Debug)]
-    pub(super) struct CanvasState {
-        now: Gstate,
-        saved: Vec<Gstate>,
-    }
-
-    impl CanvasState {
-        /// Follow one op. Only the four state ops change anything.
-        pub(super) fn track(&mut self, op: &DrawOp) {
-            match op {
-                DrawOp::Save => self.saved.push(self.now),
-                // An unbalanced restore keeps the current state, as the context does.
-                DrawOp::Restore => {
-                    if let Some(prev) = self.saved.pop() {
-                        self.now = prev;
-                    }
-                }
-                DrawOp::Shadow(shadow) => self.now.shadow = visible_shadow(*shadow).is_some(),
-                DrawOp::Blend(mode) => self.now.blend = *mode,
-                _ => {}
-            }
-        }
-
-        /// The blend mode drawing combines with now.
-        pub(super) fn blend(&self) -> BlendMode {
-            self.now.blend
-        }
-
-        /// Whether a draw made of several context calls (a clip and a gradient) has to be
-        /// grouped into one transparency layer first, so the shadow and the blend mode apply
-        /// to its result as a whole.
-        pub(super) fn groups(&self) -> bool {
-            self.now.shadow || self.now.blend != BlendMode::Normal
-        }
-    }
-
-    /// The shadow to set, or `None` when the op clears it: an absent shadow, and one whose
-    /// color is fully transparent ([`day_spec::OpCode::SetShadow`]'s clearing form).
-    pub(super) fn visible_shadow(shadow: Option<Shadow>) -> Option<Shadow> {
-        shadow.filter(|s| s.color.resolved().a > 0.0)
-    }
-
-    /// A conic gradient's stops as a full turn: offsets clamped to `0..=1` and ascending, with
-    /// the first color held back to `0` and the last out to `1`, which is how
-    /// [`day_spec::ConicGradient::color_at`] reads stops that do not span the turn.
-    pub(super) fn conic_stops(stops: &[(f64, Color)]) -> Vec<(f64, Color)> {
-        let mut out: Vec<(f64, Color)> = Vec::with_capacity(stops.len() + 2);
-        let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
-            return out;
-        };
-        if first.0 > 0.0 {
-            out.push((0.0, first.1));
-        }
-        let mut at = 0.0_f64;
-        for (offset, color) in stops {
-            at = offset.clamp(at, 1.0);
-            out.push((at, *color));
-        }
-        if last.0 < 1.0 {
-            out.push((1.0, last.1));
-        }
-        out
-    }
-
-    /// The edges of wedge `i` of `count` around a turn starting at `start_deg`, and the angle
-    /// its color is sampled at (the middle), all in canvas degrees. Wedge `i`'s end is wedge
-    /// `i + 1`'s start exactly, so neighbors share an edge and leave no seam.
-    pub(super) fn conic_wedge(start_deg: f64, i: u32, count: u32) -> (f64, f64, f64) {
-        let step = 360.0 / f64::from(count.max(1));
-        let from = start_deg + step * f64::from(i);
-        let to = start_deg + step * f64::from(i + 1);
-        (from, to, start_deg + step * (f64::from(i) + 0.5))
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use day_spec::{ConicGradient, Rect, Shape};
-
-        fn shadow(alpha: f64) -> DrawOp {
-            DrawOp::Shadow(Some(Shadow::new(Color::rgba(0.0, 0.0, 0.0, alpha), 4.0)))
-        }
-
-        #[test]
-        fn shadow_and_blend_are_scoped_by_save_and_restore() {
-            let mut s = CanvasState::default();
-            assert!(!s.groups());
-            s.track(&DrawOp::Save);
-            s.track(&shadow(1.0));
-            assert!(s.groups());
-            s.track(&DrawOp::Save);
-            s.track(&DrawOp::Blend(BlendMode::Erase));
-            s.track(&DrawOp::Shadow(None));
-            assert_eq!(s.blend(), BlendMode::Erase);
-            assert!(s.groups());
-            s.track(&DrawOp::Restore);
-            assert_eq!(s.blend(), BlendMode::Normal);
-            assert!(s.groups(), "the outer shadow is back");
-            s.track(&DrawOp::Restore);
-            assert!(!s.groups());
-        }
-
-        #[test]
-        fn transparent_shadow_clears_and_extra_restore_is_ignored() {
-            let mut s = CanvasState::default();
-            s.track(&shadow(1.0));
-            s.track(&shadow(0.0));
-            assert!(!s.groups());
-            s.track(&DrawOp::Blend(BlendMode::Multiply));
-            s.track(&DrawOp::Restore);
-            assert_eq!(s.blend(), BlendMode::Multiply);
-            s.track(&DrawOp::Fill(
-                Shape::Rect(Rect::new(0.0, 0.0, 1.0, 1.0)),
-                Color::WHITE.into(),
-            ));
-            assert_eq!(s.blend(), BlendMode::Multiply);
-        }
-
-        #[test]
-        fn conic_stops_span_the_turn() {
-            let red = Color::rgba(1.0, 0.0, 0.0, 1.0);
-            let blue = Color::rgba(0.0, 0.0, 1.0, 1.0);
-            assert!(conic_stops(&[]).is_empty());
-            assert_eq!(
-                conic_stops(&[(0.25, red), (0.75, blue)]),
-                vec![(0.0, red), (0.25, red), (0.75, blue), (1.0, blue)]
-            );
-            assert_eq!(
-                conic_stops(&[(0.0, red), (1.0, blue)]),
-                vec![(0.0, red), (1.0, blue)]
-            );
-            // Out-of-range and descending offsets are pulled into an ascending 0..=1 run.
-            assert_eq!(
-                conic_stops(&[(-0.5, red), (0.5, blue), (0.2, red), (1.5, blue)]),
-                vec![(0.0, red), (0.5, blue), (0.5, red), (1.0, blue)]
-            );
-        }
-
-        #[test]
-        fn wedges_tile_the_turn_without_gaps() {
-            let mut end = 30.0;
-            for i in 0..CONIC_WEDGES {
-                let (from, to, mid) = conic_wedge(30.0, i, CONIC_WEDGES);
-                assert!((from - end).abs() < 1e-9);
-                assert!(from < mid && mid < to);
-                end = to;
-            }
-            assert!((end - 390.0).abs() < 1e-9);
-        }
-
-        #[test]
-        fn wedge_colors_follow_the_gradient() {
-            let red = Color::rgba(1.0, 0.0, 0.0, 1.0);
-            let blue = Color::rgba(0.0, 0.0, 1.0, 1.0);
-            let g = ConicGradient::centered(
-                day_spec::Angle::ZERO,
-                vec![(0.0, red), (0.5, red), (0.5, blue)],
-            );
-            let (_, _, first) = conic_wedge(g.start.degrees(), 0, CONIC_WEDGES);
-            let (_, _, last) = conic_wedge(g.start.degrees(), CONIC_WEDGES - 1, CONIC_WEDGES);
-            assert_eq!(g.color_at(day_spec::Angle::deg(first)), red);
-            assert_eq!(g.color_at(day_spec::Angle::deg(last)), blue);
-        }
-    }
-}
-
 /// The pure half of a label's paragraph attributes and selection reports (docs/text.md): the
 /// point values the attributes resolve to, and the conversion from the UTF-16 offsets a
 /// `UITextView` reports to the byte offsets `Event::TextSelected` carries. Kept free of UIKit
@@ -441,7 +252,7 @@ mod surface_fill {
     /// - conic: a conic layer around the center, `endPoint` in the start direction. Core
     ///   Animation reads that direction in unit space, which a non-square frame stretches, so
     ///   the point is placed where the on-screen angle is `start`. Stops span the full turn
-    ///   (`conic_stops`), as `ConicGradient::color_at` reads them.
+    ///   ([`day_spec::full_turn`]), as `ConicGradient::color_at` reads them.
     pub(super) fn layout(
         paint: &Paint,
         size: (f64, f64),
@@ -487,7 +298,7 @@ mod surface_fill {
                     kind: Kind::Conic,
                     start: (g.center.x, g.center.y),
                     end: (g.center.x + dx, g.center.y + dy),
-                    stops: crate::canvas_state::conic_stops(&resolved),
+                    stops: day_spec::full_turn(&resolved),
                 })
             }
         }
@@ -892,7 +703,6 @@ mod imp {
     use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
     use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
-    use objc2_core_graphics::CGContext;
     use objc2_foundation::{NSObject, NSRange, NSString};
     use objc2_quartz_core::CADisplayLink;
     use objc2_ui_kit::UIAdaptivePresentationControllerDelegate;
@@ -1171,11 +981,6 @@ mod imp {
         static TREE_STATE: RefCell<HashMap<usize, Retained<DayTreeData>>> =
             RefCell::new(HashMap::new());
 
-        /// Canvas view ptr → its display list. Swept on release via `day_spec::sidetable` —
-        /// a stale entry made a NEW `DayCanvasView` at a dead canvas's recycled address replay
-        /// the old display list until its first `replay`.
-        static OPS: day_spec::sidetable::SideTable<Vec<day_spec::DrawOp>> =
-            day_spec::sidetable::SideTable::new();
         /// Canvas view ptr → its node, so the view's own key handling knows who to report to
         /// (docs/menus.md). Every canvas is registered at realize: focus, not a gesture, is
         /// what decides who hears a key.
@@ -7833,7 +7638,8 @@ mod imp {
             let mut fonts: Vec<OffscreenFont> = Vec::new();
             for op in ops {
                 match op {
-                    DrawOp::Image { image, .. } => {
+                    DrawOp::Image { image, .. }
+                    | DrawOp::Tile(day_spec::ImageTile { image, .. }) => {
                         if images.iter().any(|(id, _)| *id == image.0) {
                             continue;
                         }
@@ -14087,7 +13893,53 @@ mod imp {
         }
     }
 
-    struct CanvasIvars;
+    struct CanvasIvars {
+        /// The display list, and the hosted view that draws it on the GPU when there is one.
+        canvas: RefCell<day_canvas_apple::Canvas>,
+    }
+
+    /// What the shared Apple canvas painter asks this toolkit for (docs/canvas.md "How Apple
+    /// platforms draw"): the calling thread's decoded images, and `UIFont`s.
+    struct CanvasSource;
+
+    impl day_canvas_apple::Source for CanvasSource {
+        fn image(
+            &self,
+            id: day_spec::BitmapId,
+        ) -> Option<(
+            objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>,
+            Size,
+        )> {
+            BITMAPS.with(|m| {
+                let m = m.borrow();
+                let bitmap = m.get(&id.0)?;
+                // SAFETY: reading an immutable image's own `CGImage`, on the thread holding it.
+                let image = unsafe { bitmap.image.CGImage() }?;
+                Some((image.into(), bitmap.info.pixels))
+            })
+        }
+
+        fn font(&self, size: f64, font: &day_spec::CanvasFont) -> Retained<AnyObject> {
+            Retained::into_super(Retained::into_super(canvas_uifont(size, font)))
+        }
+    }
+
+    /// Paint `ops` into the current `UIKit` graphics context, whose origin is already at the top
+    /// left; UIKit also sets it up to take a shadow in points, y down.
+    fn paint_ops(ops: &[DrawOp], page: bool) {
+        if let Some(cg) = objc2_ui_kit::UIGraphicsGetCurrentContext() {
+            day_canvas_apple::paint(&cg, ops, canvas_target(page), &CanvasSource);
+        }
+    }
+
+    fn canvas_target(page: bool) -> day_canvas_apple::Target {
+        day_canvas_apple::Target {
+            scale: 1.0,
+            y_up: false,
+            page,
+            shared: false,
+        }
+    }
 
     define_class!(
         #[unsafe(super(UIView))]
@@ -14099,9 +13951,25 @@ mod imp {
         impl DayCanvasView {
             #[unsafe(method(drawRect:))]
             fn draw_rect(&self, _dirty: CGRect) {
-                let ptr = std::ptr::from_ref::<DayCanvasView>(self).cast::<UIView>() as usize;
-                let ops = OPS.with(|t| t.get(ptr)).unwrap_or_default();
-                paint_ops(&ops);
+                day_spec::ffi_guard::contain((), || {
+                    if let Some(cg) = objc2_ui_kit::UIGraphicsGetCurrentContext() {
+                        let canvas = self.ivars().canvas.borrow();
+                        canvas.paint(&cg, canvas_target(false));
+                    }
+                });
+            }
+
+            #[unsafe(method(layoutSubviews))]
+            fn layout_subviews(&self) {
+                // SAFETY: forwards UIView's `layoutSubviews` (no arguments, no result) to the
+                // superclass.
+                let _: () = unsafe { msg_send![super(self), layoutSubviews] };
+                day_spec::ffi_guard::contain((), || {
+                    let size = self.bounds().size;
+                    self.redraw(|canvas| {
+                        canvas.resized(self, Size::new(size.width, size.height), self.contentScaleFactor())
+                    });
+                });
             }
 
             // Focus, and with it a hardware keyboard's arrows (docs/menus.md, docs/focus.md).
@@ -14418,8 +14286,30 @@ mod imp {
     );
 
     impl DayCanvasView {
+        /// Change the canvas and do what that asks of its view.
+        fn redraw(
+            &self,
+            change: impl FnOnce(&mut day_canvas_apple::Canvas) -> day_canvas_apple::Next,
+        ) {
+            // Adding the hosted view lays this one out again, in the middle of the change.
+            let Ok(mut canvas) = self.ivars().canvas.try_borrow_mut() else {
+                return;
+            };
+            let next = change(&mut canvas);
+            drop(canvas);
+            match next {
+                day_canvas_apple::Next::Nothing => {}
+                day_canvas_apple::Next::Redraw => self.setNeedsDisplay(),
+                // The hosted view covers what this one drew; let that bitmap go.
+                // SAFETY: `nil` is a value `contents` documents.
+                day_canvas_apple::Next::Clear => unsafe { self.layer().setContents(None) },
+            }
+        }
+
         fn new(mtm: MainThreadMarker) -> Retained<Self> {
-            let this = Self::alloc(mtm).set_ivars(CanvasIvars);
+            let this = Self::alloc(mtm).set_ivars(CanvasIvars {
+                canvas: RefCell::new(day_canvas_apple::Canvas::new(&CanvasSource)),
+            });
             // SAFETY: `this` is a fresh DayCanvasView with ivars set; UIView's `init` takes no
             // arguments and returns the initialized view.
             let v: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -15182,576 +15072,6 @@ mod imp {
         layer.setShadowPath(Some(&path.CGPath()));
     }
 
-    fn cg(r: day_spec::Rect) -> CGRect {
-        CGRect::new(
-            CGPoint::new(r.origin.x, r.origin.y),
-            CGSize::new(r.size.width, r.size.height),
-        )
-    }
-
-    /// Put a [`day_spec::StrokeStyle`] onto a path: width always, and dash/cap/join/miter only
-    /// when they differ from the defaults, so a plain stroke costs no extra messages.
-    fn apply_stroke_style(p: &objc2_ui_kit::UIBezierPath, style: &day_spec::StrokeStyle) {
-        use day_spec::{LineCap, LineJoin};
-        // SAFETY: `pattern` holds `pattern.len()` CGFloats and outlives the call, which copies
-        // them; the rest is unaudited Apple API on the live path `p`, main thread.
-        unsafe {
-            p.setLineWidth(style.width);
-            if style.is_plain() {
-                return;
-            }
-            p.setLineCapStyle(match style.cap {
-                LineCap::Butt => objc2_core_graphics::CGLineCap::Butt,
-                LineCap::Round => objc2_core_graphics::CGLineCap::Round,
-                LineCap::Square => objc2_core_graphics::CGLineCap::Square,
-            });
-            p.setLineJoinStyle(match style.join {
-                LineJoin::Miter => objc2_core_graphics::CGLineJoin::Miter,
-                LineJoin::Round => objc2_core_graphics::CGLineJoin::Round,
-                LineJoin::Bevel => objc2_core_graphics::CGLineJoin::Bevel,
-            });
-            p.setMiterLimit(style.miter_limit);
-            if !style.dash.is_empty() {
-                let pattern: Vec<CGFloat> = style.dash.iter().map(|d| *d as CGFloat).collect();
-                p.setLineDash_count_phase(
-                    pattern.as_ptr(),
-                    pattern.len() as isize,
-                    style.dash_phase,
-                );
-            }
-        }
-    }
-
-    /// Draw a gradient through whatever clip is currently installed. Shared by the gradient
-    /// FILL arms and the gradient STROKE arm, which differ only in what they clip to first.
-    fn draw_gradient_in(ctx: &CGContext, paint: &day_spec::Paint, bounds: day_spec::Rect) {
-        let opts = objc2_core_graphics::CGGradientDrawingOptions::DrawsBeforeStartLocation
-            | objc2_core_graphics::CGGradientDrawingOptions::DrawsAfterEndLocation;
-        match paint {
-            day_spec::Paint::Linear(g) => {
-                let Some(grad) = cggradient(&day_spec::resolved_stops(&g.stops)) else {
-                    return;
-                };
-                let (s, e) = (g.start.resolve(bounds), g.end.resolve(bounds));
-                CGContext::draw_linear_gradient(
-                    Some(ctx),
-                    Some(&grad),
-                    CGPoint::new(s.x, s.y),
-                    CGPoint::new(e.x, e.y),
-                    opts,
-                );
-            }
-            day_spec::Paint::Radial(g) => {
-                let Some(grad) = cggradient(&day_spec::resolved_stops(&g.stops)) else {
-                    return;
-                };
-                CGContext::save_g_state(Some(ctx));
-                CGContext::translate_ctm(Some(ctx), bounds.origin.x, bounds.origin.y);
-                CGContext::scale_ctm(Some(ctx), bounds.size.width, bounds.size.height);
-                let c = CGPoint::new(g.center.x, g.center.y);
-                CGContext::draw_radial_gradient(Some(ctx), Some(&grad), c, 0.0, c, g.radius, opts);
-                CGContext::restore_g_state(Some(ctx));
-            }
-            day_spec::Paint::Conic(g) => {
-                let c = g.center.resolve(bounds);
-                draw_conic(ctx, g, CGPoint::new(c.x, c.y));
-            }
-            day_spec::Paint::Solid(_) => {}
-        }
-    }
-
-    /// `CGContextDrawConicGradient`, where the running OS has it (iOS 17). Day deploys to
-    /// iOS 15, and a direct reference to the symbol would stop the app loading there, so it is
-    /// looked up at runtime instead; `None` sends the caller to the wedge painter.
-    fn native_conic() -> Option<
-        unsafe extern "C-unwind" fn(
-            &CGContext,
-            Option<&objc2_core_graphics::CGGradient>,
-            CGPoint,
-            CGFloat,
-        ),
-    > {
-        unsafe extern "C" {
-            fn dlsym(
-                handle: *mut std::ffi::c_void,
-                symbol: *const std::ffi::c_char,
-            ) -> *mut std::ffi::c_void;
-        }
-        /// `RTLD_DEFAULT` on Apple platforms: search every loaded image.
-        const RTLD_DEFAULT: isize = -2;
-        static SYMBOL: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
-            // `DAY_UIKIT_CONIC_WEDGES` runs the iOS 15 and 16 painter on a newer system, the
-            // only way to look at it where those runtimes cannot be installed.
-            if std::env::var_os("DAY_UIKIT_CONIC_WEDGES").is_some() {
-                return 0;
-            }
-            // SAFETY: `dlsym` with the default handle and a NUL-terminated name only reads the
-            // loaded images' symbol tables.
-            unsafe {
-                dlsym(
-                    RTLD_DEFAULT as *mut std::ffi::c_void,
-                    c"CGContextDrawConicGradient".as_ptr(),
-                ) as usize
-            }
-        });
-        if *SYMBOL == 0 {
-            return None;
-        }
-        // SAFETY: a non-null result is the address of `CGContextDrawConicGradient`, whose C
-        // signature (context, gradient, center, angle) is the one named here.
-        Some(unsafe {
-            std::mem::transmute::<
-                usize,
-                unsafe extern "C-unwind" fn(
-                    &CGContext,
-                    Option<&objc2_core_graphics::CGGradient>,
-                    CGPoint,
-                    CGFloat,
-                ),
-            >(*SYMBOL)
-        })
-    }
-
-    /// Draw a conic gradient about `center` through the clip currently installed
-    /// (docs/canvas.md "Conic gradients"). Core Graphics measures the angle from +x toward +y,
-    /// which in UIKit's y-down space is the clockwise turn Day's angles take.
-    fn draw_conic(ctx: &CGContext, g: &day_spec::ConicGradient, center: CGPoint) {
-        use crate::canvas_state::{CONIC_WEDGES, conic_stops, conic_wedge};
-        if let Some(native) = native_conic() {
-            if let Some(grad) = cggradient(&conic_stops(&day_spec::resolved_stops(&g.stops))) {
-                // SAFETY: a live context and gradient, on the thread drawing into the context.
-                unsafe { native(ctx, Some(&grad), center, g.start.radians()) };
-            }
-            return;
-        }
-        // Before iOS 17: thin wedges from the center out past the clip, each one flat color.
-        // They are painted without antialiasing, so there is no seam between two of them, and
-        // into a layer of their own in COPY mode, because without antialiasing Core Graphics
-        // paints every pixel a wedge touches and neighbors overlap by a pixel: copying makes
-        // the later wedge replace the earlier one there, where compositing would count a
-        // translucent color twice. The clip, installed with antialiasing on, still gives the
-        // shape a soft edge when the layer is composited.
-        let clip = CGContext::clip_bounding_box(Some(ctx));
-        if g.stops.is_empty() || !(clip.size.width > 0.0 && clip.size.height > 0.0) {
-            return;
-        }
-        let reach = [
-            (clip.origin.x, clip.origin.y),
-            (clip.origin.x + clip.size.width, clip.origin.y),
-            (clip.origin.x, clip.origin.y + clip.size.height),
-            (clip.origin.x + clip.size.width, clip.origin.y + clip.size.height),
-        ]
-        .iter()
-        .map(|(x, y)| (x - center.x).hypot(y - center.y))
-        .fold(0.0_f64, f64::max)
-            // A chord between two edge points sits inside the circle; go a little further out.
-            * 1.01
-            + 1.0;
-        if !reach.is_finite() {
-            return;
-        }
-        let edge = |deg: f64| {
-            let (sin, cos) = deg.to_radians().sin_cos();
-            (center.x + reach * cos, center.y + reach * sin)
-        };
-        CGContext::save_g_state(Some(ctx));
-        // SAFETY: no auxiliary dictionary; the layer is ended below on the same context.
-        unsafe { CGContext::begin_transparency_layer(Some(ctx), None) };
-        CGContext::set_blend_mode(Some(ctx), objc2_core_graphics::CGBlendMode::Copy);
-        CGContext::set_should_antialias(Some(ctx), false);
-        for i in 0..CONIC_WEDGES {
-            let (from, to, mid) = conic_wedge(g.start.degrees(), i, CONIC_WEDGES);
-            let color = g.color_at(day_spec::Angle::deg(mid));
-            let (a, b) = (edge(from), edge(to));
-            CGContext::set_rgb_fill_color(Some(ctx), color.r, color.g, color.b, color.a);
-            CGContext::begin_path(Some(ctx));
-            CGContext::move_to_point(Some(ctx), center.x, center.y);
-            CGContext::add_line_to_point(Some(ctx), a.0, a.1);
-            CGContext::add_line_to_point(Some(ctx), b.0, b.1);
-            CGContext::close_path(Some(ctx));
-            CGContext::fill_path(Some(ctx));
-        }
-        CGContext::end_transparency_layer(Some(ctx));
-        CGContext::restore_g_state(Some(ctx));
-    }
-
-    /// Core Graphics' name for a Day blend mode (docs/canvas.md "Blend modes"): the separable
-    /// modes one for one, `Add` as Porter-Duff plus, `Erase` as destination-out.
-    fn cg_blend(mode: day_spec::BlendMode) -> objc2_core_graphics::CGBlendMode {
-        use day_spec::BlendMode as B;
-        use objc2_core_graphics::CGBlendMode as M;
-        match mode {
-            B::Normal => M::Normal,
-            B::Multiply => M::Multiply,
-            B::Screen => M::Screen,
-            B::Overlay => M::Overlay,
-            B::Darken => M::Darken,
-            B::Lighten => M::Lighten,
-            B::Add => M::PlusLighter,
-            B::Erase => M::DestinationOut,
-        }
-    }
-
-    /// Clip to whatever `clip` installs and draw the gradient `paint` through it, as ONE
-    /// drawing: under a shadow or a blend mode the pair is grouped into a transparency layer
-    /// first, so the shadow is cast by the gradient-filled shape (a bare clip would cut the
-    /// shadow off with everything else outside the shape) and the blend applies once.
-    fn gradient_through(
-        ctx: &CGContext,
-        state: &crate::canvas_state::CanvasState,
-        paint: &day_spec::Paint,
-        bounds: day_spec::Rect,
-        clip: impl FnOnce(),
-    ) {
-        let grouped = state.groups();
-        CGContext::save_g_state(Some(ctx));
-        if grouped {
-            // SAFETY: no auxiliary dictionary; the layer is ended below on the same context.
-            unsafe { CGContext::begin_transparency_layer(Some(ctx), None) };
-            CGContext::save_g_state(Some(ctx));
-        }
-        clip();
-        draw_gradient_in(ctx, paint, bounds);
-        if grouped {
-            CGContext::restore_g_state(Some(ctx));
-            CGContext::end_transparency_layer(Some(ctx));
-        }
-        CGContext::restore_g_state(Some(ctx));
-    }
-
-    fn draw_op(op: &day_spec::DrawOp, state: &crate::canvas_state::CanvasState) {
-        use day_spec::DrawOp;
-        // SAFETY: Inside `drawRect:` with UIKit's current context; `sizeWithAttributes:` and
-        // `drawAtPoint:withAttributes:` are UIKit's NSString drawing methods.
-        unsafe {
-            match op {
-                // One path for the whole batch, then one fill or stroke — the AppKit twin
-                // (docs/canvas.md "Stamping"). `apply` is UIBezierPath's own transform, so each
-                // copy is the template translated without touching the graphics state.
-                // A gradient resolves against each copy's own bounding box, so a gradient
-                // stamp is its copies drawn one at a time.
-                DrawOp::Stamp(st) if !matches!(st.paint, day_spec::Paint::Solid(_)) => {
-                    for p in &st.at {
-                        let shape = st.shape.translated(p.x, p.y);
-                        let copy = match &st.stroke {
-                            None => DrawOp::Fill(shape, st.paint.clone()),
-                            Some(style) => DrawOp::Stroke(shape, st.paint.clone(), style.clone()),
-                        };
-                        draw_op(&copy, state);
-                    }
-                }
-                DrawOp::Stamp(st) => {
-                    let batch = objc2_ui_kit::UIBezierPath::bezierPath();
-                    for p in &st.at {
-                        if let Some(copy) = bezier(&st.shape.translated(p.x, p.y)) {
-                            batch.appendPath(&copy);
-                        }
-                    }
-                    let color = match &st.paint {
-                        day_spec::Paint::Solid(c) => c.resolved(),
-                        _ => day_spec::Color::WHITE,
-                    };
-                    match &st.stroke {
-                        None => {
-                            uicolor(color).setFill();
-                            batch.fill();
-                        }
-                        Some(style) => {
-                            uicolor(color).setStroke();
-                            apply_stroke_style(&batch, style);
-                            batch.stroke();
-                        }
-                    }
-                }
-                DrawOp::Fill(shape, paint) => match paint {
-                    day_spec::Paint::Solid(color) => {
-                        uicolor((*color).resolved()).setFill();
-                        if let Some(p) = bezier(shape) {
-                            p.fill();
-                        }
-                    }
-                    // Native gradients: clip to the shape's path and draw the CGGradient
-                    // through it, resolved from the unit points in the shape's bounds.
-                    day_spec::Paint::Linear(_)
-                    | day_spec::Paint::Radial(_)
-                    | day_spec::Paint::Conic(_) => {
-                        let ctx = objc2_ui_kit::UIGraphicsGetCurrentContext();
-                        if let (Some(p), Some(ctx)) = (bezier(shape), ctx) {
-                            gradient_through(&ctx, state, paint, shape.bounds(), || p.addClip());
-                        }
-                    }
-                },
-                DrawOp::Stroke(shape, paint, style) => {
-                    let Some(p) = bezier(shape) else { return };
-                    apply_stroke_style(&p, style);
-                    match paint {
-                        day_spec::Paint::Solid(color) => {
-                            uicolor((*color).resolved()).setStroke();
-                            p.stroke();
-                        }
-                        // A gradient stroke has no CoreGraphics primitive: convert the stroke
-                        // to the region it covers (`CGPathCreateCopyByStrokingPath` via
-                        // `bezierPathByStrokingPath` is unavailable here), clip to it, and draw
-                        // the gradient through. `replacePathWithStrokedPath` on the context is
-                        // the documented way to get exactly that region.
-                        day_spec::Paint::Linear(_)
-                        | day_spec::Paint::Radial(_)
-                        | day_spec::Paint::Conic(_) => {
-                            let Some(ctx) = objc2_ui_kit::UIGraphicsGetCurrentContext() else {
-                                return;
-                            };
-                            gradient_through(&ctx, state, paint, shape.bounds(), || {
-                                // The stroked region is cut with the CONTEXT's line width,
-                                // cap, join and dash, not the path object's.
-                                cg_stroke_style(&ctx, style);
-                                CGContext::add_path(Some(&ctx), Some(&p.CGPath()));
-                                CGContext::replace_path_with_stroked_path(Some(&ctx));
-                                CGContext::clip(Some(&ctx));
-                            });
-                        }
-                    }
-                }
-                DrawOp::Clip(shape) => {
-                    // `addClip` INTERSECTS with the context's current clip and reads the
-                    // path's own even-odd flag, which is exactly Day's contract.
-                    if let Some(p) = bezier(shape) {
-                        p.addClip();
-                    }
-                }
-                DrawOp::Text {
-                    text,
-                    at,
-                    size,
-                    color,
-                    anchor,
-                    font,
-                } => {
-                    let font = canvas_uifont(*size, font);
-                    let attrs = canvas_text_attrs(&font, *color);
-                    let ns = NSString::from_str(text);
-                    let mut origin = CGPoint::new(at.x, at.y);
-                    // `drawAtPoint:` takes the line box's top-leading corner; every other anchor
-                    // is an offset from it, computed from the metrics this draw already holds.
-                    if *anchor != day_spec::TextAnchor::LEADING {
-                        let sz: CGSize = msg_send![&ns, sizeWithAttributes: &*attrs];
-                        let (dx, dy) = anchor.offset(sz.width, sz.height, font.ascender());
-                        origin.x += dx;
-                        origin.y += dy;
-                    }
-                    let _: () = msg_send![&ns, drawAtPoint: origin, withAttributes: &*attrs];
-                }
-                // A released bitmap draws nothing rather than a placeholder: a canvas re-records
-                // on every tracked read, so a handle can be dropped between the record and this
-                // replay, and a frame that flashes a grey box is worse than one that omits it.
-                DrawOp::Image {
-                    image,
-                    rect,
-                    opacity,
-                    source,
-                } => {
-                    let held = BITMAPS.with(|m| {
-                        m.borrow()
-                            .get(&image.0)
-                            .map(|b| (b.image.clone(), b.info.pixels))
-                    });
-                    if let Some((img, pixels)) = held {
-                        let dest = CGRect::new(
-                            CGPoint::new(rect.origin.x, rect.origin.y),
-                            CGSize::new(rect.size.width, rect.size.height),
-                        );
-                        // UIImage's plain drawInRect always draws at full opacity, even if
-                        // CGContext's alpha was set. Use its explicit compositing overload,
-                        // which also names the blend mode: the one the replay is in.
-                        match source {
-                            None => img.drawInRect_blendMode_alpha(
-                                dest,
-                                cg_blend(state.blend()),
-                                *opacity,
-                            ),
-                            // A region (in the bitmap's pixels): clip to the rect and draw the
-                            // whole image scaled so the region lands in it. `UIImage` has no
-                            // sub-rect draw that keeps its orientation, and this is exact for
-                            // any image at any scale, because `drawInRect` scales the whole
-                            // image into the rect whatever its point size. The shared clamp
-                            // decides only whether anything is inside the bitmap at all; the
-                            // clip does the rest.
-                            Some(src) => {
-                                if day_spec::clamp_image_source(*src, *rect, pixels).is_some() {
-                                    let ctx = objc2_ui_kit::UIGraphicsGetCurrentContext();
-                                    CGContext::save_g_state(ctx.as_deref());
-                                    CGContext::clip_to_rect(ctx.as_deref(), dest);
-                                    let kx = rect.size.width / src.size.width;
-                                    let ky = rect.size.height / src.size.height;
-                                    let full = CGRect::new(
-                                        CGPoint::new(
-                                            rect.origin.x - src.origin.x * kx,
-                                            rect.origin.y - src.origin.y * ky,
-                                        ),
-                                        CGSize::new(pixels.width * kx, pixels.height * ky),
-                                    );
-                                    img.drawInRect_blendMode_alpha(
-                                        full,
-                                        cg_blend(state.blend()),
-                                        *opacity,
-                                    );
-                                    CGContext::restore_g_state(ctx.as_deref());
-                                }
-                            }
-                        }
-                    }
-                }
-                // The shadow and the blend mode are Core Graphics graphics state: `Save` and
-                // `Restore` below scope them with the clip and the transform, and every fill,
-                // stroke, text and image drawn while a shadow is set casts its own. The
-                // offset and the blur are in the context's base space (points here, y down
-                // in a UIKit context), which the current transform does not touch: Day's
-                // contract exactly. Core Graphics' blur is the CSS blur radius.
-                DrawOp::Shadow(shadow) => {
-                    let ctx = objc2_ui_kit::UIGraphicsGetCurrentContext();
-                    match crate::canvas_state::visible_shadow(*shadow) {
-                        Some(s) => CGContext::set_shadow_with_color(
-                            ctx.as_deref(),
-                            CGSize::new(s.dx, s.dy),
-                            s.blur.max(0.0),
-                            Some(&cgcolor(s.color.resolved())),
-                        ),
-                        // No color is Core Graphics' "shadowing off".
-                        None => CGContext::set_shadow_with_color(
-                            ctx.as_deref(),
-                            CGSize::new(0.0, 0.0),
-                            0.0,
-                            None,
-                        ),
-                    }
-                }
-                // The backdrop is this canvas's own bitmap: the view's layer on screen (never
-                // opaque, so `Erase` leaves real transparency and the view behind shows), the
-                // renderer's image in an export.
-                DrawOp::Blend(mode) => {
-                    let ctx = objc2_ui_kit::UIGraphicsGetCurrentContext();
-                    CGContext::set_blend_mode(ctx.as_deref(), cg_blend(*mode));
-                }
-                DrawOp::Save => {
-                    let ctx = objc2_ui_kit::UIGraphicsGetCurrentContext();
-                    CGContext::save_g_state(ctx.as_deref());
-                }
-                DrawOp::Restore => {
-                    let ctx = objc2_ui_kit::UIGraphicsGetCurrentContext();
-                    CGContext::restore_g_state(ctx.as_deref());
-                }
-                DrawOp::Concat(m) => {
-                    let ctx = objc2_ui_kit::UIGraphicsGetCurrentContext();
-                    // CGAffineTransform shares day_geometry::Affine's row-vector convention.
-                    let t = CGAffineTransform {
-                        a: m.a,
-                        b: m.b,
-                        c: m.c,
-                        d: m.d,
-                        tx: m.tx,
-                        ty: m.ty,
-                    };
-                    CGContext::concat_ctm(ctx.as_deref(), t);
-                }
-            }
-        }
-    }
-
-    /// A `CGGradient` from a display-list gradient's stops (device RGB, like every canvas color).
-    fn cggradient(
-        stops: &[(f64, day_spec::Color)],
-    ) -> Option<objc2_core_foundation::CFRetained<objc2_core_graphics::CGGradient>> {
-        if stops.is_empty() {
-            return None;
-        }
-        let components: Vec<f64> = stops
-            .iter()
-            .flat_map(|(_, c)| [c.r, c.g, c.b, c.a])
-            .collect();
-        let locations: Vec<f64> = stops.iter().map(|(o, _)| *o).collect();
-        let space = objc2_core_graphics::CGColorSpace::new_device_rgb();
-        // SAFETY: `components` holds 4 values per stop and `locations` one, both `stops.len()` long
-        // and alive for the call, which copies them; `space` is device RGB.
-        unsafe {
-            objc2_core_graphics::CGGradient::with_color_components(
-                space.as_deref(),
-                components.as_ptr(),
-                locations.as_ptr(),
-                stops.len(),
-            )
-        }
-    }
-
-    fn bezier(shape: &day_spec::Shape) -> Option<Retained<objc2_ui_kit::UIBezierPath>> {
-        use day_spec::Shape;
-        use objc2_ui_kit::UIBezierPath;
-        Some(match shape {
-            Shape::Rect(r) => UIBezierPath::bezierPathWithRect(cg(*r)),
-            Shape::RoundedRect(r, rad) => {
-                UIBezierPath::bezierPathWithRoundedRect_cornerRadius(cg(*r), *rad)
-            }
-            Shape::Ellipse(r) => UIBezierPath::bezierPathWithOvalInRect(cg(*r)),
-            Shape::Arc { rect, start, sweep } => {
-                let (start_deg, sweep_deg) = (start.degrees(), sweep.degrees());
-                let center = CGPoint::new(
-                    rect.origin.x + rect.size.width / 2.0,
-                    rect.origin.y + rect.size.height / 2.0,
-                );
-                let radius = rect.size.width.min(rect.size.height) / 2.0;
-                UIBezierPath::bezierPathWithArcCenter_radius_startAngle_endAngle_clockwise(
-                    center,
-                    radius,
-                    start_deg.to_radians(),
-                    (start_deg + sweep_deg).to_radians(),
-                    true,
-                )
-            }
-            Shape::Line(a, b) => {
-                let p = UIBezierPath::bezierPath();
-                p.moveToPoint(CGPoint::new(a.x, a.y));
-                p.addLineToPoint(CGPoint::new(b.x, b.y));
-                p
-            }
-            Shape::Path(path) => {
-                use day_spec::PathSeg;
-                if path.segs.is_empty() {
-                    return None;
-                }
-                let p = UIBezierPath::bezierPath();
-                for seg in &path.segs {
-                    match seg {
-                        PathSeg::Move(a) => p.moveToPoint(CGPoint::new(a.x, a.y)),
-                        PathSeg::Line(a) => p.addLineToPoint(CGPoint::new(a.x, a.y)),
-                        PathSeg::Quad(c, a) => p.addQuadCurveToPoint_controlPoint(
-                            CGPoint::new(a.x, a.y),
-                            CGPoint::new(c.x, c.y),
-                        ),
-                        PathSeg::Cubic(c1, c2, a) => p.addCurveToPoint_controlPoint1_controlPoint2(
-                            CGPoint::new(a.x, a.y),
-                            CGPoint::new(c1.x, c1.y),
-                            CGPoint::new(c2.x, c2.y),
-                        ),
-                        PathSeg::Close => p.closePath(),
-                    }
-                }
-                // The fill rule travels ON the path, which is also how `addClip` reads it.
-                p.setUsesEvenOddFillRule(path.rule == day_spec::FillRule::EvenOdd);
-                p
-            }
-            Shape::Polygon(pts) => {
-                if pts.len() < 2 {
-                    return None;
-                }
-                let p = UIBezierPath::bezierPath();
-                p.moveToPoint(CGPoint::new(pts[0].x, pts[0].y));
-                for pt in &pts[1..] {
-                    p.addLineToPoint(CGPoint::new(pt.x, pt.y));
-                }
-                p.closePath();
-                p
-            }
-        })
-    }
-
     // -----------------------------------------------------------------------
     // The backend
     // -----------------------------------------------------------------------
@@ -15858,252 +15178,6 @@ mod imp {
         Ok(data.ok_or(day_spec::ImageError::Encode)?.to_vec())
     }
 
-    /// Replay a canvas's ops into the current UIKit graphics context: the one painter the
-    /// on-screen `drawRect:` and both exports share (docs/canvas.md "Exporting").
-    fn paint_ops(ops: &[day_spec::DrawOp]) {
-        // SAFETY: reading the current graphics context on the thread that set it.
-        let mut state = crate::canvas_state::CanvasState::default();
-        let Some(cg) = objc2_ui_kit::UIGraphicsGetCurrentContext() else {
-            for op in ops {
-                state.track(op);
-                draw_op(op, &state);
-            }
-            return;
-        };
-        cg_begin_replay(&cg);
-        for op in ops {
-            state.track(op);
-            if !cg_fast_op(&cg, op) {
-                draw_op(op, &state);
-            }
-        }
-    }
-
-    /// Paint one op straight into the Core Graphics context when it is a solid fill, a solid
-    /// stroke or a clip of a shape the context can take as path calls, and say whether it did.
-    /// This is the hot path of a dense drawing (a map tile is a few thousand of these), and the
-    /// path object route below it costs an order of magnitude more: every `UIBezierPath` is an
-    /// allocation and a message per segment, and its fill or stroke re-derives the graphics state
-    /// the context already holds. Everything else (text, images, gradients, stamps, rounded rects
-    /// and arcs) keeps the full painter. The fill and stroke color spaces are set to sRGB once per
-    /// replay by `cg_begin_replay`, so the components here read as the ones `uicolor` would make.
-    fn cg_fast_op(cg: &objc2_core_graphics::CGContext, op: &DrawOp) -> bool {
-        use objc2_core_graphics::{CGContext, CGImage};
-        match op {
-            DrawOp::Fill(shape, day_spec::Paint::Solid(color)) => {
-                let Some(even_odd) = cg_add_shape(cg, shape) else {
-                    return false;
-                };
-                let c = [
-                    color.resolved().r,
-                    color.resolved().g,
-                    color.resolved().b,
-                    color.resolved().a,
-                ];
-                // SAFETY: four components for the sRGB fill space set at the start of the replay.
-                unsafe { CGContext::set_fill_color(Some(cg), c.as_ptr()) };
-                if even_odd {
-                    CGContext::eo_fill_path(Some(cg));
-                } else {
-                    CGContext::fill_path(Some(cg));
-                }
-                true
-            }
-            DrawOp::Stroke(shape, day_spec::Paint::Solid(color), style) => {
-                if cg_add_shape(cg, shape).is_none() {
-                    return false;
-                }
-                let c = [
-                    color.resolved().r,
-                    color.resolved().g,
-                    color.resolved().b,
-                    color.resolved().a,
-                ];
-                // SAFETY: four components for the sRGB stroke space set at the start of the replay.
-                unsafe { CGContext::set_stroke_color(Some(cg), c.as_ptr()) };
-                cg_stroke_style(cg, style);
-                CGContext::stroke_path(Some(cg));
-                true
-            }
-            DrawOp::Clip(shape) => {
-                let Some(even_odd) = cg_add_shape(cg, shape) else {
-                    return false;
-                };
-                if even_odd {
-                    CGContext::eo_clip(Some(cg));
-                } else {
-                    CGContext::clip(Some(cg));
-                }
-                true
-            }
-            DrawOp::Image {
-                image,
-                rect,
-                opacity,
-                source,
-            } => {
-                // The bitmap's pixels straight to the context (`drawInRect:` on the image object
-                // costs tens of microseconds per call, and a pattern fill is hundreds of copies).
-                let Some((cg_image, pixels)) = BITMAPS.with(|m| {
-                    m.borrow().get(&image.0).and_then(|b| {
-                        // SAFETY: reading the immutable image's CGImage on the thread holding it.
-                        let cg = unsafe { b.image.CGImage() }?;
-                        Some((cg, b.info.pixels))
-                    })
-                }) else {
-                    return false;
-                };
-                // A region is in the bitmap's pixels with a top-left origin, which is also how
-                // `CGImageCreateWithImageInRect` counts; the shared clamp keeps its mapping into
-                // `rect` when it overhangs the bitmap.
-                let (cropped, dest) = match source {
-                    None => (None, *rect),
-                    Some(src) => {
-                        let Some((src, dest)) = day_spec::clamp_image_source(*src, *rect, pixels)
-                        else {
-                            return true;
-                        };
-                        let crop = CGImage::with_image_in_rect(
-                            Some(&cg_image),
-                            CGRect::new(
-                                CGPoint::new(src.origin.x, src.origin.y),
-                                CGSize::new(src.size.width, src.size.height),
-                            ),
-                        );
-                        let Some(crop) = crop else {
-                            return true;
-                        };
-                        (Some(crop), dest)
-                    }
-                };
-                if dest.size.width <= 0.0 || dest.size.height <= 0.0 {
-                    return true;
-                }
-                // The canvas is y-down and `CGContextDrawImage` puts the image's first row at the
-                // TOP of `rect` only in a y-up space, so the image is drawn through a local flip.
-                CGContext::save_g_state(Some(cg));
-                CGContext::set_alpha(Some(cg), opacity.clamp(0.0, 1.0));
-                CGContext::translate_ctm(Some(cg), dest.origin.x, dest.origin.y + dest.size.height);
-                CGContext::scale_ctm(Some(cg), 1.0, -1.0);
-                CGContext::draw_image(
-                    Some(cg),
-                    CGRect::new(
-                        CGPoint::new(0.0, 0.0),
-                        CGSize::new(dest.size.width, dest.size.height),
-                    ),
-                    Some(cropped.as_deref().unwrap_or(&cg_image)),
-                );
-                CGContext::restore_g_state(Some(cg));
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Begin a replay on `cg`: fill and stroke colors are given as sRGB components from here on.
-    fn cg_begin_replay(cg: &objc2_core_graphics::CGContext) {
-        use objc2_core_graphics::{CGColorSpace, CGContext};
-        // SAFETY: `kCGColorSpaceSRGB` is an immutable CFString constant.
-        let srgb = CGColorSpace::with_name(Some(unsafe { objc2_core_graphics::kCGColorSpaceSRGB }));
-        CGContext::set_fill_color_space(Some(cg), srgb.as_deref());
-        CGContext::set_stroke_color_space(Some(cg), srgb.as_deref());
-    }
-
-    /// Add `shape` as the context's current path and say whether it fills even-odd, or `None` for
-    /// a shape that takes the path object route (a rounded rect or an arc).
-    fn cg_add_shape(ctx: &objc2_core_graphics::CGContext, shape: &day_spec::Shape) -> Option<bool> {
-        use day_spec::{PathSeg, Shape};
-        use objc2_core_graphics::CGContext;
-        CGContext::begin_path(Some(ctx));
-        match shape {
-            Shape::Rect(r) => CGContext::add_rect(Some(ctx), cg(*r)),
-            Shape::Ellipse(r) => CGContext::add_ellipse_in_rect(Some(ctx), cg(*r)),
-            Shape::Line(a, b) => {
-                CGContext::move_to_point(Some(ctx), a.x, a.y);
-                CGContext::add_line_to_point(Some(ctx), b.x, b.y);
-            }
-            Shape::Polygon(pts) => {
-                let (first, rest) = pts.split_first()?;
-                if rest.is_empty() {
-                    return None;
-                }
-                CGContext::move_to_point(Some(ctx), first.x, first.y);
-                for p in rest {
-                    CGContext::add_line_to_point(Some(ctx), p.x, p.y);
-                }
-                CGContext::close_path(Some(ctx));
-            }
-            Shape::Path(path) => {
-                if path.segs.is_empty() {
-                    return None;
-                }
-                for seg in &path.segs {
-                    match seg {
-                        PathSeg::Move(a) => CGContext::move_to_point(Some(ctx), a.x, a.y),
-                        PathSeg::Line(a) => CGContext::add_line_to_point(Some(ctx), a.x, a.y),
-                        PathSeg::Quad(c, a) => {
-                            CGContext::add_quad_curve_to_point(Some(ctx), c.x, c.y, a.x, a.y);
-                        }
-                        PathSeg::Cubic(c1, c2, a) => CGContext::add_curve_to_point(
-                            Some(ctx),
-                            c1.x,
-                            c1.y,
-                            c2.x,
-                            c2.y,
-                            a.x,
-                            a.y,
-                        ),
-                        PathSeg::Close => CGContext::close_path(Some(ctx)),
-                    }
-                }
-                return Some(path.rule == day_spec::FillRule::EvenOdd);
-            }
-            Shape::RoundedRect(..) | Shape::Arc { .. } => return None,
-        }
-        Some(false)
-    }
-
-    /// Put a [`day_spec::StrokeStyle`] on the context. Every field is set, because the graphics
-    /// state keeps the previous stroke's cap, join and dash and a plain stroke must not inherit
-    /// them.
-    fn cg_stroke_style(cg: &objc2_core_graphics::CGContext, style: &day_spec::StrokeStyle) {
-        use day_spec::{LineCap, LineJoin};
-        use objc2_core_graphics::{CGContext, CGLineCap, CGLineJoin};
-        CGContext::set_line_width(Some(cg), style.width);
-        CGContext::set_line_cap(
-            Some(cg),
-            match style.cap {
-                LineCap::Butt => CGLineCap::Butt,
-                LineCap::Round => CGLineCap::Round,
-                LineCap::Square => CGLineCap::Square,
-            },
-        );
-        CGContext::set_line_join(
-            Some(cg),
-            match style.join {
-                LineJoin::Miter => CGLineJoin::Miter,
-                LineJoin::Round => CGLineJoin::Round,
-                LineJoin::Bevel => CGLineJoin::Bevel,
-            },
-        );
-        CGContext::set_miter_limit(Some(cg), style.miter_limit);
-        if style.dash.is_empty() {
-            // SAFETY: a null pattern with a zero count clears the dash, per the CGContext docs.
-            unsafe { CGContext::set_line_dash(Some(cg), 0.0, core::ptr::null(), 0) };
-        } else {
-            let pattern: Vec<CGFloat> = style.dash.iter().map(|d| *d as CGFloat).collect();
-            // SAFETY: `pattern` outlives the call, and `count` is its length.
-            unsafe {
-                CGContext::set_line_dash(
-                    Some(cg),
-                    style.dash_phase,
-                    pattern.as_ptr(),
-                    pattern.len(),
-                );
-            };
-        }
-    }
-
     /// The renderer for one offscreen export, made on the UI thread: `preferredFormat` reads
     /// the main screen's traits. The format is pinned to the standard (sRGB) range, the space
     /// canvas colors are written in, so an encode of the export carries the bytes the drawing
@@ -16127,6 +15201,32 @@ mod imp {
         }
     }
 
+    /// `image` with its pixels the way it is shown. A photo is often stored on its side with a note
+    /// of how to turn it, which UIKit reads and the canvas, drawing the pixels, would not.
+    fn upright(image: Retained<objc2_ui_kit::UIImage>) -> Retained<objc2_ui_kit::UIImage> {
+        // SAFETY: getters of an immutable image, on the thread that made it.
+        let (size, up) = unsafe {
+            (
+                image.size(),
+                image.imageOrientation() == objc2_ui_kit::UIImageOrientation::Up,
+            )
+        };
+        if up {
+            return image;
+        }
+        let renderer = offscreen_renderer(Size::new(size.width, size.height), 1.0);
+        // SAFETY: the renderer runs the block synchronously, inside `imageWithActions`, so the
+        // image it draws outlives every use.
+        unsafe {
+            let block = block2::RcBlock::new(
+                move |_ctx: core::ptr::NonNull<objc2_ui_kit::UIGraphicsImageRendererContext>| {
+                    image.drawInRect(CGRect::new(CGPoint::new(0.0, 0.0), size));
+                },
+            );
+            renderer.imageWithActions(&raw const *block as *mut _)
+        }
+    }
+
     /// Render `ops` offscreen at `scale` pixels per point through `renderer` (docs/canvas.md
     /// "Exporting"), on a painting thread: `UIGraphicsImageRenderer` is thread-safe, and it
     /// hands its block a UIKit context with the top-left origin a canvas view draws in, so the
@@ -16145,7 +15245,7 @@ mod imp {
         let image = unsafe {
             let block = block2::RcBlock::new(
                 move |_ctx: core::ptr::NonNull<objc2_ui_kit::UIGraphicsImageRendererContext>| {
-                    day_spec::ffi_guard::contain((), || paint_ops(&ops));
+                    day_spec::ffi_guard::contain((), || paint_ops(&ops, false));
                 },
             );
             renderer.imageWithActions(&raw const *block as *mut _)
@@ -16225,7 +15325,7 @@ mod imp {
                         let ctx = ctx.as_ref();
                         for page in &pages {
                             ctx.beginPageWithBounds_pageInfo(rect(page.size), &page_info);
-                            paint_ops(&page.ops);
+                            paint_ops(&page.ops, true);
                         }
                     });
                 },
@@ -19639,7 +18739,7 @@ mod imp {
             }
             // One sweep clears every `day_spec::sidetable::SideTable` on this thread —
             // CTX_MENUS (whose teardown detaches the interaction from the view first),
-            // PAGE_PANE, canvas OPS, and the picker/textarea state tables — present and
+            // PAGE_PANE, and the picker/textarea state tables — present and
             // future, so a new table can never be forgotten here again. The RefCell maps
             // above predate the mechanism and are still cleared by hand.
             day_spec::sidetable::sweep(ptr_of(&h));
@@ -21377,16 +20477,23 @@ mod imp {
             })
         }
 
-        fn replay(&mut self, h: &Handle, ops: &[DrawOp], _size: Size) {
-            OPS.with(|t| t.insert(ptr_of(h), ops.to_vec()));
-            h.setNeedsDisplay();
+        fn replay(&mut self, h: &Handle, ops: &[DrawOp], size: Size) {
+            self.replay_shared(h, &std::rc::Rc::new(ops.to_vec()), size);
+        }
+
+        fn replay_shared(&mut self, h: &Handle, ops: &std::rc::Rc<Vec<DrawOp>>, size: Size) {
+            let Some(view) = h.downcast_ref::<DayCanvasView>() else {
+                return;
+            };
+            let density = h.contentScaleFactor();
+            view.redraw(|canvas| canvas.replay(h, ops.clone(), size, density));
         }
 
         /// Decode bytes with `UIImage(data:)` (docs/images.md), which reads every container
         /// ImageIO knows — PNG, JPEG, HEIF, GIF, TIFF, BMP and WebP on iOS 14+.
         fn decode_image(&mut self, req: u64, id: day_spec::BitmapId, bytes: &[u8]) {
             let data = objc2_foundation::NSData::with_bytes(bytes);
-            let event = match objc2_ui_kit::UIImage::imageWithData(&data) {
+            let event = match objc2_ui_kit::UIImage::imageWithData(&data).map(upright) {
                 Some(image) => {
                     // `size` is in POINTS; multiplying by the image's own scale is what turns it
                     // into the pixel dimensions a caller asked for. Bytes decode at scale 1, so

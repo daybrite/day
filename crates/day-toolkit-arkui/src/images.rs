@@ -145,6 +145,7 @@ pub fn decode(id: u64, bytes: &[u8]) -> Option<(f64, f64, bool)> {
 /// (docs/canvas.md "Exporting"). Replacing an id releases what it held; day-core mints a fresh
 /// id per request, so that only fires if one is ever reused.
 pub fn insert(id: u64, pm: *mut OH_PixelmapNative) {
+    crate::canvas::forget_image(id);
     let old = BITMAPS.with(|b| b.borrow_mut().insert(id, pm));
     if let Some(old) = old.filter(|p| !p.is_null()) {
         // SAFETY: a pixelmap this registry owned.
@@ -154,6 +155,7 @@ pub fn insert(id: u64, pm: *mut OH_PixelmapNative) {
 
 /// Drop a decoded bitmap.
 pub fn release(id: u64) {
+    crate::canvas::forget_image(id);
     if let Some(pm) = BITMAPS
         .with(|b| b.borrow_mut().remove(&id))
         .filter(|p| !p.is_null())

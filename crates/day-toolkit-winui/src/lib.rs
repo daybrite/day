@@ -47,6 +47,7 @@ mod list;
 mod transfer;
 mod tree;
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{CStr, CString};
@@ -1428,8 +1429,14 @@ fn canvas_family(family: &str) -> String {
 }
 
 /// The display list with every text font's family in the form the canvas renderer resolves
-/// ([`canvas_family`]); ops without a named family are untouched.
-fn resolve_canvas_fonts(ops: &[DrawOp]) -> Vec<DrawOp> {
+/// ([`canvas_family`]). A list that names no family, which is most of them, is not copied.
+fn resolve_canvas_fonts(ops: &[DrawOp]) -> Cow<'_, [DrawOp]> {
+    if !ops
+        .iter()
+        .any(|op| matches!(op, DrawOp::Text { font, .. } if font.family.is_some()))
+    {
+        return Cow::Borrowed(ops);
+    }
     ops.iter()
         .cloned()
         .map(|op| match op {
@@ -4069,12 +4076,19 @@ impl Toolkit for Xaml {
     fn replay(&mut self, h: &WinHandle, ops: &[DrawOp], _size: Size) {
         // Bundled families name a file URI for Win2D (ms-appx for the legacy XAML renderer).
         let ops = resolve_canvas_fonts(ops);
-        let (nums, texts) = day_spec::encode_ops(&ops);
+        let (nums, texts, geometry) = day_spec::encode_ops_with_geometry(&ops);
         let joined = cstr(&texts.join("\u{1f}"));
-        // SAFETY: live canvas handle on the UI thread; `nums` and `joined` outlive the call, which
-        // copies them.
+        // SAFETY: live canvas handle on the UI thread; `nums`, `joined` and `geometry` outlive the
+        // call, which copies them.
         unsafe {
-            ffi::day_xaml_canvas_set_ops(h.0, nums.as_ptr(), nums.len() as c_int, joined.as_ptr());
+            ffi::day_xaml_canvas_set_ops(
+                h.0,
+                nums.as_ptr(),
+                nums.len() as c_int,
+                joined.as_ptr(),
+                geometry.as_ptr(),
+                geometry.len() as c_int,
+            );
         };
     }
 
@@ -4499,16 +4513,19 @@ impl Toolkit for Xaml {
         scale: f64,
     ) {
         let (width, height) = day_spec::export_pixels(size, scale);
-        let (nums, texts) = day_spec::encode_ops(&resolve_canvas_fonts(ops));
+        let (nums, texts, geometry) =
+            day_spec::encode_ops_with_geometry(&resolve_canvas_fonts(ops));
         let texts = cstr(&texts.join("\u{1f}"));
-        // SAFETY: core validated dimensions and limits; `nums` and `texts` outlive this synchronous
-        // call, on the UI thread.
+        // SAFETY: core validated dimensions and limits; `nums`, `texts` and `geometry` outlive this
+        // synchronous call, on the UI thread.
         let rc = unsafe {
             ffi::day_xaml_canvas_bitmap(
                 id.0,
                 nums.as_ptr(),
                 nums.len() as c_int,
                 texts.as_ptr(),
+                geometry.as_ptr(),
+                geometry.len() as c_int,
                 width as c_int,
                 height as c_int,
                 scale,

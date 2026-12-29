@@ -32,12 +32,12 @@ XCROSS=(-A clippy::missing_const_for_thread_local)
 
 case "$TOOLKIT" in
     appkit)
-        cargo clippy --locked -p day-toolkit-appkit -p day-platform-macos -p day-piece-swiftui \
-            -p day-app "${TWEAKS[@]}" --features day-app/appkit --all-targets "$@"
+        cargo clippy --locked -p day-toolkit-appkit -p day-canvas-apple -p day-platform-macos \
+            -p day-piece-swiftui -p day-app "${TWEAKS[@]}" --features day-app/appkit --all-targets "$@"
         ;;
     uikit)
         cargo clippy --locked --target aarch64-apple-ios-sim -p day-toolkit-uikit \
-            -p day-piece-swiftui -p day-app "${TWEAKS[@]}" --features day-app/uikit --lib "$@"
+            -p day-canvas-apple -p day-piece-swiftui -p day-app "${TWEAKS[@]}" --features day-app/uikit --lib "$@"
         ;;
     gtk)
         cargo clippy --locked -p day-toolkit-gtk -p day-platform-linux -p day-app "${TWEAKS[@]}" \

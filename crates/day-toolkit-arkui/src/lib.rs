@@ -5011,10 +5011,8 @@ mod imp {
 
         fn replay(&mut self, h: &AHandle, ops: &[DrawOp], _size: Size) {
             ensure_canvas_fonts();
-            // Encode the display list the shared way (day-toolkit-material uses the same encoder) and hand
-            // it to the custom node; its on-draw callback replays it with OH_Drawing (§11).
-            let (nums, texts) = day_spec::encode_ops(ops);
-            crate::canvas::set_ops(h.0, &nums, &texts);
+            // The custom node's on-draw callback paints it with OH_Drawing (§11).
+            crate::canvas::set_ops(h.0, ops);
         }
 
         fn adopt(&mut self, raw: day_spec::RawHandle) -> AHandle {
@@ -5131,8 +5129,7 @@ mod imp {
         ) {
             ensure_canvas_fonts();
             let (pw, ph) = day_spec::export_pixels(size, scale);
-            let (nums, texts) = day_spec::encode_ops(ops);
-            let result = match crate::canvas::render_bitmap(nums, texts, pw, ph, scale) {
+            let result = match crate::canvas::render_bitmap(ops, pw, ph, scale) {
                 Ok(pm) => {
                     crate::images::insert(id.0, pm);
                     let info = day_spec::BitmapInfo {

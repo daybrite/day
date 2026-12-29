@@ -42,6 +42,21 @@ pub(super) fn has_native_surface(widget: &gtk4::Widget) -> bool {
     !content.subviews().is_empty()
 }
 
+/// Show `widget`'s window in sRGB, the space every Day color is given in. GDK hands the window
+/// server plain numbers, which a wide-gamut display (every current Mac's) takes for its own
+/// brighter primaries: a blue of `#2463eb` came out as `#0065f4`.
+pub(super) fn show_in_srgb(widget: &gtk4::Widget) {
+    let Some(surface) = widget.native().and_then(|n| n.surface()) else {
+        return;
+    };
+    let ptr: *mut gtk4::gdk::ffi::GdkSurface = surface.to_glib_none().0;
+    // SAFETY: `ptr` is the live macOS GdkSurface `surface` holds, on the main thread; GDK owns
+    // the NSWindow it returns (or null), alive while the surface is.
+    if let Some(window) = unsafe { gdk_macos_surface_get_native_window(ptr.cast()).as_ref() } {
+        window.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
+    }
+}
+
 pub(super) fn snapshot(widget: &gtk4::Widget) -> Result<Vec<u8>, String> {
     let root = widget.root().ok_or("no GTK root")?;
     let bounds = widget

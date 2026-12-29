@@ -40,7 +40,9 @@ pub mod png;
 pub const DEFAULT_MAIN_TIMEOUT_SECS: f64 = 30.0;
 
 // Preserve the embedded engine's public protocol API; the definitions live in the leaf crate.
-pub use day_script_protocol::{DEFAULT_TIMEOUT_SECS, DialogMode, Reply, Request, Step};
+pub use day_script_protocol::{
+    DEFAULT_TIMEOUT_SECS, DialogMode, PixelSample, Reply, Request, Step,
+};
 
 /// `size_class:`'s `width:` spelling → the class. Kebab-case, matching how the docs name them.
 fn parse_width_class(s: &str) -> Option<day_spec::WidthClass> {
@@ -1885,10 +1887,21 @@ fn exec(step: Step, revision: u32) -> Reply {
                 y,
                 color,
                 tolerance,
+                more,
             } => {
-                let want = parse_hex_color(&color).ok_or_else(|| {
-                    Reply::fail(format!("sample_pixel: {color:?} is not #rrggbb"), false)
-                })?;
+                let points: Vec<([u8; 3], PixelSample)> =
+                    std::iter::once(PixelSample { x, y, color })
+                        .chain(more)
+                        .map(|p| {
+                            let want = parse_hex_color(&p.color).ok_or_else(|| {
+                                Reply::fail(
+                                    format!("sample_pixel: {:?} is not #rrggbb", p.color),
+                                    false,
+                                )
+                            })?;
+                            Ok((want, p))
+                        })
+                        .collect::<Result<_, Reply>>()?;
                 if day_core::capability(day_spec::Cap::Snapshot) == day_spec::Support::Unsupported {
                     return Ok(Reply {
                         data: Some(serde_json::json!({ "unread": ["pixel"] })),
@@ -1961,35 +1974,36 @@ fn exec(step: Step, revision: u32) -> Reply {
                     let above = (img.height as f64 / scale - window.size.height).max(0.0);
                     (scale, 0.0, above)
                 };
-                let px = ((left + frame.origin.x - window.origin.x + x * frame.size.width) * scale)
-                    .floor()
-                    .max(0.0) as usize;
-                let py = ((above + frame.origin.y - window.origin.y + y * frame.size.height)
-                    * scale)
-                    .floor()
-                    .max(0.0) as usize;
-                let Ok(got) = img.pixel(px, py) else {
-                    return Ok(unread());
-                };
-                let got = got.ok_or_else(|| {
-                    Reply::fail(
-                        format!("{id:?}: ({px}, {py}) is outside the capture"),
-                        false,
-                    )
-                })?;
                 let tol = tolerance.unwrap_or(64);
-                let near = (0..3).all(|i| got[i].abs_diff(want[i]) <= tol);
-                if near {
-                    Ok(Reply::ok())
-                } else {
-                    Err(Reply::fail(
-                        format!(
-                            "{id:?} at ({x}, {y}): #{:02x}{:02x}{:02x} ≠ {color}",
-                            got[0], got[1], got[2]
-                        ),
-                        true,
-                    ))
+                for (want, PixelSample { x, y, color }) in points {
+                    let px = ((left + frame.origin.x - window.origin.x + x * frame.size.width)
+                        * scale)
+                        .floor()
+                        .max(0.0) as usize;
+                    let py = ((above + frame.origin.y - window.origin.y + y * frame.size.height)
+                        * scale)
+                        .floor()
+                        .max(0.0) as usize;
+                    let Ok(got) = img.pixel(px, py) else {
+                        return Ok(unread());
+                    };
+                    let got = got.ok_or_else(|| {
+                        Reply::fail(
+                            format!("{id:?}: ({px}, {py}) is outside the capture"),
+                            false,
+                        )
+                    })?;
+                    if (0..3).any(|i| got[i].abs_diff(want[i]) > tol) {
+                        return Err(Reply::fail(
+                            format!(
+                                "{id:?} at ({x}, {y}): #{:02x}{:02x}{:02x} ≠ {color}",
+                                got[0], got[1], got[2]
+                            ),
+                            true,
+                        ));
+                    }
                 }
+                Ok(Reply::ok())
             }
             Step::AssertNative {
                 id,

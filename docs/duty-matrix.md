@@ -79,6 +79,7 @@ implement them, and this table proves it.
 | [`read_native`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.read_native) | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | [`read_displayed`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.read_displayed) | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ |
 | [`replay`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.replay) | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| [`replay_shared`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.replay_shared) | · | ✓ | ✓ | · | · | · | · | · | ✓ | · |
 | [`font_families`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.font_families) | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | [`measure_text`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.measure_text) | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | [`decode_image`](https://docs.rs/day-spec/latest/day_spec/trait.Toolkit.html#method.decode_image) | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |

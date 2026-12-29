@@ -1392,6 +1392,7 @@ pub fn clear_text_metrics_cache() {
 /// every time), and a drawing measures the same handful of strings on every frame it records. A
 /// repeat costs a hash of the key and nothing else.
 pub fn measure_text(text: &str, size: f64, font: &day_spec::CanvasFont) -> day_spec::TextMetrics {
+    let text = &*day_spec::one_line(text);
     if let Some(m) = TEXT_METRICS.with(|c| {
         let mut c = c.borrow_mut();
         c.build_key(text, size, font);

@@ -97,6 +97,8 @@ unsafe extern "C" {
         nums: *const f64,
         n: c_int,
         texts: *const c_char,
+        geometry: *const f64,
+        points: c_int,
         width: c_int,
         height: c_int,
         scale: f64,
@@ -416,12 +418,15 @@ unsafe extern "C" {
         handles_text: extern "C" fn(u64) -> c_int,
         cb: extern "C" fn(u64, *const c_char, *const c_char, c_int),
     ) -> *mut c_void;
-    /// Render a canvas display list (`day_spec::encode_ops` output) into the Canvas.
+    /// Show a display list on a canvas: the three channels of
+    /// `day_spec::encode_ops_with_geometry`, decoded and copied during the call.
     pub fn day_xaml_canvas_set_ops(
         w: *mut c_void,
         nums: *const c_double,
         n: c_int,
         texts_joined: *const c_char,
+        geometry: *const c_double,
+        points: c_int,
     );
 
     // recycling list host (docs/list.md): a ScrollViewer + content Canvas

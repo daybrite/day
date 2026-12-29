@@ -73,7 +73,7 @@ receives points and the first frame the surface is shown at already has its radi
   it. Put a [`.corner_radius(r)`](https://docs.rs/day-pieces/latest/day_pieces/trait.Decorate.html#method.corner_radius) inside the surface when the content must be cut as well.
 - **A shadow takes no room in layout.** Leave padding around the piece for it. A scroll view or
   any clipping ancestor cuts a shadow that reaches past its edge.
-- **`Shadow::blur` is the CSS `box-shadow` blur radius**: the width of the soft edge, twice the
+- **[`Shadow::blur`](https://docs.rs/day-spec/latest/day_spec/struct.Shadow.html#structfield.blur) is the CSS `box-shadow` blur radius**: the width of the soft edge, twice the
   Gaussian's standard deviation.
   [`Shadow::new(color, blur).offset(dx, dy)`](https://docs.rs/day-spec/latest/day_spec/struct.Shadow.html#method.offset)
   moves it; positive

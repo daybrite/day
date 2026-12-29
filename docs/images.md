@@ -85,6 +85,20 @@ The region is in the bitmap's own **pixels**, not points: a sheet lays its cells
 clamped, never an error: the part inside draws where the mapping into the rect puts it, and an
 empty intersection draws nothing. [`Draw::image_region_with_opacity`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.image_region_with_opacity) adds the alpha multiplier.
 
+### Tiling
+
+[`Draw::image_tiled`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.image_tiled) covers a
+rectangle with copies of a bitmap: a paper texture, a checkerboard behind a transparent picture, a
+map's hatching.
+
+```rust
+canvas(move |d, size| d.image_tiled(&linen, Rect::from_size(size), Size::new(32.0, 32.0)))
+```
+
+The last argument is the size of one copy in points. The first copy sits at the rectangle's top left
+corner, and copies at the far edges are cut off. One operation covers the area however many copies
+it takes.
+
 A released bitmap draws nothing rather than a placeholder: a handle can be dropped between the
 record and the replay, and a frame that flashes a grey box is worse than one that omits the image.
 

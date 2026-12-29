@@ -82,7 +82,8 @@ needed (including retained, offscreen pages). [`in_scope()`](https://docs.rs/day
 
 There is no Day timer fallback. [Qt documents](https://doc.qt.io/qt-6/qwindow.html#requestUpdate)
 that `requestUpdate` is vsync-aligned where supported, with a Qt-managed timer elsewhere. This
-does not promise hardware vsync on every Qt platform plugin. GTK similarly owns its frame-clock
+does not promise hardware vsync on every Qt platform plugin. Day passes Qt's update on to the
+top-level widget rather than its window, so a frame repaints only the widgets that changed. GTK similarly owns its frame-clock
 pacing. Harmony's source uses the baseline NativeVSync API (API 9+) because Day's ArkUI node
 handle does not expose an OS window ID; it is a system-vsync source rather than an explicit
 window-ID association. macOS 13's Core Video adapter selects the host's display at each request;

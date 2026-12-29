@@ -1363,7 +1363,7 @@ pub trait TreeOps {
     /// scroll, `scrollRectToVisible` semantics). False when no scroll ancestor exists.
     fn scroll_reveal(&mut self, node: RNode, animated: bool) -> bool;
     fn patch(&mut self, node: RNode, patch: Box<dyn Any>, affects_size: bool);
-    fn replay(&mut self, node: RNode, ops: Vec<DrawOp>);
+    fn replay(&mut self, node: RNode, ops: &Rc<Vec<DrawOp>>);
     fn request_frame(&mut self, root: RNode, cb: day_spec::FrameCallback) -> day_spec::CancelFrame;
     /// Set (or clear) a node's implicit `.animation` (§8.4): subsequent property patches and frame
     /// changes on this node (or its descendants) animate with `anim` even outside a
@@ -3025,13 +3025,13 @@ impl<B: Toolkit> TreeOps for Tree<B> {
         }
     }
 
-    fn replay(&mut self, node: RNode, ops: Vec<DrawOp>) {
+    fn replay(&mut self, node: RNode, ops: &Rc<Vec<DrawOp>>) {
         let Some(n) = self.nodes.get(node) else {
             return;
         };
         let size = n.last_native_frame.map_or(Size::ZERO, |f| f.size);
         if let Some(h) = n.handle.clone() {
-            self.toolkit.replay(&h, &ops, size);
+            self.toolkit.replay_shared(&h, ops, size);
         }
     }
 

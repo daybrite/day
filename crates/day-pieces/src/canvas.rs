@@ -12,8 +12,8 @@ use day_core::*;
 use day_reactive::Signal;
 use day_spec::props::*;
 use day_spec::{
-    Angle, CornerRadii, DrawOp, Event, ExportError, FillRule, Ink, Paint, PathSeg, Point, Rect,
-    Shape, Size, StrokeStyle, SystemColor, kinds,
+    Angle, CornerRadii, DrawOp, Event, ExportError, FillRule, ImageTile, Ink, LayerStyle, Paint,
+    PathSeg, Point, Rect, Shape, Size, StrokeStyle, SystemColor, kinds,
 };
 
 use crate::*;
@@ -22,9 +22,22 @@ use crate::*;
 // Canvas (§11): record a display list reactively; backends replay natively.
 // ---------------------------------------------------------------------------
 
-#[derive(Default)]
 pub struct Draw {
     ops: Vec<DrawOp>,
+    /// The transform in force, and those to come back to: [`Draw::clip_out`] needs to know how
+    /// far away the edge of the canvas is.
+    ctm: day_geometry::Affine,
+    saved: Vec<day_geometry::Affine>,
+}
+
+impl Default for Draw {
+    fn default() -> Self {
+        Draw {
+            ops: Vec::new(),
+            ctm: day_geometry::Affine::IDENTITY,
+            saved: Vec::new(),
+        }
+    }
 }
 
 impl Draw {
@@ -277,8 +290,8 @@ impl Draw {
     /// Reach for this the moment a drawing has more marks than it has kinds of mark. A scatter of
     /// fifty thousand points drawn one `fill` at a time is fifty thousand ops to build, compare
     /// and clone on every frame that re-records; as one stamp it is one op and a flat array of
-    /// coordinates, and a backend can put every copy into a single path (docs/canvas.md
-    /// "Stamping"). Every copy shares the shape, size and paint, so group by whatever varies.
+    /// coordinates (docs/canvas.md "Stamping"). The picture is the same either way. Every copy
+    /// shares the shape, size and paint, so group by whatever varies.
     pub fn stamp(&mut self, shape: Shape, at: Vec<Point>, paint: impl Into<Paint>) {
         self.ops.push(DrawOp::Stamp(Box::new(day_spec::Stamp {
             shape,
@@ -374,6 +387,23 @@ impl Draw {
         });
     }
 
+    /// Cover `rect` with copies of a decoded image, each drawn `tile` points in size and the
+    /// first at the rectangle's top left corner (docs/images.md "Tiling"). Copies at the far
+    /// edges are cut off by `rect`.
+    ///
+    /// ```ignore
+    /// d.image_tiled(&linen, Rect::from_size(size), Size::new(32.0, 32.0));
+    /// ```
+    pub fn image_tiled(&mut self, image: &day_core::Bitmap, rect: Rect, tile: Size) {
+        if tile.width > 0.0 && tile.height > 0.0 {
+            self.ops.push(DrawOp::Tile(ImageTile {
+                image: image.id(),
+                rect,
+                tile,
+            }));
+        }
+    }
+
     /// Confine everything drawn afterwards to `shape`.
     ///
     /// The clip lasts until the enclosing [`Draw::restore`], so the usual shape is
@@ -388,11 +418,99 @@ impl Draw {
         f(self);
         self.restore();
     }
+    /// Keep everything drawn afterwards out of `shape`: [`Draw::clip`] turned round, and scoped
+    /// the same way.
+    pub fn clip_out(&mut self, shape: &Shape) {
+        self.ops.push(DrawOp::Clip(shape.outside_under(&self.ctm)));
+    }
+    /// Draw `f` into a layer of its own, then the layer onto the canvas as one picture
+    /// (docs/canvas.md "Layers"): faded, blurred or recolored as `style` says, and under the
+    /// shadow and blend mode in force here.
+    ///
+    /// ```ignore
+    /// // Two overlapping shapes fade together, with no darker patch where they meet.
+    /// d.layer(LayerStyle::opacity(0.5), |d| {
+    ///     d.fill(Shape::Ellipse(left), Color::RED);
+    ///     d.fill(Shape::Ellipse(right), Color::RED);
+    /// });
+    /// ```
+    pub fn layer(&mut self, style: LayerStyle, f: impl FnOnce(&mut Draw)) {
+        self.saved.push(self.ctm);
+        self.ops.push(DrawOp::Layer(Box::new(style)));
+        f(self);
+        self.restore();
+    }
+    /// Draw `f` showing only where `mask` has drawn: fully where the mask is opaque, faintly
+    /// where it is faint. The mask's colors do not matter, only its alpha.
+    ///
+    /// ```ignore
+    /// // A list that fades out toward the bottom.
+    /// d.masked(|m| m.fill(Shape::Rect(all), fade_to_clear), |d| draw_rows(d));
+    /// ```
+    pub fn masked(&mut self, mask: impl FnOnce(&mut Draw), f: impl FnOnce(&mut Draw)) {
+        self.layer(LayerStyle::default(), |d| {
+            f(d);
+            d.layer(LayerStyle::mask(), mask);
+        });
+    }
+    /// Text wrapped into `rect` (docs/canvas.md "Text"): lines break between words, at every
+    /// line break in `text`, and inside a word only when it alone is too wide. Text that does
+    /// not fit the height ends in an ellipsis. The style's anchor places the block in the
+    /// rectangle, so `TextAnchor::CENTERED` centers it both ways, each line on its own.
+    ///
+    /// The first line is drawn even where the rectangle is not quite as tall: line heights
+    /// differ between platforms, and a tight fit on one must not lose the text on another. A
+    /// rectangle without a width or a height gets no text, and an empty box back.
+    ///
+    /// Answers the box the lines occupy, for what is drawn next to them.
+    pub fn text_in(&mut self, text: &str, rect: Rect, style: TextStyle) -> Rect {
+        use day_spec::{TextVAlign, props::TextAlign};
+        let block = style.anchor;
+        // Each line hangs from its own top, wherever the block goes.
+        let style = TextStyle {
+            anchor: day_spec::TextAnchor {
+                h: block.h,
+                v: TextVAlign::Top,
+            },
+            ..style
+        };
+        let measure = |s: &str| day_core::measure_text(s, style.size, &style.font);
+        let line = measure("Xg").height;
+        if !(line > 0.0 && rect.size.width > 0.0 && rect.size.height > 0.0) {
+            return Rect::new(rect.origin.x, rect.origin.y, 0.0, 0.0);
+        }
+        let fits = ((rect.size.height / line + 1e-6) as usize).max(1);
+        let lines = wrap(text, rect.size.width, fits, |s| measure(s).width);
+        let height = line * lines.len() as f64;
+        let top = rect.origin.y
+            + match block.v {
+                TextVAlign::Top | TextVAlign::Baseline => 0.0,
+                TextVAlign::Middle => (rect.size.height - height) / 2.0,
+                TextVAlign::Bottom => rect.size.height - height,
+            };
+        // Where the lines hang from, as a fraction of the width.
+        let hang = match block.h {
+            TextAlign::Leading | TextAlign::Justified => 0.0,
+            TextAlign::Center => 0.5,
+            TextAlign::Trailing => 1.0,
+        };
+        let mut width = 0.0_f64;
+        for (i, s) in lines.iter().enumerate() {
+            width = width.max(measure(s).width);
+            if !s.is_empty() {
+                let at = Point::new(rect.min_x() + rect.size.width * hang, top + line * i as f64);
+                self.text(s, at, style.clone());
+            }
+        }
+        let x = rect.origin.x + (rect.size.width - width) * hang;
+        Rect::new(x, top, width, height)
+    }
     /// One line of text hung on `at` per the style's anchor (docs/canvas.md "Text"); measure it
-    /// first with `day::measure_text` when the drawing needs its extent.
+    /// first with `day::measure_text` when the drawing needs its extent. A line break in `text`
+    /// draws as a space; [`text_in`](Draw::text_in) draws several lines.
     pub fn text(&mut self, text: &str, at: Point, style: TextStyle) {
         self.ops.push(DrawOp::Text {
-            text: text.to_owned(),
+            text: day_spec::one_line(text).into_owned(),
             at,
             size: style.size,
             color: match style.color {
@@ -449,14 +567,17 @@ impl Draw {
     }
     /// Save the current transform, clip, shadow and blend mode; pair with [`Draw::restore`].
     pub fn save(&mut self) {
+        self.saved.push(self.ctm);
         self.ops.push(DrawOp::Save);
     }
     /// Restore the transform, clip, shadow and blend mode saved by the matching [`Draw::save`].
     pub fn restore(&mut self) {
+        self.ctm = self.saved.pop().unwrap_or(self.ctm);
         self.ops.push(DrawOp::Restore);
     }
     /// Multiply an affine onto the current transform (shape rotate/scale/offset, §11).
     pub fn concat(&mut self, m: day_geometry::Affine) {
+        self.ctm = m.then(self.ctm);
         self.ops.push(DrawOp::Concat(m));
     }
     /// Draw within `m` applied to the CTM, restoring afterwards.
@@ -466,6 +587,89 @@ impl Draw {
         f(self);
         self.restore();
     }
+}
+
+/// Whether `c` belongs to the character before it: a mark, a variation selector, a joiner, a
+/// skin tone, a tag.
+fn attached(c: char) -> bool {
+    matches!(u32::from(c), 0x0300..=0x036F | 0x200D | 0x20D0..=0x20FF | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F)
+}
+
+/// Where `text` may be cut without taking a character apart, in bytes, its end included. What
+/// is attached or joined to a character stays with it, and so do the two halves of a flag.
+fn cuts(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let (mut before, mut halves) = (None::<char>, 0_u32);
+    text.char_indices()
+        .filter_map(move |(i, c)| {
+            let half = matches!(c, '\u{1F1E6}'..='\u{1F1FF}');
+            let whole = !(attached(c) || before == Some('\u{200D}') || (half && halves % 2 == 1));
+            halves = if half { halves + 1 } else { 0 };
+            before = Some(c);
+            (i > 0 && whole).then_some(i)
+        })
+        .chain((!text.is_empty()).then_some(text.len()))
+}
+
+/// Break `text` into at most `most` lines no wider than `width` as `measure` gives it, the last
+/// ending in an ellipsis when there was more.
+fn wrap(text: &str, width: f64, most: usize, measure: impl Fn(&str) -> f64) -> Vec<String> {
+    // Between ideographs a line may break with no space; between anything else it may not.
+    let ideograph = |c: char| matches!(u32::from(c), 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFF60 | 0x20000..=0x3FFFF);
+    let mut lines: Vec<String> = Vec::new();
+    let mut paragraphs = text
+        .split('\n')
+        .map(|p| p.trim_end_matches('\r'))
+        .peekable();
+    while let Some(paragraph) = paragraphs.next() {
+        let mut rest = paragraph;
+        loop {
+            // The longest start of `rest` that fits: `best` ends at a place a line may break.
+            let (mut best, mut chars_fit, mut before) = (0, 0, None::<char>);
+            for (i, c) in rest.char_indices().chain([(rest.len(), ' ')]) {
+                let may_break = i == rest.len()
+                    || before.is_some_and(|b| {
+                        (c.is_whitespace() && !b.is_whitespace())
+                            || b == '-'
+                            || (ideograph(b) && !attached(c))
+                    });
+                if i > 0 && may_break {
+                    if measure(&rest[..i]) > width {
+                        break;
+                    }
+                    best = i;
+                }
+                before = Some(c);
+            }
+            if best == 0 && !rest.is_empty() {
+                // One word wider than the line: break it at the last character that fits, and
+                // take one regardless, so a very narrow box still ends.
+                for i in cuts(rest) {
+                    if chars_fit > 0 && measure(&rest[..i]) > width {
+                        break;
+                    }
+                    chars_fit = i;
+                }
+                best = chars_fit;
+            }
+            let (now, after) = rest.split_at(best);
+            rest = after.trim_start();
+            let more = !rest.is_empty() || paragraphs.peek().is_some();
+            if more && lines.len() + 1 >= most {
+                // As many whole characters as leave room for the ellipsis.
+                let now = now.trim_end();
+                let last = (cuts(now).collect::<Vec<_>>().into_iter().rev())
+                    .map(|i| format!("{}…", now[..i].trim_end()))
+                    .find(|s| measure(s) <= width);
+                lines.push(last.unwrap_or_else(|| "…".to_owned()));
+                return lines;
+            }
+            lines.push(now.trim_end().to_owned());
+            if rest.is_empty() {
+                break;
+            }
+        }
+    }
+    lines
 }
 
 /// Create + wire a reactive canvas leaf with a given flex: the draw closure re-records on any
@@ -490,12 +694,14 @@ pub(crate) fn canvas_leaf(
         move || {
             trig.track();
             let size = with_tree(|t| t.node_frame(node)).map_or(Size::new(0.0, 0.0), |f| f.size);
-            let mut d = Draw { ops: Vec::new() };
+            let mut d = Draw::new();
             (d2)(&mut d, size);
-            d.ops
+            // Left out here, once, instead of clipped away by every painter: what is off the
+            // canvas now comes back when the size changes, which records again.
+            std::rc::Rc::new(day_spec::visible_ops(d.ops, size))
         },
-        move |ops: &Vec<DrawOp>| {
-            with_tree(|t| t.replay(node, ops.clone()));
+        move |ops: &std::rc::Rc<Vec<DrawOp>>| {
+            with_tree(|t| t.replay(node, ops));
         },
     );
     node
@@ -570,7 +776,8 @@ impl Drawing {
     /// 16,384 pixels a side or 64 megapixels.
     #[must_use]
     pub fn to_bitmap(&self, scale: f64) -> day_core::RenderBitmap {
-        day_core::render_bitmap(self.ops.clone(), self.size, scale)
+        let ops = day_spec::visible_ops(self.ops.clone(), self.size);
+        day_core::render_bitmap(ops, self.size, scale)
     }
 
     /// Render to a bitmap and encode it as PNG: [`Drawing::to_bitmap`] then
@@ -1208,6 +1415,614 @@ pub(crate) mod conformance {
             })
     }
 
+    /// What a drawing should show: fractions of a [`BOARD`] and the color there.
+    type Samples = Vec<(f64, f64, String)>;
+
+    const BOARD: day_spec::Size = day_spec::Size::new(240.0, 300.0);
+
+    fn hex(c: [f64; 3]) -> String {
+        let b = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        format!("#{:02x}{:02x}{:02x}", b[0], b[1], b[2])
+    }
+
+    /// `drawing` on screen, then exported, each reading `samples` (in points).
+    fn board(
+        drawing: impl Fn(&mut Draw, Option<&day_core::Bitmap>) + Clone + 'static,
+        samples: Samples,
+    ) -> Case {
+        Case::new()
+            .proves(kinds::CANVAS)
+            .requires(Cap::CanvasBitmap)
+            .requires(Cap::ImageDecode)
+            .requires(Cap::Snapshot)
+            .page(move || {
+                let tile = Signal::new(None::<day_core::Bitmap>);
+                let rendered = Signal::new(None::<day_core::Bitmap>);
+                let live = Signal::new(true);
+                let recorder = drawing.clone();
+                day_core::decode_image_async(
+                    std::sync::Arc::new(crate::image::conformance::RED_BLUE.to_vec()),
+                    move |result| {
+                        let decoded = result.ok();
+                        let export = Drawing::record(BOARD, |d, _| recorder(d, decoded.as_ref()));
+                        tile.set(decoded);
+                        day_core::render_bitmap_async(
+                            export.ops().to_vec(),
+                            BOARD,
+                            2.0,
+                            move |result| rendered.set(result.ok()),
+                        );
+                    },
+                );
+                let drawing = drawing.clone();
+                column((
+                    keyed(
+                        move || Some((live.get(), rendered.get())),
+                        move |(live, bitmap)| {
+                            let drawing = drawing.clone();
+                            match bitmap {
+                                Some(bitmap) if !live => image(bitmap)
+                                    .stretch()
+                                    .frame(BOARD.width, BOARD.height)
+                                    .id(day_core::id!(board::shown))
+                                    .any(),
+                                _ => canvas(move |d, _| drawing(d, tile.get().as_ref()))
+                                    .frame(BOARD.width, BOARD.height)
+                                    .id(day_core::id!(board::shown))
+                                    .any(),
+                            }
+                        },
+                    ),
+                    row((
+                        label(move || {
+                            if rendered.get().is_some() {
+                                "ready"
+                            } else {
+                                "rendering"
+                            }
+                        })
+                        .id(day_core::id!(board::state)),
+                        button("Exported")
+                            .action(move || live.set(false))
+                            .id(day_core::id!(board::exported)),
+                    ))
+                    .spacing(8.0),
+                ))
+                .spacing(4.0)
+            })
+            .shot("default")
+            .drive(move |d: Drive| {
+                let samples = samples.clone();
+                async move {
+                    d.assert_text("board::state", "ready").await?;
+                    for exported in [false, true] {
+                        if exported {
+                            d.tap("board::exported").await?;
+                            d.shot("exported").await?;
+                        }
+                        let points = samples
+                            .iter()
+                            .map(|(x, y, c)| (x / BOARD.width, y / BOARD.height, c.clone()))
+                            .collect();
+                        d.sample_pixels("board::shown", points, 28).await?;
+                    }
+                    Ok(())
+                }
+            })
+    }
+
+    /// One drawing of the operations toolkits have disagreed on: a styled stroke in a stamp, a
+    /// dashed gradient stroke, gradient and translucent stamps, an arc in a wide rectangle, the
+    /// default butt cap, a filled arc, a corner radius past half the height, a line break in a
+    /// line of text, and a faded emoji.
+    #[day_macros::test(day_core)]
+    fn canvas_same_picture_everywhere() -> Case {
+        use day_spec::{Angle, LineCap, LinearGradient, Point, Rect, StrokeStyle, UnitPoint};
+        const INK: &str = "#2463eb";
+        const PAPER: &str = "#ffffff";
+        const RED: &str = "#ff0000";
+        const BLUE: &str = "#0000ff";
+        let drawing = |d: &mut Draw, _: Option<&day_core::Bitmap>| {
+            let ink = Color::hex(0x0024_63eb);
+            let halves = || {
+                let (red, blue) = (Color::hex(0x00ff_0000), Color::hex(0x0000_00ff));
+                LinearGradient::new(
+                    UnitPoint::LEADING,
+                    UnitPoint::TRAILING,
+                    [(0.0, red), (0.5, red), (0.5, blue), (1.0, blue)],
+                )
+            };
+            let at = |y: f64, step: f64| -> Vec<Point> {
+                (0..3)
+                    .map(|i| Point::new(30.0 + f64::from(i) * step, y))
+                    .collect()
+            };
+            d.fill(Shape::Rect(Rect::from_size(BOARD)), Color::WHITE);
+            // Three round-capped slashes.
+            d.stamp_styled(
+                Shape::Line(Point::new(-12.0, 12.0), Point::new(12.0, -12.0)),
+                at(22.0, 60.0),
+                ink,
+                StrokeStyle::round(12.0),
+            );
+            // Dots along a line, the gradient running over the whole of it.
+            d.stroke_styled(
+                Shape::Line(Point::new(10.0, 60.0), Point::new(230.0, 60.0)),
+                halves(),
+                StrokeStyle {
+                    width: 16.0,
+                    cap: LineCap::Round,
+                    dash: vec![1.0, 29.0],
+                    ..Default::default()
+                },
+            );
+            // Three squares, the gradient whole in each.
+            d.stamp(
+                Shape::Rect(Rect::new(-20.0, -15.0, 40.0, 30.0)),
+                at(95.0, 60.0),
+                halves(),
+            );
+            // The upper half of a wide ellipse.
+            d.stroke(
+                Shape::Arc {
+                    rect: Rect::new(10.0, 130.0, 220.0, 40.0),
+                    start: Angle::HALF,
+                    sweep: Angle::HALF,
+                },
+                ink,
+                6.0,
+            );
+            // Butt caps: neither the line nor the arc reaches past its ends.
+            d.stroke(
+                Shape::Line(Point::new(30.0, 200.0), Point::new(90.0, 200.0)),
+                ink,
+                20.0,
+            );
+            d.stroke(
+                Shape::Arc {
+                    rect: Rect::new(140.0, 185.0, 40.0, 40.0),
+                    start: Angle::HALF,
+                    sweep: Angle::HALF,
+                },
+                ink,
+                16.0,
+            );
+            // Three translucent squares, darker where two of them meet.
+            d.stamp(
+                Shape::Rect(Rect::new(-15.0, -15.0, 30.0, 30.0)),
+                at(250.0, 20.0),
+                Color::BLACK.with_alpha(0.5),
+            );
+            // Too large a radius rounds the ends, and leaves the long sides straight.
+            d.fill(
+                Shape::RoundedRect(Rect::new(200.0, 80.0, 36.0, 108.0), 90.0),
+                ink,
+            );
+            // The break is a space, so the block is on the first line.
+            d.text(
+                "I\n\u{2588}",
+                Point::new(200.0, 196.0),
+                TextStyle {
+                    size: 16.0,
+                    color: ink.into(),
+                    ..Default::default()
+                },
+            );
+            // An emoji fades with its text, here to almost nothing.
+            d.text(
+                "\u{1f600}",
+                Point::new(215.0, 250.0),
+                TextStyle {
+                    size: 32.0,
+                    color: ink.with_alpha(0.02).into(),
+                    anchor: day_spec::TextAnchor::CENTERED,
+                    ..Default::default()
+                },
+            );
+            // A filled arc is the piece its chord cuts off.
+            d.fill(
+                Shape::Arc {
+                    rect: Rect::new(150.0, 230.0, 40.0, 40.0),
+                    start: Angle::ZERO,
+                    sweep: Angle::HALF,
+                },
+                ink,
+            );
+        };
+        let samples = [
+            (150.0, 22.0, INK),
+            (30.0, 22.0, INK),
+            // Inside the round end of the last slash, past where a butt end would stop.
+            (164.5, 7.5, INK),
+            (40.5, 60.0, RED),
+            (25.5, 60.0, PAPER),
+            (220.5, 60.0, BLUE),
+            (80.0, 95.0, RED),
+            (100.0, 95.0, BLUE),
+            (140.0, 95.0, RED),
+            (160.0, 95.0, BLUE),
+            (120.0, 130.0, INK),
+            (42.2, 135.9, INK),
+            (197.8, 135.9, INK),
+            (120.0, 170.0, PAPER),
+            (86.0, 200.0, INK),
+            (95.0, 200.0, PAPER),
+            (25.0, 200.0, PAPER),
+            (160.0, 185.0, INK),
+            (140.0, 209.0, PAPER),
+            (180.0, 209.0, PAPER),
+            (20.0, 250.0, "#808080"),
+            (40.0, 250.0, "#404040"),
+            (80.0, 250.0, "#808080"),
+            (170.0, 262.0, INK),
+            (170.0, 238.0, PAPER),
+            (202.0, 101.0, INK),
+            (201.5, 82.5, PAPER),
+            (206.0, 226.0, PAPER),
+            (215.0, 250.0, PAPER),
+        ];
+        board(
+            drawing,
+            samples.map(|(x, y, c)| (x, y, c.to_owned())).to_vec(),
+        )
+    }
+
+    /// The mode that stands in for `mode` on this device (docs/canvas.md "Toolkit support"):
+    /// Android has the last six from API 29.
+    fn stand_in(mode: day_spec::BlendMode) -> day_spec::BlendMode {
+        use day_spec::BlendMode as B;
+        static API: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        let api = API.get_or_init(|| {
+            if !cfg!(target_os = "android") {
+                return None;
+            }
+            let sdk = std::process::Command::new("/system/bin/getprop")
+                .arg("ro.build.version.sdk")
+                .output()
+                .ok()?;
+            String::from_utf8(sdk.stdout).ok()?.trim().parse().ok()
+        });
+        if api.is_none_or(|api| api >= 29) {
+            return mode;
+        }
+        match mode {
+            B::ColorDodge => B::Add,
+            B::ColorBurn => B::Darken,
+            B::HardLight | B::SoftLight => B::Overlay,
+            B::Difference | B::Exclusion => B::Normal,
+            _ => mode,
+        }
+    }
+
+    /// The W3C formula of a separable blend mode, for opaque colors.
+    fn blended(mode: day_spec::BlendMode, under: [f64; 3], over: [f64; 3]) -> [f64; 3] {
+        use day_spec::BlendMode as B;
+        let hard = |b: f64, s: f64| {
+            if s <= 0.5 {
+                2.0 * b * s
+            } else {
+                1.0 - 2.0 * (1.0 - b) * (1.0 - s)
+            }
+        };
+        std::array::from_fn(|i| {
+            let (b, s) = (under[i], over[i]);
+            match mode {
+                B::ColorDodge => (b / (1.0 - s)).min(1.0),
+                B::ColorBurn => 1.0 - ((1.0 - b) / s).min(1.0),
+                B::HardLight => hard(b, s),
+                B::Overlay => hard(s, b),
+                B::SoftLight if s <= 0.5 => b - (1.0 - 2.0 * s) * b * (1.0 - b),
+                B::SoftLight => {
+                    let d = if b <= 0.25 {
+                        ((16.0 * b - 12.0) * b + 4.0) * b
+                    } else {
+                        b.sqrt()
+                    };
+                    b + (2.0 * s - 1.0) * (d - b)
+                }
+                B::Difference => (b - s).abs(),
+                B::Exclusion => b + s - 2.0 * b * s,
+                B::Multiply => b * s,
+                B::Screen => b + s - b * s,
+                B::Darken => b.min(s),
+                B::Lighten => b.max(s),
+                B::Add => (b + s).min(1.0),
+                B::Normal | B::Erase => s,
+            }
+        })
+    }
+
+    /// Layers (faded, masked, recolored, blurred, casting a shadow), a clip turned inside out, a
+    /// tiled image, and every blend mode that has a formula.
+    #[day_macros::test(day_core)]
+    fn canvas_layers_filters_and_modes() -> Case {
+        use day_spec::{
+            BlendMode, ColorMatrix, LayerStyle, LinearGradient, Rect, Shadow, UnitPoint,
+        };
+        const UNDER: [f64; 3] = [0.6, 0.4, 0.2];
+        const OVER: [f64; 3] = [0.4, 0.6, 0.8];
+        let modes = || {
+            BlendMode::ALL
+                .into_iter()
+                .filter(|m| *m != BlendMode::Erase)
+                .enumerate()
+                .map(|(i, m)| {
+                    let (col, row) = ((i % 7) as f64, (i / 7) as f64);
+                    (
+                        m,
+                        Rect::new(8.0 + col * 32.0, 200.0 + row * 34.0, 28.0, 30.0),
+                    )
+                })
+        };
+        let drawing = move |d: &mut Draw, tile: Option<&day_core::Bitmap>| {
+            let rect = |x, y, w, h| Shape::Rect(Rect::new(x, y, w, h));
+            let green = Color::hex(0x0000_ff00);
+            d.fill(Shape::Rect(Rect::from_size(BOARD)), Color::WHITE);
+            // Two overlapping squares fade as one.
+            d.layer(LayerStyle::opacity(0.5), |d| {
+                d.fill(rect(8.0, 8.0, 30.0, 30.0), Color::BLACK);
+                d.fill(rect(22.0, 8.0, 30.0, 30.0), Color::BLACK);
+            });
+            // A mask, solid on the left and clear on the right; the white behind stays.
+            let solid_left = LinearGradient::new(
+                UnitPoint::LEADING,
+                UnitPoint::TRAILING,
+                [
+                    (0.0, Color::BLACK),
+                    (0.5, Color::BLACK),
+                    (0.5, Color::CLEAR),
+                    (1.0, Color::CLEAR),
+                ],
+            );
+            d.masked(
+                |m| m.fill(rect(60.0, 8.0, 40.0, 30.0), solid_left),
+                |d| d.fill(rect(60.0, 4.0, 40.0, 38.0), green),
+            );
+            // Everything but the disc.
+            d.save();
+            d.clip_out(&Shape::Ellipse(Rect::new(118.0, 13.0, 20.0, 20.0)));
+            d.fill(rect(108.0, 8.0, 40.0, 30.0), Color::hex(0x00ff_0000));
+            d.restore();
+            // A layer's colors turned to their negative, and to gray.
+            d.layer(LayerStyle::colors(ColorMatrix::INVERT), |d| {
+                d.fill(rect(156.0, 8.0, 32.0, 30.0), Color::hex(0x00ff_ff00));
+            });
+            d.layer(LayerStyle::colors(ColorMatrix::grayscale()), |d| {
+                d.fill(rect(196.0, 8.0, 32.0, 30.0), green);
+            });
+            // A blurred bar: half as dark at its old edge, gone three deviations out.
+            d.layer(LayerStyle::blur(8.0), |d| {
+                d.fill(rect(40.0, 60.0, 160.0, 30.0), Color::BLACK);
+            });
+            // The blur is in canvas points whatever the transform.
+            d.transformed(day_spec::Affine::scale(4.0, 4.0), |d| {
+                d.layer(LayerStyle::blur(8.0), |d| {
+                    d.fill(rect(10.0, 27.0, 40.0, 7.5), Color::BLACK);
+                });
+            });
+            // A layer casts one shadow, of everything in it.
+            d.shadowed(Shadow::new(Color::BLACK, 0.0).offset(0.0, 16.0), |d| {
+                d.layer(LayerStyle::default(), |d| {
+                    d.fill(rect(8.0, 152.0, 24.0, 12.0), green);
+                    d.fill(rect(26.0, 152.0, 24.0, 12.0), green);
+                });
+            });
+            // Three copies across and two down, cut off by the rectangle's edges.
+            if let Some(tile) = tile {
+                d.image_tiled(
+                    tile,
+                    Rect::new(100.0, 152.0, 50.0, 30.0),
+                    day_spec::Size::new(20.0, 20.0),
+                );
+            }
+            for (mode, r) in modes() {
+                d.fill(Shape::Rect(r), Color::rgb(UNDER[0], UNDER[1], UNDER[2]));
+                d.blended(mode, |d| {
+                    d.fill(Shape::Rect(r), Color::rgb(OVER[0], OVER[1], OVER[2]));
+                });
+            }
+        };
+        let mut samples: Samples = [
+            (15.0, 23.0, "#808080"),
+            (30.0, 23.0, "#808080"),
+            (70.0, 23.0, "#00ff00"),
+            (90.0, 23.0, "#ffffff"),
+            (70.0, 6.0, "#ffffff"),
+            (112.0, 12.0, "#ff0000"),
+            (128.0, 23.0, "#ffffff"),
+            (172.0, 23.0, "#0000ff"),
+            (212.0, 23.0, "#b6b6b6"),
+            (120.0, 75.0, "#000000"),
+            (40.0, 75.0, "#808080"),
+            (24.0, 75.0, "#ffffff"),
+            (120.0, 123.0, "#000000"),
+            (40.0, 123.0, "#808080"),
+            (24.0, 123.0, "#ffffff"),
+            (29.0, 158.0, "#00ff00"),
+            (12.0, 174.0, "#000000"),
+            (29.0, 174.0, "#000000"),
+            (60.0, 174.0, "#ffffff"),
+            (104.0, 160.0, "#ff0000"),
+            (116.0, 160.0, "#0000ff"),
+            (124.0, 160.0, "#ff0000"),
+            (144.0, 178.0, "#ff0000"),
+            (156.0, 160.0, "#ffffff"),
+            (124.0, 186.0, "#ffffff"),
+        ]
+        .map(|(x, y, c)| (x, y, c.to_owned()))
+        .to_vec();
+        samples.extend(modes().map(|(m, r)| {
+            let color = blended(stand_in(m), UNDER, OVER);
+            (r.center().x, r.center().y, hex(color))
+        }));
+        board(drawing, samples)
+    }
+
+    /// What a toolkit's shortcuts can get wrong: figures a cache could take for each other, a
+    /// layer in a faded layer, shadows of things off the canvas, clips turned inside out over an
+    /// overlap and at a tiny scale, clips to an arc and to a line, and gradients that repeat with
+    /// room at their ends.
+    #[day_macros::test(day_core)]
+    fn canvas_clips_and_nested_layers() -> Case {
+        use day_spec::{
+            Affine, Angle, ColorMatrix, ConicGradient, LayerStyle, LinearGradient, Path, Point,
+            Rect, Shadow, UnitPoint,
+        };
+        const PAPER: &str = "#ffffff";
+        const RED: &str = "#ff0000";
+        const BLUE: &str = "#0000ff";
+        const GRAY: &str = "#808080";
+        let rect = |x, y, w, h| Shape::Rect(Rect::new(x, y, w, h));
+        let square = |x: f64, y: f64| {
+            let at = |dx, dy| Point::new(x + dx, y + dy);
+            Shape::Polygon(vec![
+                at(0.0, 0.0),
+                at(20.0, 0.0),
+                at(20.0, 20.0),
+                at(0.0, 20.0),
+            ])
+        };
+        // Two squares picked for their keys, which a painter that kept them in single precision
+        // would find equal.
+        let twins = [square(100.375, 8.0), square(181.375, 10.0)];
+        let keys = twins.each_ref().map(day_spec::geometry_key);
+        assert_ne!(keys[0].to_bits(), keys[1].to_bits());
+        assert_eq!((keys[0] as f32).to_bits(), (keys[1] as f32).to_bits());
+        let drawing = move |d: &mut Draw, _: Option<&day_core::Bitmap>| {
+            let (red, blue) = (Color::hex(0x00ff_0000), Color::hex(0x0000_00ff));
+            let [first, second] = &twins;
+            d.fill(Shape::Rect(Rect::from_size(BOARD)), Color::WHITE);
+            d.fill(first.clone(), red);
+            d.fill(second.clone(), blue);
+            d.transformed(Affine::translate(0.0, 28.0), |d| {
+                d.clipped(first.clone(), |d| d.fill(rect(0.0, 0.0, 240.0, 40.0), red));
+                d.clipped(second.clone(), |d| {
+                    d.fill(rect(0.0, 0.0, 240.0, 40.0), blue);
+                });
+            });
+            // A layer that does nothing, in one that fades: still one fade for both squares.
+            d.layer(LayerStyle::opacity(0.5), |d| {
+                d.layer(LayerStyle::default(), |d| {
+                    d.fill(rect(8.0, 8.0, 30.0, 24.0), Color::BLACK);
+                    d.fill(rect(28.0, 8.0, 30.0, 24.0), Color::BLACK);
+                });
+            });
+            // Off the canvas, and seen only by the shadow, and by the shadow of a shadow.
+            let shadow = |dx, dy| Shadow::new(blue, 0.0).offset(dx, dy);
+            d.shadowed(shadow(40.0, 0.0), |d| {
+                d.fill(rect(-30.0, 270.0, 10.0, 10.0), red);
+            });
+            d.shadowed(shadow(40.0, 0.0), |d| {
+                d.layer(LayerStyle::default(), |d| {
+                    d.shadow(shadow(10.0, 0.0));
+                    d.fill(rect(-35.0, 64.0, 10.0, 10.0), red);
+                });
+            });
+            // The same through a filter that changes nothing, from three sides.
+            for (dx, dy, x, y) in [
+                (40.0, 0.0, -30.0, 80.0),
+                (-40.0, 0.0, 260.0, 80.0),
+                (0.0, 110.0, 100.0, -30.0),
+            ] {
+                d.shadowed(shadow(dx, dy), |d| {
+                    d.layer(LayerStyle::colors(ColorMatrix::IDENTITY), |d| {
+                        d.fill(rect(x, y, 10.0, 10.0), red);
+                    });
+                });
+            }
+            // Everything but two squares that overlap, in units of a thousandth of a point.
+            d.transformed(Affine::scale(0.001, 0.001), |d| {
+                let (a, b) = (
+                    rect(20.0e3, 100.0e3, 24.0e3, 24.0e3),
+                    rect(32.0e3, 108.0e3, 24.0e3, 24.0e3),
+                );
+                d.clip_out(&Shape::Path(Path {
+                    segs: [a.to_path().segs, b.to_path().segs].concat(),
+                    rule: day_spec::FillRule::NonZero,
+                }));
+                d.fill(rect(4.0e3, 96.0e3, 232.0e3, 40.0e3), red);
+            });
+            // The lower half of an ellipse, an arc with nothing in it, and the box of a line.
+            let arc = |x, w, sweep| Shape::Arc {
+                rect: Rect::new(x, 142.0, w, 40.0),
+                start: Angle::ZERO,
+                sweep,
+            };
+            let line = Shape::Line(Point::new(170.0, 142.0), Point::new(230.0, 182.0));
+            for clip in [
+                arc(10.0, 80.0, Angle::HALF),
+                arc(110.0, 40.0, Angle::ZERO),
+                line,
+            ] {
+                d.clipped(clip, |d| d.fill(rect(0.0, 138.0, 240.0, 48.0), blue));
+            }
+            // Twice over, each run flat for a quarter of its length at both ends.
+            let stops = [(0.25, red), (0.75, blue)];
+            let ramp = LinearGradient::new(UnitPoint::LEADING, UnitPoint::TRAILING, stops);
+            d.fill(rect(8.0, 190.0, 160.0, 20.0), ramp.clone().repeated(2));
+            d.fill(rect(8.0, 214.0, 160.0, 20.0), ramp.mirrored(2));
+            d.fill(
+                Shape::Ellipse(Rect::new(184.0, 190.0, 48.0, 48.0)),
+                ConicGradient::centered(Angle::ZERO, stops).repeated(2),
+            );
+            // No height, no text.
+            let style = TextStyle {
+                size: 32.0,
+                ..Default::default()
+            };
+            d.text_in("\u{2588}\u{2588}", Rect::new(10.0, 244.0, 80.0, 0.0), style);
+        };
+        let samples = [
+            (110.4, 18.0, RED),
+            (191.4, 20.0, BLUE),
+            (110.4, 46.0, RED),
+            (191.4, 48.0, BLUE),
+            (150.0, 48.0, PAPER),
+            (16.0, 20.0, GRAY),
+            (33.0, 20.0, GRAY),
+            (50.0, 20.0, GRAY),
+            (10.0, 69.0, BLUE),
+            (20.0, 69.0, BLUE),
+            (32.0, 69.0, PAPER),
+            (15.0, 275.0, BLUE),
+            (15.0, 85.0, BLUE),
+            (225.0, 85.0, BLUE),
+            (105.0, 85.0, BLUE),
+            (60.0, 85.0, PAPER),
+            (24.0, 104.0, PAPER),
+            (38.0, 116.0, PAPER),
+            (52.0, 128.0, PAPER),
+            (10.0, 116.0, RED),
+            (62.0, 104.0, RED),
+            (200.0, 116.0, RED),
+            (50.0, 172.0, BLUE),
+            (50.0, 152.0, PAPER),
+            (13.0, 179.0, PAPER),
+            (130.0, 162.0, PAPER),
+            (112.0, 145.0, PAPER),
+            (180.0, 176.0, BLUE),
+            (165.0, 160.0, PAPER),
+            (13.0, 200.0, RED),
+            (80.0, 200.0, BLUE),
+            (96.0, 200.0, RED),
+            (160.0, 200.0, BLUE),
+            (13.0, 224.0, RED),
+            (80.0, 224.0, BLUE),
+            (96.0, 224.0, BLUE),
+            (160.0, 224.0, RED),
+            // At 20, 160, 200 and 340 degrees.
+            (224.9, 220.2, RED),
+            (191.1, 220.2, BLUE),
+            (191.1, 207.8, RED),
+            (224.9, 207.8, BLUE),
+            (18.0, 262.0, PAPER),
+        ];
+        board(
+            drawing,
+            samples.map(|(x, y, c)| (x, y, c.to_owned())).to_vec(),
+        )
+    }
+
     /// Curved/path clips must retain their geometry and the transform at clipping time.
     /// The PNG round trip must preserve transparent pixels outside that geometry too.
     #[day_macros::test(day_core)]
@@ -1557,5 +2372,132 @@ mod arc_tests {
             day_spec::Angle::deg(90.0),
         ));
         assert_eq!(s.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every character one unit wide.
+    fn lines(text: &str, width: usize, most: usize) -> Vec<String> {
+        wrap(text, width as f64, most, |s| s.chars().count() as f64)
+    }
+
+    #[test]
+    fn text_breaks_between_words_and_at_line_breaks() {
+        assert_eq!(
+            lines("the quick brown fox", 10, 9),
+            ["the quick", "brown fox"]
+        );
+        assert_eq!(lines("one\ntwo\n\nfour", 10, 9), ["one", "two", "", "four"]);
+        assert_eq!(lines("well-known", 6, 9), ["well-", "known"]);
+        assert_eq!(lines("", 10, 9), [""]);
+    }
+
+    #[test]
+    fn long_words_and_ideographs_break_inside() {
+        assert_eq!(lines("abcdefgh ij", 3, 9), ["abc", "def", "gh", "ij"]);
+        assert_eq!(
+            lines("日本語のテキスト", 3, 9),
+            ["日本語", "のテキ", "スト"]
+        );
+        // A box narrower than a character still makes progress.
+        assert_eq!(lines("abc", 0, 9), ["a", "b", "c"]);
+        // A joined emoji stays whole.
+        assert_eq!(lines("👩\u{200D}🚀x", 1, 9), ["👩\u{200D}🚀", "x"]);
+    }
+
+    #[test]
+    fn text_that_does_not_fit_ends_in_an_ellipsis() {
+        assert_eq!(lines("the quick brown fox", 10, 1), ["the quick…"]);
+        assert_eq!(lines("the quick brown fox", 9, 1), ["the quic…"]);
+        assert_eq!(lines("one\ntwo\nthree", 10, 2), ["one", "two…"]);
+        assert_eq!(lines("the quick", 10, 1), ["the quick"]);
+        assert_eq!(lines("the quick", 0, 1), ["…"]);
+        assert_eq!(lines("\n\n", 10, 1), ["…"]);
+    }
+
+    #[test]
+    fn an_ellipsis_never_takes_a_character_apart() {
+        // A family of three, a flag, a flag spelled with tags, a skin tone and an accent, each
+        // one character to the reader and several in the string.
+        for whole in [
+            "👩\u{200D}👩\u{200D}👧",
+            "🇳🇱",
+            "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+            "👋\u{1F3FD}",
+            "e\u{301}",
+        ] {
+            let text = format!("a{whole}{whole} b");
+            let room = |n| 1 + n * whole.chars().count();
+            assert_eq!(lines(&text, room(2) + 1, 1), [format!("a{whole}{whole}…")]);
+            for width in room(1) + 1..=room(2) {
+                assert_eq!(lines(&text, width, 1), [format!("a{whole}…")]);
+            }
+            for width in 2..=room(1) {
+                assert_eq!(lines(&text, width, 1), ["a…"]);
+            }
+        }
+    }
+
+    #[test]
+    fn clip_out_knows_the_transform_in_force() {
+        let hole = Shape::Rect(Rect::new(0.0, 0.0, 1.0, 1.0));
+        let (small, moved) = (
+            day_geometry::Affine::scale(0.001, 0.001),
+            day_geometry::Affine::translate(5.0, 0.0),
+        );
+        let mut d = Draw::new();
+        d.transformed(small, |d| {
+            d.layer(LayerStyle::default(), |d| {
+                d.concat(moved);
+                d.clip_out(&hole);
+            });
+            d.clip_out(&hole);
+        });
+        d.clip_out(&hole);
+        // One restore too many changes nothing.
+        d.restore();
+        d.clip_out(&hole);
+        let clips: Vec<&Shape> = (d.ops().iter())
+            .filter_map(|op| match op {
+                DrawOp::Clip(shape) => Some(shape),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            clips,
+            [
+                &hole.outside_under(&moved.then(small)),
+                &hole.outside_under(&small),
+                &hole.outside(),
+                &hole.outside(),
+            ]
+        );
+        assert!(clips[1].contains(Point::new(900_000.0, 900_000.0)));
+    }
+
+    #[test]
+    fn a_mask_is_a_layer_within_the_layer_it_masks() {
+        let mut d = Draw::new();
+        let shape = || Shape::Rect(Rect::new(0.0, 0.0, 1.0, 1.0));
+        d.masked(
+            |m| m.fill(shape(), day_spec::Color::BLACK),
+            |d| d.fill(shape(), day_spec::Color::WHITE),
+        );
+        let kinds: Vec<bool> = d
+            .ops()
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Layer(style) => Some(style.mask),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, [false, true]);
+        assert_eq!(
+            d.ops().iter().filter(|op| **op == DrawOp::Restore).count(),
+            2
+        );
     }
 }

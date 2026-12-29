@@ -343,27 +343,42 @@ fn encode_bitmap(
     Ok(bytes)
 }
 
+/// A drawing flattened for the shim: its numbers, its texts and its geometry, each of which the
+/// shim reads only during the call it is handed to.
+struct EncodedOps {
+    nums: Vec<f64>,
+    texts: CString,
+    points: Vec<f64>,
+}
+
+impl EncodedOps {
+    fn new(ops: &[DrawOp]) -> Self {
+        let (nums, texts, points) = day_spec::encode_ops_with_geometry(ops);
+        EncodedOps {
+            nums,
+            texts: cstr(&texts.join("\u{1f}")),
+            points,
+        }
+    }
+}
+
 /// Encode every page, hand the shim borrowed views of them, and copy the document out.
 fn render_pdf_document(
     pages: &[day_spec::PdfPage],
     info: &day_spec::PdfInfo,
 ) -> Result<Vec<u8>, day_spec::ExportError> {
-    let encoded: Vec<(Vec<f64>, CString)> = pages
-        .iter()
-        .map(|page| {
-            let (nums, texts) = day_spec::encode_ops(&page.ops);
-            (nums, cstr(&texts.join("\u{1f}")))
-        })
-        .collect();
+    let encoded: Vec<EncodedOps> = pages.iter().map(|p| EncodedOps::new(&p.ops)).collect();
     let views: Vec<ffi::DayQtPdfPage> = pages
         .iter()
         .zip(&encoded)
-        .map(|(page, (nums, texts))| ffi::DayQtPdfPage {
+        .map(|(page, ops)| ffi::DayQtPdfPage {
             w: page.size.width,
             h: page.size.height,
-            nums: nums.as_ptr(),
-            n: nums.len() as c_int,
-            texts: texts.as_ptr(),
+            nums: ops.nums.as_ptr(),
+            n: ops.nums.len() as c_int,
+            texts: ops.texts.as_ptr(),
+            points: ops.points.as_ptr(),
+            count: ops.points.len() as c_int,
         })
         .collect();
     let title = info.title.as_deref().map(cstr);
@@ -5862,12 +5877,18 @@ impl Toolkit for Qt {
     }
 
     fn replay(&mut self, h: &QtHandle, ops: &[DrawOp], _size: Size) {
-        let (nums, texts) = day_spec::encode_ops(ops);
-        let joined = cstr(&texts.join("\u{1f}"));
+        let ops = EncodedOps::new(ops);
         // SAFETY: `replay` runs on canvases, so `h` is a live DayCanvasWidget; the op buffers
-        // outlive the call and the shim copies them (crate note "Unsafe calls").
+        // outlive the call, which decodes them (crate note "Unsafe calls").
         unsafe {
-            ffi::day_qt_canvas_set_ops(h.0, nums.as_ptr(), nums.len() as c_int, joined.as_ptr());
+            ffi::day_qt_canvas_set_ops(
+                h.0,
+                ops.nums.as_ptr(),
+                ops.nums.len() as c_int,
+                ops.texts.as_ptr(),
+                ops.points.as_ptr(),
+                ops.points.len() as c_int,
+            );
         };
     }
 
@@ -6013,7 +6034,7 @@ impl Toolkit for Qt {
         release_bitmap(id);
     }
 
-    /// The canvas widget's painter (`day_paint_ops`) replayed into a premultiplied ARGB32
+    /// The canvas widget's painter (`DayCanvasPainter`) replayed into a premultiplied ARGB32
     /// `QImage` whose device pixel ratio is `scale`, stored in the same registry
     /// `decode_image` fills (docs/canvas.md "Exporting").
     fn render_bitmap(
@@ -6025,17 +6046,18 @@ impl Toolkit for Qt {
         scale: f64,
     ) {
         let (pw, ph) = day_spec::export_pixels(size, scale);
-        let (nums, texts) = day_spec::encode_ops(ops);
-        let joined = cstr(&texts.join("\u{1f}"));
+        let ops = EncodedOps::new(ops);
         let result = match (c_int::try_from(pw), c_int::try_from(ph)) {
             (Ok(w), Ok(h)) => {
-                // SAFETY: both op channels outlive the call; the shim copies what it keeps.
+                // SAFETY: every op channel outlives the call, which decodes them.
                 if unsafe {
                     ffi::day_qt_canvas_render_image(
                         id.0,
-                        nums.as_ptr(),
-                        nums.len() as c_int,
-                        joined.as_ptr(),
+                        ops.nums.as_ptr(),
+                        ops.nums.len() as c_int,
+                        ops.texts.as_ptr(),
+                        ops.points.as_ptr(),
+                        ops.points.len() as c_int,
                         w,
                         h,
                         scale,
@@ -6064,7 +6086,7 @@ impl Toolkit for Qt {
         emit(day_spec::WINDOW_NODE, Event::BitmapRendered { req, result });
     }
 
-    /// One `QPdfWriter` document, a page per `PdfPage`, each painted by `day_paint_ops` at
+    /// One `QPdfWriter` document, a page per `PdfPage`, each painted by `DayCanvasPainter` at
     /// resolution 72 so a unit is a PDF point (docs/canvas.md "Exporting").
     fn render_pdf(&mut self, req: u64, pages: &[day_spec::PdfPage], info: &day_spec::PdfInfo) {
         let result = render_pdf_document(pages, info);

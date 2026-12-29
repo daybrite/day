@@ -110,7 +110,7 @@ the architecture-level view and the rationale.
 | gestures and pointer input — tap, double tap, long press, press, drag with velocity and an axis, raw touches, hit slop, pass-through, `day::primary_pointer()`, `InteractionState`; the shared recognizers in `day-core/src/gesture.rs` that derive what a toolkit has no recognizer for | [docs/gestures.md](docs/gestures.md) | [§5.3](#53-built-in-pieces-mvp-set), [§8.1](#81-the-toolkit-trait), [§8.3](#83-events) |
 | keys — typed `Key`, `Modifiers`, `KeyPhase` (down, repeat, up), `.on_key` / `.on_key_up`, `Cap::KeyPhases` | [docs/menus.md](docs/menus.md) "Keys" | [§5.3](#53-built-in-pieces-mvp-set), [§8.3](#83-events) |
 | disabling a group — `.enabled(reactive)` on any piece: day-core patches the controls and drops the subtree's input, the toolkit disables the rest | [docs/forms.md](docs/forms.md) "Disabling a group" | [§5.3](#53-built-in-pieces-mvp-set), [§8.1](#81-the-toolkit-trait) |
-| canvas conic gradients, shadows and blend modes — `ConicGradient`, `Draw::shadowed`, `Draw::blended`, `OpCode::SetShadow`/`SetBlend` | [docs/canvas.md](docs/canvas.md) "Conic gradients", "Shadows", "Blend modes" | [§11](#11-canvas) |
+| canvas conic gradients, shadows, blend modes and layers — `ConicGradient`, `Draw::shadowed`, `Draw::blended`, `Draw::layer`, `OpCode::SetShadow`/`SetBlend`/`Layer` | [docs/canvas.md](docs/canvas.md) "Conic gradients", "Shadows", "Blend modes", "Layers" | [§11](#11-canvas) |
 | styled native surfaces — `.surface(Surface)`: any `Paint` fill, per-corner rounding, `Radius` tokens and frame-relative corners, a border over the content, a shadow, all reactive, carried by `ContainerProps` and `ContainerPatch::{Fill, Surface}` | [docs/surfaces.md](docs/surfaces.md) | [§5.3](#53-built-in-pieces-mvp-set) |
 | colors — `Ink` (a fixed `Color`, a light/dark pair, a `SystemColor` role) accepted by every color parameter and followed natively across appearance switches; the sixteen roles; `Paint` as the one fill vocabulary; `day::resolve`, `day::palette` and `Palette::current` | [docs/color.md](docs/color.md) | [§6.3](#63-semantic-theme-tokens), [§8.1](#81-the-toolkit-trait) |
 | frame-driven motion — `day::motion`: `Animated` values, `Animation::{timing, tween, spring, decay, drive, delay, sequence, parallel, stagger}` with `.repeat`/`.looped`, the awaitable `Playing` handle, `Interpolation`; easing curves, a velocity-carrying spring, decay | [docs/tween.md](docs/tween.md) | [§8.4](#84-animation-and-display-frames) |
@@ -451,6 +451,7 @@ and platform contracts remain in the linked documentation.
 | `day-app` (library `day`) | umbrella: `prelude`, `day::launch`, feature-gated re-export of the selected backend, plus `day::prefs` (day-part-preferences, default-on `prefs` feature — [docs/prefs.md](docs/prefs.md)) | all of the above |
 | `day-platform-windows` | shared Windows services, including the URL share UI used by WinUI, GTK, and Qt | windows; no Day UI dependencies |
 | `crates/day-toolkit-appkit`, `day-toolkit-uikit`, `day-toolkit-gtk`, `day-toolkit-qt` (+`day-toolkit-qt-sys`), `day-toolkit-material`, `day-toolkit-winui` (+`day-toolkit-xaml-sys`), `day-toolkit-arkui`, `day-toolkit-dom` (whose JS shim ships in `crates/day-cli/resources/web/`) | backend crates | day-spec; day-core for native frame tickets and toolkit-access hooks |
+| `day-canvas-apple` | the canvas painters `day-toolkit-uikit` and `day-toolkit-appkit` share ([§11](#11-canvas), [docs/canvas.md](docs/canvas.md) "How Apple platforms draw"): one Core Graphics painter for still drawings and exports, and one GPU painter that replays the same list through SwiftUI's `GraphicsContext`. Its Swift half (`swift/DayCanvasGpu.swift`) is staged by `day build` through `[package.metadata.day.ios]`/`[…macos]`; without it, as in a plain `cargo test`, everything draws with Core Graphics | day-spec, objc2; Apple targets only |
 | `crates/day-platform-macos` | Qt macOS window-tab bridge; forwards the toolkit delegate and routes document add/close requests | day-core, day-reactive, day-spec; macOS-only Objective-C bindings |
 | `day-cli` | the `day` binary ([§16](#16-the-day-cli)) | day-build, day-toolchain, day-fonts, day-script-protocol (+ clap, serde, `serde_norway` YAML, fluent-syntax) |
 
@@ -2666,6 +2667,11 @@ pub trait Toolkit: Sized + 'static {
                                                                       // is ONE op for many copies
                                                                       // of a shape (docs/canvas.md
                                                                       // "Stamping")
+    fn replay_shared(&mut self, h, ops: &Rc<Vec<DrawOp>>, size) { … } // what day-core calls: the
+                                                                      // same list, kept without a
+                                                                      // copy by a toolkit that
+                                                                      // paints from the ops later;
+                                                                      // defaults to `replay`
     fn font_families(&mut self) -> Vec<FontFamilyInfo> { … }          // the platform font list (Cap::FontList, docs/fonts.md)
     fn measure_text(&mut self, text, size, font: &CanvasFont) -> Option<TextMetrics> { … } // canvas text metrics
                                                                       // — the LINE box, the cap
@@ -3381,7 +3387,8 @@ Per-toolkit notes beyond pane's baseline (the day-new duties):
   AccessKit and the build/env recipe is documented, not hidden). Qt: `QAccessible` (bridges to
   NSAccessibility/UIA/AT-SPI on all three OSes — Qt is the strongest cross-OS a11y story of the
   portable toolkits). WinUI: UIA, mostly free. Web: ARIA attributes.
-- **canvas ([§11](#11-canvas)):** CGContext in `drawRect:`/`draw(_:)`; `android.graphics.Canvas` in `onDraw`
+- **canvas ([§11](#11-canvas)):** CGContext in `drawRect:`/`draw(_:)`, and a hosted SwiftUI
+  `Canvas` for drawings that animate or are large (`day-canvas-apple`); `android.graphics.Canvas` in `onDraw`
   (display list crosses JNI once per redraw as a packed buffer); `GtkDrawingArea` + cairo;
   `QPainter` in `paintEvent`; Win2D or Direct2D via the shim; DOM `<canvas>` 2D.
 - **snapshot ([§14](#14-scripting-dayscript)):** `CALayer`/`NSView` bitmap render; `UIGraphicsImageRenderer`; `PixelCopy` /
@@ -4227,6 +4234,19 @@ made native nav containers possible without a scaffold migration.
 > mode drawn as `Normal` in PDF export) is the "Toolkit support" table of
 > [docs/canvas.md](docs/canvas.md). The ArkUI arm now runs too: the conformance suite passes on
 > an OpenHarmony emulator.
+>
+> **2026-12: layers, tiling, more blend modes, and one picture everywhere.** `DrawOp::Layer`
+> composes a group separately, then recolors, blurs, fades or masks with it; it counts as a save,
+> and its `Restore` ends it. `DrawOp::Tile` repeats an image over a rectangle. `BlendMode` gained
+> color dodge, color burn, hard light, soft light, difference and exclusion. Wrapped text
+> (`Draw::text_in`), `Draw::clip_out`, repeated gradients and hit testing (`Shape::contains`) are
+> shared code over the existing operations. A `Stamp` is now defined as drawing each copy
+> separately, and `day_spec::visible_ops` drops operations outside the canvas once, before any
+> toolkit sees them. `Draw::text` is one line everywhere: a line break in it records as a space
+> (`day_spec::one_line`). The conformance cases `canvas-same-picture-everywhere` and
+> `canvas-layers-filters-and-modes` compare the result against fixed colors on screen and in
+> export. On Apple platforms both toolkits now draw through `day-canvas-apple`, which moves a
+> canvas to the GPU when it animates or holds 1,000 shapes.
 
 ```rust
 pub fn gauge(value: Signal<f64>) -> impl Piece {
@@ -9387,7 +9407,7 @@ The Showcase walkthrough samples after groups of screens and ends with a `1G` bu
 | `a11y_audit` | `id?` | diff the NATIVE accessibility tree against Day's expectations ([§13](#13-accessibility), [§14.2](#142-the-embedded-engine)) |
 | `assert_frame` | `id`, `width?`, `height?`, `x?`, `y?`, `relative_to?`, `tolerance?` | check an element's frame in points (origin relative to `relative_to`'s, or the window content's), in Day's layout and, where the toolkit reads it back, natively; an unread native frame is listed in the reply's `data` ([docs/testing.md](docs/testing.md)) |
 | `assert_displayed` | `id`, `opacity?`, `tx?`, `ty?`, `width?`, `height?`, `background?` (`#rrggbb`), `tolerance?` | what the element shows at this moment, an animation's in-between state included (`Toolkit::read_displayed`): opacity (the element's times its ancestors'), translation (the element's plus its ancestors'), frame size, and the nearest background color, each within `tolerance` in its own unit (opacity and color channels 0.05, points 1); read once, never retried; a field the toolkit cannot observe is listed as unread in the reply's `data` ([docs/testing.md](docs/testing.md), [§8.4](#84-animation-and-display-frames)) |
-| `sample_pixel` | `id`, `x`, `y` (fractions of its frame), `color` (`#rrggbb`), `tolerance?` (default 64) | the color at that point of an in-process capture, decoded by the engine's own PNG reader; unread where the toolkit has no capture ([docs/testing.md](docs/testing.md)) |
+| `sample_pixel` | `id`, `x`, `y` (fractions of its frame), `color` (`#rrggbb`), `tolerance?` (default 64), `more?` (further `{x, y, color}` points) | the color at each point of one in-process capture, decoded by the engine's own PNG reader; unread where the toolkit has no capture ([docs/testing.md](docs/testing.md)) |
 | `assert_opened_url` | `url` | the app asked to open `url` during the run; while `run_tests` runs, `open_url` records instead of opening ([docs/testing.md](docs/testing.md)) |
 | `assert_announced` | `text` | the app announced `text` to the screen reader during the run (`day::announce`); the announcement still reaches the toolkit ([docs/testing.md](docs/testing.md)) |
 | `assert_native` | `id`, `text?`, `number?`, `checked?`, `enabled?`, `visible?` | compare the NATIVE widget's own state (`Toolkit::read_native`) with the fields given; a field the toolkit cannot read passes and is listed as unread in the reply's `data`; `enabled` is checked against Day's tree too ([docs/testing.md](docs/testing.md)) |

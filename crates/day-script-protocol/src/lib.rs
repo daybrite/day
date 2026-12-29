@@ -43,6 +43,14 @@ pub enum DialogMode {
     Scripted,
 }
 
+/// One more point of a `sample_pixel` step, in the step's own terms.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PixelSample {
+    pub x: f64,
+    pub y: f64,
+    pub color: String,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Step {
@@ -533,7 +541,8 @@ pub enum Step {
     /// `#rrggbb`, matched per channel within `tolerance` (default 64 of 255, which absorbs color
     /// management, such as a Display P3 capture reading sRGB red as `#ea3323`, and antialiasing,
     /// but not a different color). A toolkit with no capture
-    /// (`Cap::Snapshot` unsupported) passes it as unread.
+    /// (`Cap::Snapshot` unsupported) passes it as unread. `more` holds further points, checked
+    /// the same way in the same capture.
     SamplePixel {
         id: String,
         x: f64,
@@ -541,6 +550,8 @@ pub enum Step {
         color: String,
         #[serde(default)]
         tolerance: Option<u8>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<PixelSample>,
     },
     /// Check that the app asked to open `url` during this test run (docs/testing.md). While
     /// `run_tests` runs, `open_url` records instead of opening anything.

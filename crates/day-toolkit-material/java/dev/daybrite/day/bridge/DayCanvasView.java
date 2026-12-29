@@ -321,7 +321,7 @@ public class DayCanvasView extends View {
         for (int i = 0; i + 8 < n.length; i += 9) {
             int k = (int) n[i];
             if (k == 24) shadow = true;
-            else if (k == 25) blend = true;
+            else if (k == 25 || (k == 26 && n[i + 3] == 1)) blend = true;
         }
         blends = blend;
         // Before API 28 a hardware canvas drops mask filters, and the blur of a shadow is one,
@@ -332,9 +332,10 @@ public class DayCanvasView extends View {
         invalidate();
     }
 
-    /** Whether the list being shown sets a blend mode (docs/canvas.md "Blend modes"): such a
-     *  list draws into a layer of its own, so a mode combines with what this canvas drew and
-     *  never with the views behind it, and Erase leaves a hole those views show through. */
+    /** Whether the list being shown sets a blend mode or masks (docs/canvas.md "Blend modes",
+     *  "Layers"): such a list draws into a layer of its own, so a mode combines with what this
+     *  canvas drew and never with the views behind it, and Erase leaves a hole those views show
+     *  through. */
     private boolean blends = false;
 
     /** The texts channel as `setOps` and the exports receive it: one entry per record that
@@ -368,7 +369,7 @@ public class DayCanvasView extends View {
             Bitmap bmp = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888);
             Canvas cv = new Canvas(bmp);
             cv.scale((float) scale, (float) scale);
-            new OpPainter().draw(cv, nums, splitTexts(textsJoined), geometry);
+            new OpPainter().draw(cv, nums, splitTexts(textsJoined), geometry, (float) scale, false);
             DayBridge.bitmaps.put(id, bmp);
             return null;
         } catch (RuntimeException | OutOfMemoryError e) {
@@ -402,7 +403,7 @@ public class DayCanvasView extends View {
                         all, Math.min(ti, all.length), Math.min(ti + textCounts[i], all.length));
                 ni += numCounts[i];
                 ti += textCounts[i];
-                painter.draw(page.getCanvas(), pageNums, pageTexts);
+                painter.draw(page.getCanvas(), pageNums, pageTexts, null, PDF_PIXELS, true);
                 doc.finishPage(page);
             }
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
@@ -416,20 +417,25 @@ public class DayCanvasView extends View {
         }
     }
 
+    /** Pixels per point for the parts of a PDF page that have to be pictures (a blurred or
+     *  recolored layer, and a layer's shadow): 216 to the inch. Everything else stays vectors. */
+    private static final float PDF_PIXELS = 3f;
+
     /** This view's painter, kept across frames so its Paint and path cache are reused. */
     private final OpPainter painter = new OpPainter();
 
     @Override protected void onDraw(Canvas cv) {
         float density = getResources().getDisplayMetrics().density;
+        int saved = cv.save();
+        // A parent that does not clip its children would let a drawing out of its frame.
+        cv.clipRect(0f, 0f, getWidth(), getHeight());
         // The canvas is its own compositing group (docs/canvas.md "Blend modes"). Without the
         // layer a blend mode would read the window's pixels as its backdrop, and Erase would
         // punch through to whatever the window holds there (black) instead of to the view behind.
-        int group = blends ? cv.saveLayer(0f, 0f, getWidth(), getHeight(), null) : -1;
-        cv.save();
+        if (blends) cv.saveLayer(null, null);
         cv.scale(density, density);
-        painter.draw(cv, nums, texts, geometry);
-        cv.restore();
-        if (group >= 0) cv.restoreToCount(group);
+        painter.draw(cv, nums, texts, geometry, density, false);
+        cv.restoreToCount(saved);
     }
 
     /** The one painter behind the screen and the exports (docs/canvas.md "Exporting"): it replays
@@ -440,11 +446,15 @@ public class DayCanvasView extends View {
      *  never shares it with a view drawing at the same time. */
     static final class OpPainter {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        // A decoded kind-18 record (stroke style), applied to the next stroke record only.
+        /** Images draw with a paint of their own, so an alpha never leaks into a shape. */
+        private final Paint imagePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        // A decoded kind-18 record (stroke style), applied to the next shape record only.
         private boolean stylePending = false;
         private int sCap = 0, sJoin = 0;
         private float sMiter = 10f, sPhase = 0f;
         private float[] sDash = null;
+        /** Whether `paint` holds the plain pen: butt caps, miter joins, no dashes. */
+        private boolean plainPen = false;
         // A decoded kind-19 record (font), applied to the next text record only (docs/fonts.md).
         private boolean fontPending = false;
         private int fWeight = 0;
@@ -454,15 +464,24 @@ public class DayCanvasView extends View {
         // next image record draws instead of the whole bitmap.
         private boolean srcPending = false;
         private float isx = 0f, isy = 0f, isw = 0f, ish = 0f;
+        // A decoded kind-20 record (stamp): how many places the next shape record is drawn at, and
+        // where in the list their kind-21 records begin. They are read from there, never copied.
+        private int stampN = 0, stampFrom = 0;
 
-        /** Decoded geometry, keyed by the encoder's content key (day_spec::geometry_key).
-         *
-         *  Paths and polygons are the only ops whose geometry arrives as TEXT, and re-parsing it was
-         *  this backend's per-frame cost: a drawing re-recorded every frame re-parsed every segment of
-         *  every path, float by float. The key IS the content, so an entry can never go stale — the
-         *  cap exists only to stop a long-lived view from holding every path it has ever drawn. Key 0
-         *  means the encoder offered none, and that geometry is parsed as it always was. */
-        private final java.util.HashMap<Long, android.graphics.Path> pathCache = new java.util.HashMap<>();
+        /** Decoded geometry, keyed by the encoder's content key (day_spec::geometry_key). The key
+         *  IS the content, so an entry can never go stale. Key 0 means the encoder offered none,
+         *  and that geometry is built each time. */
+        private final Kept<Long, android.graphics.Path> pathCache = new Kept<>();
+        /** Gradient stops and dash patterns, keyed by the text they arrive as. */
+        private final Kept<String, Stops> stopsCache = new Kept<>();
+        private final Kept<String, float[]> dashCache = new Kept<>();
+
+        /** The canvas records draw onto: the one {@link #draw} was given, or an open layer's. */
+        private Canvas cv;
+        /** Pixels of {@link #cv} per canvas point, which a layer's picture is made at. */
+        private float unit = 1f;
+        /** Whether this is a PDF page: vectors, whose own layers cannot recolor. */
+        private boolean pdf = false;
 
         /** The geometry channel of the list being drawn, or null when the points ride the
          *  texts channel (a PDF page). Set by {@link #draw} for the records it replays. */
@@ -477,10 +496,7 @@ public class DayCanvasView extends View {
             android.graphics.Path built = geometry != null
                     ? pathFromNumbers(geometry, (int) offset, (int) count, rule)
                     : parsePath(spec, rule);
-            if (k != 0) {
-                if (pathCache.size() > 512) pathCache.clear();
-                pathCache.put(k, built);
-            }
+            if (k != 0) pathCache.put(k, built);
             return built;
         }
 
@@ -489,10 +505,8 @@ public class DayCanvasView extends View {
          *  path when the payload held no points, which is what the callers already test for. */
         private android.graphics.Path cachedPolygon(double key, String pts, double offset, double count) {
             long k = (long) key;
-            if (k != 0) {
-                android.graphics.Path hit = pathCache.get(k);
-                if (hit != null) return hit;
-            }
+            android.graphics.Path hit = k == 0 ? null : pathCache.get(k);
+            if (hit != null) return hit;
             android.graphics.Path built = new android.graphics.Path();
             boolean first = true;
             if (geometry != null) {
@@ -514,98 +528,342 @@ public class DayCanvasView extends View {
                 }
             }
             if (!first) built.close();
-            if (k != 0) {
-                if (pathCache.size() > 512) pathCache.clear();
-                pathCache.put(k, built);
-            }
+            if (k != 0) pathCache.put(k, built);
             return built;
         }
 
         // A decoded kind-14 record (set-gradient): type (0 linear, 1 radial, 2 conic) + unit geometry +
-        // parsed stops, applied as the paint's shader for the next fill-shape record (resolved
-        // against that shape's bounds).
-        private boolean gradPending = false;
+        // parsed stops, the shader of the next shape record, resolved against that shape's bounds.
+        private Stops gradient = null;
         private int gradType = 0;
         private float gsx, gsy, gex, gey;
-        private int[] gradColors = new int[0];
-        private float[] gradOffsets = new float[0];
 
-        /** Install the pending gradient shader for a fill over `bounds`; caller clears it after. */
-        private void applyGradient(RectF bounds) {
+        /** A gradient's stops, parsed from "offset,aarrggbb …". */
+        private static final class Stops {
+            int[] colors;
+            float[] offsets;
+        }
+
+        /** The stops in `text`. A shader takes two or more, so a single one is there twice. */
+        private Stops stops(String text) {
+            Stops hit = stopsCache.get(text);
+            if (hit != null) return hit;
+            String[] parts = text.split(" ");
+            int[] colors = new int[parts.length];
+            float[] offsets = new float[parts.length];
+            int n = 0;
+            for (String pair : parts) {
+                int comma = pair.indexOf(',');
+                if (comma <= 0) continue;
+                try {
+                    offsets[n] = Float.parseFloat(pair.substring(0, comma));
+                    colors[n] = (int) Long.parseLong(pair.substring(comma + 1), 16);
+                    n++;
+                } catch (NumberFormatException nfe) {
+                    android.util.Log.w("Day", "gradient stop parse failed: " + pair, nfe);
+                }
+            }
+            Stops out = new Stops();
+            out.colors = Arrays.copyOf(colors, Math.max(n, 2));
+            out.offsets = Arrays.copyOf(offsets, Math.max(n, 2));
+            if (n < 2) { out.colors[1] = out.colors[0]; out.offsets[1] = 1f; }
+            stopsCache.put(text, out);
+            return out;
+        }
+
+        /** The dash pattern in `text`, or null for none. DashPathEffect needs an even count of at
+         *  least two entries; an odd pattern repeats to become even, as on every other backend. */
+        private float[] dashes(String text) {
+            text = text.trim();
+            if (text.isEmpty()) return null;
+            float[] hit = dashCache.get(text);
+            if (hit != null) return hit;
+            String[] parts = text.split(" ");
+            float[] dash = new float[parts.length % 2 == 0 ? parts.length : parts.length * 2];
+            try {
+                for (int q = 0; q < dash.length; q++) dash[q] = Float.parseFloat(parts[q % parts.length]);
+            } catch (NumberFormatException nfe) {
+                return null;
+            }
+            dashCache.put(text, dash);
+            return dash;
+        }
+
+        /** Give the paint the pending gradient, if there is one, over `bounds`. */
+        private void shade(RectF bounds) {
+            if (gradient == null) return;
             android.graphics.Shader shader;
             if (gradType == 1) {
                 // Radial, elliptical-to-bounds: circular in unit space (a,b = center gsx,gsy,
                 // c = radius gex), stretched onto the bounds by the shader's local matrix.
-                android.graphics.RadialGradient rg = new android.graphics.RadialGradient(
-                        gsx, gsy, Math.max(gex, 1e-4f),
-                        gradColors, gradOffsets, android.graphics.Shader.TileMode.CLAMP);
-                Matrix m = new Matrix();
-                m.setScale(bounds.width(), bounds.height());
-                m.postTranslate(bounds.left, bounds.top);
-                rg.setLocalMatrix(m);
-                shader = rg;
+                shader = new android.graphics.RadialGradient(gsx, gsy, Math.max(gex, 1e-4f),
+                        gradient.colors, gradient.offsets, android.graphics.Shader.TileMode.CLAMP);
+                scratch.setScale(Math.max(bounds.width(), 1e-4f), Math.max(bounds.height(), 1e-4f));
+                scratch.postTranslate(bounds.left, bounds.top);
+                shader.setLocalMatrix(scratch);
             } else if (gradType == 2) {
                 // Conic (a,b = center gsx,gsy as a unit point, c = start angle gex): the
                 // platform's sweep gradient, which turns clockwise from +x as the canvas's
                 // angles do, rotated about its center to the start angle. Angles are canvas
                 // angles, so the bounds place the center and never stretch the turn.
                 float cx = bounds.left + gsx * bounds.width(), cy = bounds.top + gsy * bounds.height();
-                android.graphics.SweepGradient sg =
-                        new android.graphics.SweepGradient(cx, cy, gradColors, gradOffsets);
-                Matrix m = new Matrix();
-                m.setRotate(gex, cx, cy);
-                sg.setLocalMatrix(m);
-                shader = sg;
+                shader = new android.graphics.SweepGradient(cx, cy, gradient.colors, gradient.offsets);
+                scratch.setRotate(gex, cx, cy);
+                shader.setLocalMatrix(scratch);
             } else {
                 shader = new android.graphics.LinearGradient(
                         bounds.left + gsx * bounds.width(), bounds.top + gsy * bounds.height(),
                         bounds.left + gex * bounds.width(), bounds.top + gey * bounds.height(),
-                        gradColors, gradOffsets, android.graphics.Shader.TileMode.CLAMP);
+                        gradient.colors, gradient.offsets, android.graphics.Shader.TileMode.CLAMP);
             }
             paint.setShader(shader);
-            gradPending = false;
         }
 
-        // ---- Graphics state (docs/canvas.md "Shadows", "Blend modes") ----------------------
+        /** Set the paint to fill, or to stroke `width` wide in the pending style. Day's default is
+         *  a butt cap and a miter join; a kind-18 record overrides them for one shape record. */
+        private void pen(boolean fill, float width) {
+            paint.setStyle(fill ? Paint.Style.FILL : Paint.Style.STROKE);
+            if (!fill) paint.setStrokeWidth(width);
+            if (stylePending) {
+                paint.setStrokeCap(sCap == 1 ? Paint.Cap.ROUND : sCap == 2 ? Paint.Cap.SQUARE : Paint.Cap.BUTT);
+                paint.setStrokeJoin(sJoin == 1 ? Paint.Join.ROUND : sJoin == 2 ? Paint.Join.BEVEL : Paint.Join.MITER);
+                paint.setStrokeMiter(sMiter);
+                paint.setPathEffect(sDash != null ? new android.graphics.DashPathEffect(sDash, sPhase) : null);
+                plainPen = false;
+            } else if (!plainPen) {
+                paint.setStrokeCap(Paint.Cap.BUTT);
+                paint.setStrokeJoin(Paint.Join.MITER);
+                paint.setStrokeMiter(10f);
+                paint.setPathEffect(null);
+                plainPen = true;
+            }
+        }
+
+        // ---- Graphics state (docs/canvas.md "Shadows", "Blend modes", "Layers") -------------
         // A kind-24 record sets the shadow and a kind-25 record the blend mode; both hold until
         // changed or until the restore that matches the save they were set under. Canvas saves
         // neither, so they ride a stack of their own beside `cv.save()`, together with the
         // transform the list has applied so far, which a shadow needs in order to stay out of it.
+        // A kind-26 record (layer) is a save too, and the restore that matches it draws the layer.
         private int shColor = 0;
         private float shBlur = 0f, shDx = 0f, shDy = 0f;
         private int blend = 0;
         private final Matrix user = new Matrix();
-        private final java.util.ArrayList<State> states = new java.util.ArrayList<State>();
+        /** The stack: `depth` entries are in use, and the ones above are kept for the next save. */
+        private final java.util.ArrayList<State> states = new java.util.ArrayList<>();
+        private int depth = 0;
         /** Where the stamp being replayed moved the canvas, on top of {@link #user}. */
         private float stampX = 0f, stampY = 0f;
 
         private static final class State {
-            int shColor, blend;
-            float shBlur, shDx, shDy;
+            int shColor, blend, saved;
+            float shBlur, shDx, shDy, unit;
             final Matrix user = new Matrix();
+            /** The picture of a layer drawn aside, or null: for a save, and for a layer the
+             *  canvas keeps itself (`saveLayer`). */
+            Offscreen aside;
         }
 
-        private void pushState() {
-            State st = new State();
+        /** A layer drawn on a canvas of its own: a bitmap, or on the GPU a RenderNode (`node`). */
+        private static final class Offscreen {
+            Canvas outer;
+            Bitmap bitmap;
+            Object node;
+            boolean mask;
+            float opacity;
+            /** The picture's pixels per canvas point, and the blur's standard deviation in them. */
+            float scale, sigma;
+            /** Where the picture sits, in its pixels from the canvas's origin. */
+            int left, top, width, height;
+        }
+
+        /** Remember the state, with `saved` the canvas's own save count to go back to. */
+        private State pushState(int saved) {
+            if (depth == states.size()) states.add(new State());
+            State st = states.get(depth++);
             st.shColor = shColor; st.shBlur = shBlur; st.shDx = shDx; st.shDy = shDy;
             st.blend = blend;
+            st.unit = unit;
             st.user.set(user);
-            states.add(st);
+            st.saved = saved;
+            st.aside = null;
+            return st;
         }
 
+        /** End the save or the layer opened last. */
         private void popState() {
-            if (states.isEmpty()) return;
-            State st = states.remove(states.size() - 1);
+            if (depth == 0) return;
+            State st = states.get(--depth);
             shColor = st.shColor; shBlur = st.shBlur; shDx = st.shDx; shDy = st.shDy;
             blend = st.blend;
+            unit = st.unit;
             user.set(st.user);
+            Offscreen aside = st.aside;
+            if (aside != null) {
+                st.aside = null;
+                cv.restoreToCount(1);
+                cv = aside.outer;
+                drawAside(aside);
+                user.set(st.user);
+            }
+            cv.restoreToCount(st.saved);
             applyBlend(paint, blend);
+        }
+
+        /** Begin a layer (docs/canvas.md "Layers"). The canvas keeps one itself when all it has
+         *  to do is fade, recolor, blend or mask. A blur or a shadow needs the finished picture,
+         *  so such a layer is drawn aside and {@link #drawAside} puts it down. */
+        private void openLayer(float opacity, float blur, boolean mask, float[] colors) {
+            boolean cast = !mask && shadowed();
+            State st = null;
+            if (blur > 0f || cast || (pdf && colors != null)) {
+                Offscreen aside = asideFor(blur, cast);
+                if (aside != null) {
+                    aside.opacity = opacity;
+                    aside.mask = mask;
+                    aside.outer = cv;
+                    st = pushState(cv.save());
+                    st.aside = aside;
+                    cv = aside.bitmap != null ? new Canvas(aside.bitmap) : Api31.record(aside.node);
+                    if (colors != null) cv.saveLayer(null, filterPaint(colors));
+                    cv.translate(-aside.left, -aside.top);
+                    cv.scale(aside.scale, aside.scale);
+                    cv.concat(user);
+                    unit = aside.scale;
+                }
+            }
+            if (st == null) {
+                Paint p = new Paint();
+                p.setAlpha(Math.round(opacity * 255f));
+                if (mask) p.setXfermode(MASK); else applyBlend(p, blend);
+                // Skia fades before it recolors. That is the same picture unless the matrix
+                // reads or writes alpha, and then the two take a layer each.
+                boolean apart = colors != null && opacity < 1f && !keepsAlpha(colors);
+                if (colors != null && !apart) p.setColorFilter(new android.graphics.ColorMatrixColorFilter(colors));
+                st = pushState(cv.saveLayer(null, p));
+                if (apart) cv.saveLayer(null, filterPaint(colors));
+            }
+            shColor = 0; shBlur = 0f; shDx = 0f; shDy = 0f;
+            blend = 0;
+            applyBlend(paint, 0);
+        }
+
+        /** The most pixels a layer's picture on the GPU has: 64 MB of them. */
+        private static final float MOST_PIXELS = 16f * 1024f * 1024f;
+
+        /** Size up a picture for a layer: the clip, and around it the margin a blur or a shadow
+         *  brings pixels in from. Null when nothing shows, or when there is no memory for it. */
+        private Offscreen asideFor(float blur, boolean cast) {
+            if (!user.invert(fromBase)) return null;
+            cv.save();
+            cv.concat(fromBase);
+            boolean any = cv.getClipBounds(clipBox);
+            cv.restore();
+            if (!any) return null;
+            // Three standard deviations each, and a blur measures two.
+            float reach = blur * 1.5f
+                    + (cast ? shBlur * 1.5f + Math.max(Math.abs(shDx), Math.abs(shDy)) : 0f);
+            boolean gpu = cv.isHardwareAccelerated() && Build.VERSION.SDK_INT >= 31;
+            Offscreen out = new Offscreen();
+            out.scale = unit;
+            out.sigma = blur / 2f * unit;
+            if (!gpu && out.sigma >= 8f) {
+                // A wide blur hides the resolution it was made at, and blurring by hand
+                // (`blurPixels`) costs by the pixel.
+                int by = (int) (out.sigma / 4f);
+                out.scale /= by;
+                out.sigma /= by;
+            }
+            if (cv.isHardwareAccelerated()) {
+                // The GPU drops the effect of a layer larger than its largest texture, as it
+                // did a whole bitmap before API 28 drew those in tiles, and it refuses a bitmap
+                // of a hundred megabytes. On a canvas that tall, inside a scroller say, a
+                // coarser picture is the better one.
+                float wide = (clipBox.width() + 2f * reach) * out.scale;
+                float high = (clipBox.height() + 2f * reach) * out.scale;
+                float fit = (float) Math.sqrt(MOST_PIXELS / (wide * high));
+                // Every GPU here takes 4096 pixels, and asking for its real limit waits for the
+                // render thread, so only a larger layer asks.
+                if ((gpu || Build.VERSION.SDK_INT < 28) && Math.max(wide, high) > 4096f) {
+                    float most = Math.min(cv.getMaximumBitmapWidth(), cv.getMaximumBitmapHeight()) - 2f;
+                    fit = Math.min(fit, most / Math.max(wide, high));
+                }
+                if (fit < 1f) {
+                    out.scale *= fit;
+                    out.sigma *= fit;
+                }
+            }
+            out.left = (int) Math.floor((clipBox.left - reach) * out.scale);
+            out.top = (int) Math.floor((clipBox.top - reach) * out.scale);
+            out.width = Math.max(1, (int) Math.ceil((clipBox.right + reach) * out.scale) - out.left);
+            out.height = Math.max(1, (int) Math.ceil((clipBox.bottom + reach) * out.scale) - out.top);
+            if (gpu) {
+                out.node = node(out);
+                return out;
+            }
+            try {
+                out.bitmap = Bitmap.createBitmap(out.width, out.height, Bitmap.Config.ARGB_8888);
+                return out;
+            } catch (RuntimeException | OutOfMemoryError e) {
+                android.util.Log.w("Day", "no memory for a layer of " + out.width + " x " + out.height, e);
+                return null;
+            }
+        }
+
+        /** The RenderNodes layers are recorded in, `nodesUsed` of them by the drawing under way.
+         *  Kept between drawings: each holds a GPU surface until it is collected, so an animated
+         *  layer must not make a new one every frame. */
+        private final java.util.ArrayList<Object> nodes = new java.util.ArrayList<>();
+        private int nodesUsed = 0;
+
+        private Object node(Offscreen at) {
+            if (nodesUsed == nodes.size()) nodes.add(Api31.create());
+            Object node = nodes.get(nodesUsed++);
+            Api31.reset(node, at.left, at.top, at.width, at.height);
+            return node;
+        }
+
+        /** Put a finished picture down where its layer was opened: blurred, faded, and under the
+         *  shadow, the blend mode and the clip in force there. The caller restores the canvas and
+         *  {@link #user} afterwards. */
+        private void drawAside(Offscreen from) {
+            if (!user.invert(fromBase)) return;
+            cv.concat(fromBase); // canvas points, which the picture was measured in
+            user.reset();
+            if (from.node != null) {
+                Object cast = !from.mask && shadowed() ? node(from) : null;
+                cv.scale(1f / from.scale, 1f / from.scale);
+                Api31.draw(cv, from.node, blurRadius(from.sigma), from.opacity, from.mask ? -1 : blend,
+                        cast, shColor, blurRadius(shBlur / 2f * from.scale), shDx * from.scale, shDy * from.scale);
+                return;
+            }
+            if (from.sigma > 0f) blurPixels(from.bitmap, from.sigma);
+            RectF at = new RectF(from.left / from.scale, from.top / from.scale,
+                    (from.left + from.width) / from.scale, (from.top + from.height) / from.scale);
+            int alpha = Math.round(from.opacity * 255f);
+            if (from.mask) {
+                // A layer again, because the mask also clears what lies outside its picture.
+                Paint p = new Paint();
+                p.setXfermode(MASK);
+                cv.saveLayer(null, p);
+            } else if (shadowed()) {
+                castImageShadow(from.bitmap, null, at, from.opacity);
+                shadowOf = null;
+                shadowAlpha = null;
+            }
+            imagePaint.setAlpha(alpha);
+            applyBlend(imagePaint, from.mask ? 0 : blend);
+            cv.drawBitmap(from.bitmap, null, at, imagePaint);
+            // A software canvas has drawn it by now; the GPU's and a PDF's read it later.
+            if (!pdf && !cv.isHardwareAccelerated()) from.bitmap.recycle();
         }
 
         private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final android.graphics.Path shapePath = new android.graphics.Path();
         private final android.graphics.Path silhouette = new android.graphics.Path();
-        private final Matrix toBase = new Matrix(), fromBase = new Matrix();
+        private final Matrix toBase = new Matrix(), fromBase = new Matrix(), scratch = new Matrix();
+        private final RectF box = new RectF();
+        private final Rect clipBox = new Rect();
         private float filterBlur = -1f;
         private android.graphics.MaskFilter filter;
         // The last image shadow: the blurred alpha of one bitmap region, kept while the same
@@ -635,7 +893,7 @@ public class DayCanvasView extends View {
          *  shared paint is about to fill or stroke: its silhouette (the stroked outline for a
          *  stroke, dashes included) is moved into canvas points, where the offset and the blur
          *  are measured, so a `Concat` scales the shape and never its shadow. */
-        private void castShadow(Canvas cv, android.graphics.Path local) {
+        private void castShadow(android.graphics.Path local) {
             if (paint.getStyle() == Paint.Style.STROKE) {
                 // False for a hairline, which has no outline to blur.
                 if (!paint.getFillPath(local, silhouette)) return;
@@ -659,7 +917,7 @@ public class DayCanvasView extends View {
         /** The shadow of an image drawn into `dst` at `opacity`. An opaque bitmap casts its
          *  rectangle; one with transparency casts its alpha, blurred in the bitmap's own
          *  pixels by the amount that comes out as the shadow's blur on the canvas. */
-        private void castImageShadow(Canvas cv, Bitmap bmp, Rect src, RectF dst, float opacity) {
+        private void castImageShadow(Bitmap bmp, Rect src, RectF dst, float opacity) {
             int alpha = Math.round((shColor >>> 24) * Math.max(0f, Math.min(1f, opacity)));
             int color = (shColor & 0x00FFFFFF) | (alpha << 24);
             if (alpha == 0) return;
@@ -710,7 +968,7 @@ public class DayCanvasView extends View {
                 shColor = color;
                 shapePath.rewind();
                 shapePath.addRect(dst, android.graphics.Path.Direction.CW);
-                castShadow(cv, shapePath);
+                castShadow(shapePath);
                 shColor = was;
                 paint.setStyle(style);
                 return;
@@ -728,328 +986,415 @@ public class DayCanvasView extends View {
             cv.drawBitmap(mask, null, at, shadowPaint);
         }
 
-        /** Replay `nums` (nine numbers a record) and `texts` (one entry per record that carries
-         *  text, in order) onto `cv`, the points of paths and polygons on the texts channel. */
-        void draw(Canvas cv, double[] nums, String[] texts) {
-            draw(cv, nums, texts, null);
+        /** Where copy `q` of the stamp goes, in the list's coordinates: four points a record. */
+        private float stampAt(int q, int axis) {
+            return (float) list[stampFrom + (q >> 2) * 9 + 1 + (q & 3) * 2 + axis];
         }
 
-        /** {@link #draw(Canvas, double[], String[])} with the geometry channel `geom` carrying
-         *  the points of paths and polygons (null: they ride the texts channel). */
-        void draw(Canvas cv, double[] nums, String[] texts, double[] geom) {
+        private double[] list = new double[0];
+
+        /** One of the shapes a canvas has a call for, by its record: a rect (0, 1), a rounded
+         *  rect (2, 13; `e` its radius), an ellipse (3, 4), an arc of one (5; `e` start, `f`
+         *  sweep) or a line (6, from left-top to right-bottom). */
+        private void drawBuiltIn(int k, float l, float t, float r, float b, float e, float f) {
+            switch (k) {
+                case 0: case 1: cv.drawRect(l, t, r, b, paint); break;
+                case 2: case 13: cv.drawRoundRect(l, t, r, b, e, e, paint); break;
+                case 5: cv.drawArc(l, t, r, b, e, f, false, paint); break;
+                case 6: cv.drawLine(l, t, r, b, paint); break;
+                default: cv.drawOval(l, t, r, b, paint); break;
+            }
+        }
+
+        private void builtIn(int k, float l, float t, float r, float b, float e, float f) {
+            if (gradient == null && !shadowed()) {
+                // Nothing here depends on where the canvas is, so a copy is the same call with
+                // its numbers moved, which records one operation instead of four.
+                if (stampN == 0) drawBuiltIn(k, l, t, r, b, e, f);
+                for (int q = 0; q < stampN; q++) {
+                    float x = stampAt(q, 0), y = stampAt(q, 1);
+                    drawBuiltIn(k, l + x, t + y, r + x, b + y, e, f);
+                }
+                return;
+            }
+            box.set(Math.min(l, r), Math.min(t, b), Math.max(l, r), Math.max(t, b));
+            shapePath.rewind();
+            if (shadowed()) {
+                android.graphics.Path.Direction cw = android.graphics.Path.Direction.CW;
+                if (k == 0 || k == 1) shapePath.addRect(box, cw);
+                else if (k == 2 || k == 13) shapePath.addRoundRect(box, e, e, cw);
+                else if (k == 5) shapePath.addArc(box, e, f);
+                else if (k == 6) { shapePath.moveTo(l, t); shapePath.lineTo(r, b); }
+                else shapePath.addOval(box, cw);
+            }
+            shade(box);
+            if (stampN == 0) {
+                if (shadowed()) castShadow(shapePath);
+                drawBuiltIn(k, l, t, r, b, e, f);
+                return;
+            }
+            int saved = cv.save();
+            for (int q = 0; q < stampN; q++) {
+                moveToStamp(q);
+                if (shadowed()) castShadow(shapePath);
+                drawBuiltIn(k, l, t, r, b, e, f);
+            }
+            cv.restoreToCount(saved);
+            stampX = 0f; stampY = 0f;
+        }
+
+        private void path(android.graphics.Path path) {
+            if (path.isEmpty()) return;
+            if (gradient != null) {
+                path.computeBounds(box, true);
+                shade(box);
+            }
+            if (stampN == 0) {
+                if (shadowed()) castShadow(path);
+                cv.drawPath(path, paint);
+                return;
+            }
+            int saved = cv.save();
+            for (int q = 0; q < stampN; q++) {
+                moveToStamp(q);
+                if (shadowed()) castShadow(path);
+                cv.drawPath(path, paint);
+            }
+            cv.restoreToCount(saved);
+            stampX = 0f; stampY = 0f;
+        }
+
+        /** Move the canvas from the copy it is at to copy `q`. */
+        private void moveToStamp(int q) {
+            float x = stampAt(q, 0), y = stampAt(q, 1);
+            cv.translate(x - stampX, y - stampY);
+            stampX = x; stampY = y;
+        }
+
+        /** Text at (x, y), hung on it by `anchor` (TextAnchor::pack, h * 4 + v). */
+        private void text(String t, float x, float y, float size, int anchor) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setTextSize(size);
+            paint.setTypeface(fontPending ? DayBridge.canvasTypeface(fFamily, fWeight, fItalic) : null);
+            // drawText takes the BASELINE; the anchor positions the line box
+            // (ascent + descent, Skia-style: ascent negative), the box measureText
+            // reports — the same arithmetic as TextAnchor::offset in day-spec.
+            paint.getFontMetrics(metrics);
+            int ah = anchor / 4, av = anchor % 4;
+            if (ah != 0) x -= paint.measureText(t) / (ah == 1 ? 2f : 1f);
+            if (av == 0) y -= metrics.ascent;
+            else if (av == 1) y -= (metrics.ascent + metrics.descent) / 2f;
+            else if (av == 3) y -= metrics.descent; // and 2: `at` IS the baseline
+            if (shadowed()) {
+                // The glyph outlines are the silhouette (a color bitmap glyph, an
+                // emoji, has none and casts nothing).
+                paint.getTextPath(t, 0, t.length(), x, y, shapePath);
+                castShadow(shapePath);
+            }
+            cv.drawText(t, x, y, paint);
+            paint.setTypeface(null);
+        }
+
+        private final Paint.FontMetrics metrics = new Paint.FontMetrics();
+
+        /** A bitmap, or the region of it a kind-23 record named, drawn into (x, y, w, h). A
+         *  released one draws nothing rather than a placeholder: the canvas re-records on every
+         *  tracked read, so a handle can be dropped between the record and this replay. */
+        private void image(Bitmap bmp, float x, float y, float w, float h, float opacity) {
+            if (bmp == null || !(w > 0 && h > 0)) return;
+            RectF dst = box;
+            Rect src = null;
+            dst.set(x, y, x + w, y + h);
+            if (srcPending) {
+                // The region is in the bitmap's pixels, clamped to it with its
+                // mapping into the rect kept (day_spec::clamp_image_source); an
+                // empty intersection draws nothing. `drawBitmap` takes the source
+                // as an int Rect, so its edges round to whole pixels.
+                float x0 = Math.max(0f, isx), y0 = Math.max(0f, isy);
+                float x1 = Math.min(bmp.getWidth(), isx + isw);
+                float y1 = Math.min(bmp.getHeight(), isy + ish);
+                if (!(isw > 0f && ish > 0f && x1 > x0 && y1 > y0)) return;
+                float kx = w / isw, ky = h / ish;
+                dst.set(x + (x0 - isx) * kx, y + (y0 - isy) * ky, x + (x1 - isx) * kx, y + (y1 - isy) * ky);
+                src = clipBox;
+                src.set(Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1));
+            }
+            if (shadowed()) castImageShadow(bmp, src, dst, opacity);
+            imagePaint.setAlpha(Math.round(Math.max(0f, Math.min(1f, opacity)) * 255f));
+            applyBlend(imagePaint, blend);
+            cv.drawBitmap(bmp, src, dst, imagePaint);
+        }
+
+        /** Copies of a bitmap over (x, y, w, h), each `tw` by `th`, the first at its corner
+         *  (docs/images.md "Tiling"). */
+        private void tile(Bitmap bmp, float x, float y, float w, float h, float tw, float th) {
+            if (bmp == null || !(w > 0 && h > 0 && tw > 0 && th > 0)) return;
+            // Holes in the image are holes in its shadow, which takes the drawn picture to cast.
+            boolean layered = shadowed() && bmp.hasAlpha();
+            if (layered) openLayer(1f, 0f, false, null);
+            if (shadowed()) {
+                paint.setStyle(Paint.Style.FILL);
+                shapePath.rewind();
+                shapePath.addRect(x, y, x + w, y + h, android.graphics.Path.Direction.CW);
+                castShadow(shapePath);
+            }
+            android.graphics.BitmapShader tiles = new android.graphics.BitmapShader(bmp,
+                    android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT);
+            scratch.setScale(tw / bmp.getWidth(), th / bmp.getHeight());
+            scratch.postTranslate(x, y);
+            tiles.setLocalMatrix(scratch);
+            imagePaint.setAlpha(255);
+            applyBlend(imagePaint, blend);
+            imagePaint.setShader(tiles);
+            cv.drawRect(x, y, x + w, y + h, imagePaint);
+            imagePaint.setShader(null);
+            if (layered) popState();
+        }
+
+        /** Replay `nums` (nine numbers a record) and `texts` (one entry per record that carries
+         *  text, in order) onto `canvas`. `geom` is the geometry channel with the points of paths
+         *  and polygons, or null when they ride the texts channel. `pixels` is how many pixels a
+         *  canvas point covers: what a layer drawn aside is made at. */
+        void draw(Canvas canvas, double[] nums, String[] texts, double[] geom, float pixels, boolean toPdf) {
+            cv = canvas;
+            list = nums;
             geometry = geom;
+            unit = pixels;
+            pdf = toPdf;
+            pathCache.turn();
+            stopsCache.turn();
+            dashCache.turn();
+            nodesUsed = 0;
             // Pending records never carry over from the previous draw.
-            stylePending = false;
-            fontPending = false;
-            int ti = 0;
-            gradPending = false;
+            stylePending = false; fontPending = false; srcPending = false;
+            gradient = null;
+            stampN = 0;
             // Nor does the graphics state: a list starts with no shadow and the normal mode.
             shColor = 0; shBlur = 0f; shDx = 0f; shDy = 0f;
             blend = 0;
             user.reset();
-            states.clear();
+            depth = 0;
             stampX = 0f; stampY = 0f;
             applyBlend(paint, 0);
-            // A decoded kind-20 record (stamp): the positions the next shape record is drawn at, once
-            // each. Empty means the ordinary one-shape-one-record case (docs/canvas.md "Stamping").
-            java.util.ArrayList<float[]> stampAt = new java.util.ArrayList<float[]>();
-            int stampN = 0;
+            paint.setShader(null);
+            int ti = 0;
             for (int i = 0; i + 8 < nums.length; i += 9) {
                 int k = (int) nums[i];
                 float a = (float) nums[i+1], b = (float) nums[i+2], c = (float) nums[i+3], d = (float) nums[i+4];
                 float e = (float) nums[i+5], f = (float) nums[i+6], g = (float) nums[i+7];
-                long col = (long) nums[i+8];
-                paint.setColor((int) col);
-                // Day's default cap is BUTT (this view used to force ROUND); a kind-18 record
-                // overrides cap/join/miter/dash for the one stroke that follows it.
-                if (stylePending) {
-                    paint.setStrokeCap(sCap == 1 ? Paint.Cap.ROUND : sCap == 2 ? Paint.Cap.SQUARE : Paint.Cap.BUTT);
-                    paint.setStrokeJoin(sJoin == 1 ? Paint.Join.ROUND : sJoin == 2 ? Paint.Join.BEVEL : Paint.Join.MITER);
-                    paint.setStrokeMiter(sMiter);
-                    paint.setPathEffect(sDash != null ? new android.graphics.DashPathEffect(sDash, sPhase) : null);
-                } else {
-                    paint.setStrokeCap(Paint.Cap.BUTT);
-                    paint.setStrokeJoin(Paint.Join.MITER);
-                    paint.setStrokeMiter(10f);
-                    paint.setPathEffect(null);
-                }
-                if (!gradPending) paint.setShader(null);
-                // Stamp prefix and its coordinate records: collected, never drawn on their own.
-                if (k == 20) { stampAt.clear(); stampN = (int) a; continue; }
-                if (k == 21) {
-                    // Four points per record, in slot pairs (1,2) (3,4) (5,6) (7,8) — the fourth
-                    // point's y rides the slot other records use for their color. The last record of a
-                    // run is padded with zeros, so the header's count is what says where the real ones
-                    // stop.
-                    float[] xs = { a, c, e, g };
-                    float[] ys = { b, d, f, (float) nums[i+8] };
-                    for (int q = 0; q < 4 && stampAt.size() < stampN; q++) {
-                        stampAt.add(new float[] { xs[q], ys[q] });
-                    }
-                    continue;
-                }
-                // The template is replayed once per position under a translated canvas. `ti` is
-                // rewound each time so a template with a texts payload (a polygon, a path) reads the
-                // Same entry every repetition and consumes it exactly once overall.
-                int reps = stampAt.isEmpty() ? 1 : stampAt.size();
-                int tiStart = ti;
-                for (int rep = 0; rep < reps; rep++) {
-                ti = tiStart;
-                if (!stampAt.isEmpty()) {
-                    stampX = stampAt.get(rep)[0]; stampY = stampAt.get(rep)[1];
-                    cv.save(); cv.translate(stampX, stampY);
-                }
                 switch (k) {
-                    // The rectangle-shaped records: a fill or a stroke of a rect (0, 1), a
-                    // rounded rect (2, 13), an ellipse (3, 4) or an arc of one (5). A pending
-                    // gradient resolves against the rect; a shadow is cast first, of the
-                    // shape's own path.
-                    case 0: case 1: case 2: case 13: case 3: case 4: case 5: {
-                        boolean fill = k == 0 || k == 2 || k == 3;
-                        paint.setStyle(fill ? Paint.Style.FILL : Paint.Style.STROKE);
-                        if (!fill) paint.setStrokeWidth(g);
-                        RectF r = new RectF(a, b, a+c, b+d);
-                        if (shadowed()) {
-                            shapePath.rewind();
-                            if (k == 0 || k == 1) shapePath.addRect(r, android.graphics.Path.Direction.CW);
-                            else if (k == 2 || k == 13) shapePath.addRoundRect(r, e, e, android.graphics.Path.Direction.CW);
-                            else if (k == 5) shapePath.addArc(r, e, f);
-                            else shapePath.addOval(r, android.graphics.Path.Direction.CW);
-                            castShadow(cv, shapePath);
-                        }
-                        if (gradPending) applyGradient(r);
-                        if (k == 0 || k == 1) cv.drawRect(r, paint);
-                        else if (k == 2 || k == 13) cv.drawRoundRect(r, e, e, paint);
-                        else if (k == 5) cv.drawArc(r, e, f, false, paint);
-                        else cv.drawOval(r, paint);
-                        paint.setShader(null);
-                        break;
+                    // Prefix records: kept for the drawing record that follows, and cleared by it.
+                    case 14: { // set-gradient (f = type): stops ride texts as "offset,aarrggbb …"
+                        gradient = stops(ti < texts.length ? texts[ti++] : "");
+                        gradType = (int) f;
+                        gsx = a; gsy = b; gex = c; gey = d;
+                        continue;
                     }
-                    case 6: {
-                        paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(g);
-                        if (shadowed()) {
-                            shapePath.rewind();
-                            shapePath.moveTo(a, b);
-                            shapePath.lineTo(c, d);
-                            castShadow(cv, shapePath);
-                        }
-                        if (gradPending) applyGradient(new RectF(Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)));
-                        cv.drawLine(a, b, c, d, paint);
-                        paint.setShader(null);
-                        break;
-                    }
-                    case 7: { // text at (a,b); e=size, f=anchor packed as h*4+v (TextAnchor::pack)
-                        String t = ti < texts.length ? texts[ti++] : "";
-                        paint.setStyle(Paint.Style.FILL);
-                        paint.setTextSize(e);
-                        paint.setTypeface(fontPending ? DayBridge.canvasTypeface(fFamily, fWeight, fItalic) : null);
-                        // drawText takes the BASELINE; the anchor positions the line box
-                        // (ascent + descent, Skia-style: ascent negative), the box measureText
-                        // reports — the same arithmetic as TextAnchor::offset in day-spec.
-                        Paint.FontMetrics fm = paint.getFontMetrics();
-                        int ah = (int) f / 4, av = (int) f % 4;
-                        float x = a, y = b - fm.ascent;
-                        if (ah != 0) {
-                            float w = paint.measureText(t);
-                            x = a + (ah == 1 ? -w / 2f : -w);
-                        }
-                        if (av == 1) {
-                            y = b - (fm.ascent + fm.descent) / 2f;
-                        } else if (av == 2) {
-                            y = b; // `at` IS the baseline
-                        } else if (av == 3) {
-                            y = b - fm.descent;
-                        }
-                        if (shadowed()) {
-                            // The glyph outlines are the silhouette (a color bitmap glyph, an
-                            // emoji, has none and casts nothing).
-                            paint.getTextPath(t, 0, t.length(), x, y, shapePath);
-                            castShadow(cv, shapePath);
-                        }
-                        cv.drawText(t, x, y, paint);
-                        paint.setTypeface(null);
-                        break;
+                    case 18: { // stroke style: a cap, b join, c miter, d phase, the dashes on texts
+                        sDash = dashes(ti < texts.length ? texts[ti++] : "");
+                        sCap = (int) a; sJoin = (int) b; sMiter = c; sPhase = d;
+                        stylePending = true;
+                        continue;
                     }
                     case 19: { // font for the next text: a weight (0 default), b italic; family on texts
                         fFamily = ti < texts.length ? texts[ti++] : "";
                         fWeight = (int) a;
                         fItalic = b > 0.5f;
                         fontPending = true;
-                        break;
+                        continue;
                     }
-                    case 8: cv.save(); pushState(); break;
-                    case 9: cv.restore(); popState(); break;
+                    case 20: { // stamp: a = how many places, on the kind-21 records after this one
+                        stampFrom = i + 9;
+                        stampN = Math.min((int) a, (nums.length - stampFrom) / 9 * 4);
+                        continue;
+                    }
+                    case 21: continue;
+                    case 23: { // image source: a,b origin · c,d size, in pixels
+                        isx = a; isy = b; isw = c; ish = d;
+                        srcPending = true;
+                        continue;
+                    }
+                    // Graphics state.
+                    case 8: pushState(cv.save()); continue;
+                    case 9: popState(); continue;
                     case 10: {
                         // Packed affine (a,b,c,d,tx,ty) → Android Matrix (row-major 3x3); same
                         // row-vector meaning. Applied within the density-scaled space (dp units).
-                        Matrix m = new Matrix();
-                        m.setValues(new float[]{a, c, e, b, d, f, 0f, 0f, 1f});
-                        cv.concat(m);
-                        user.preConcat(m);
-                        break;
-                    }
-                    case 11: case 12: { // polygon (11 fill / 12 stroke); points ride texts as "x,y x,y …"
-                        // The texts entry is consumed either way: that channel is positional, so a
-                        // cache hit that skipped it would desynchronize every record after this one.
-                        String t = ti < texts.length ? texts[ti++] : "";
-                        android.graphics.Path path = cachedPolygon(a, t, b, c);
-                        if (!path.isEmpty()) {
-                            if (k == 11) {
-                                paint.setStyle(Paint.Style.FILL);
-                            } else {
-                                paint.setStyle(Paint.Style.STROKE);
-                                paint.setStrokeWidth(g);
-                            }
-                            if (shadowed()) castShadow(cv, path);
-                            if (gradPending) {
-                                RectF pb = new RectF();
-                                path.computeBounds(pb, true);
-                                applyGradient(pb);
-                            }
-                            cv.drawPath(path, paint);
-                            paint.setShader(null);
-                        }
-                        break;
-                    }
-                    case 15: case 16: { // path (15 fill / 16 stroke); segments ride texts, f = fill rule
-                        String t = ti < texts.length ? texts[ti++] : "";
-                        android.graphics.Path path = cachedPath(a, t, b, c, (int) f);
-                        if (k == 15) {
-                            paint.setStyle(Paint.Style.FILL);
-                        } else {
-                            paint.setStyle(Paint.Style.STROKE);
-                            paint.setStrokeWidth(g);
-                        }
-                        if (shadowed()) castShadow(cv, path);
-                        if (gradPending) {
-                            RectF pb = new RectF();
-                            path.computeBounds(pb, true);
-                            applyGradient(pb);
-                        }
-                        cv.drawPath(path, paint);
-                        paint.setShader(null);
-                        break;
+                        float[] v = affine;
+                        v[0] = a; v[1] = c; v[2] = e; v[3] = b; v[4] = d; v[5] = f; v[6] = 0f; v[7] = 0f; v[8] = 1f;
+                        scratch.setValues(v);
+                        cv.concat(scratch);
+                        user.preConcat(scratch);
+                        continue;
                     }
                     case 17: { // clip: f names the shape, a..d geometry, e radius or fill rule
-                        android.graphics.Path clip = new android.graphics.Path();
+                        android.graphics.Path clip = shapePath;
+                        clip.rewind();
+                        box.set(a, b, a + c, b + d);
                         switch ((int) f) {
-                            case 1: clip.addRoundRect(new RectF(a, b, a+c, b+d), e, e, android.graphics.Path.Direction.CW); break;
-                            case 2: clip.addOval(new RectF(a, b, a+c, b+d), android.graphics.Path.Direction.CW); break;
-                            // These two REPLACE the path rather than adding to it, so the cached
-                            // object is never mutated afterwards — `cv.clipPath` only reads it.
-                            case 3: clip = cachedPath(a, ti < texts.length ? texts[ti++] : "", b, c, (int) e); break;
-                            case 4: clip = cachedPolygon(a, ti < texts.length ? texts[ti++] : "", b, c); break;
-                            default: clip.addRect(a, b, a+c, b+d, android.graphics.Path.Direction.CW); break;
+                            case 1: clip.addRoundRect(box, e, e, android.graphics.Path.Direction.CW); break;
+                            case 2: clip.addOval(box, android.graphics.Path.Direction.CW); break;
+                            case 3: clip = cachedPath(nums[i+1], ti < texts.length ? texts[ti++] : "", nums[i+2], nums[i+3], (int) e); break;
+                            case 4: clip = cachedPolygon(nums[i+1], ti < texts.length ? texts[ti++] : "", nums[i+2], nums[i+3]); break;
+                            default: clip.addRect(box, android.graphics.Path.Direction.CW); break;
                         }
                         // Canvas.clipPath intersects with the current clip, which is the spec's rule.
                         cv.clipPath(clip);
-                        break;
-                    }
-                    case 18: { // stroke style for the next stroke: a cap, b join, c miter, d phase
-                        String t = ti < texts.length ? texts[ti++] : "";
-                        sCap = (int) a; sJoin = (int) b; sMiter = c; sPhase = d;
-                        String[] parts = t.trim().isEmpty() ? new String[0] : t.split(" ");
-                        // DashPathEffect needs an even count of at least two entries; an odd
-                        // pattern repeats to become even, which is what every other backend does.
-                        float[] dash = null;
-                        if (parts.length > 0) {
-                            int n = parts.length % 2 == 0 ? parts.length : parts.length * 2;
-                            dash = new float[n];
-                            boolean ok = true;
-                            for (int q = 0; q < n; q++) {
-                                try { dash[q] = Float.parseFloat(parts[q % parts.length]); }
-                                catch (NumberFormatException nfe) { ok = false; break; }
-                            }
-                            if (!ok) dash = null;
-                        }
-                        sDash = dash;
-                        stylePending = true;
-                        break;
-                    }
-                    case 14: { // set-gradient (f = type): stops ride texts as "offset,aarrggbb …"
-                        String t = ti < texts.length ? texts[ti++] : "";
-                        gradType = (int) f;
-                        String[] parts = t.split(" ");
-                        int[] colors = new int[parts.length];
-                        float[] offsets = new float[parts.length];
-                        int n = 0;
-                        for (String pair : parts) {
-                            int comma = pair.indexOf(',');
-                            if (comma <= 0) continue;
-                            try {
-                                offsets[n] = Float.parseFloat(pair.substring(0, comma));
-                                colors[n] = (int) Long.parseLong(pair.substring(comma + 1), 16);
-                                n++;
-                            } catch (NumberFormatException nfe) {
-                                android.util.Log.w("Day", "gradient stop parse failed: " + pair, nfe);
-                            }
-                        }
-                        if (n >= 2) {
-                            gradColors = java.util.Arrays.copyOf(colors, n);
-                            gradOffsets = java.util.Arrays.copyOf(offsets, n);
-                            gsx = a; gsy = b; gex = c; gey = d;
-                            gradPending = true;
-                        }
-                        break;
-                    }
-                    case 22: { // image: a,b origin · c,d size · e the BitmapId · f opacity (docs/images.md)
-                        android.graphics.Bitmap bmp = DayBridge.bitmapFor((long) e);
-                        // A released bitmap draws nothing rather than a placeholder: the canvas
-                        // re-records on every tracked read, so a handle can be dropped between the
-                        // record and this replay.
-                        if (bmp != null && c > 0 && d > 0) {
-                            // Its OWN Paint rather than the shared one: an alpha set here would
-                            // otherwise leak into later records, and the shared paint carries a
-                            // shader and stroke state this op has no business touching. Images are
-                            // rare in a display list, so the allocation is not on a hot path.
-                            Paint ip = new Paint(Paint.FILTER_BITMAP_FLAG);
-                            ip.setAlpha((int) Math.round(Math.max(0f, Math.min(1f, f)) * 255f));
-                            RectF dst = new RectF(a, b, a + c, b + d);
-                            Rect src = null;
-                            if (srcPending) {
-                                // The region is in the bitmap's pixels, clamped to it with its
-                                // mapping into the rect kept (day_spec::clamp_image_source); an
-                                // empty intersection draws nothing. `drawBitmap` takes the source
-                                // as an int Rect, so its edges round to whole pixels.
-                                float x0 = Math.max(0f, isx), y0 = Math.max(0f, isy);
-                                float x1 = Math.min(bmp.getWidth(), isx + isw);
-                                float y1 = Math.min(bmp.getHeight(), isy + ish);
-                                if (!(isw > 0f && ish > 0f && x1 > x0 && y1 > y0)) break;
-                                float kx = c / isw, ky = d / ish;
-                                dst = new RectF(a + (x0 - isx) * kx, b + (y0 - isy) * ky,
-                                                a + (x1 - isx) * kx, b + (y1 - isy) * ky);
-                                src = new Rect(Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1));
-                            }
-                            applyBlend(ip, blend);
-                            if (shadowed()) castImageShadow(cv, bmp, src, dst, f);
-                            cv.drawBitmap(bmp, src, dst, ip);
-                        }
-                        break;
-                    }
-                    case 23: { // image source for the next image: a,b origin · c,d size, in pixels
-                        isx = a; isy = b; isw = c; ish = d;
-                        srcPending = true;
-                        break;
+                        continue;
                     }
                     case 24: { // shadow state: a,b offset · c blur, in points · color (clear = none)
                         shDx = a; shDy = b; shBlur = Math.max(0f, c);
-                        shColor = (int) col;
-                        break;
+                        shColor = (int) (long) nums[i+8];
+                        continue;
                     }
                     case 25: { // blend state: a = mode (day_spec::BlendMode::wire); unknown = normal
-                        blend = a >= 1f && a <= 7f ? (int) a : 0;
+                        blend = a >= 1f && a < XFERMODES.length ? (int) a : 0;
                         applyBlend(paint, blend);
+                        continue;
+                    }
+                    case 26: { // layer: a opacity · b blur · c mask · d matrix, twenty numbers on texts
+                        String t = ti < texts.length ? texts[ti++] : "";
+                        openLayer(a, b, c == 1f, d == 1f ? colorMatrix(t) : null);
+                        continue;
+                    }
+                    default: break;
+                }
+                paint.setColor((int) (long) nums[i+8]);
+                switch (k) {
+                    case 0: case 2: case 3: pen(true, 0f); builtIn(k, a, b, a + c, b + d, e, f); break;
+                    case 1: case 13: case 4: case 5: pen(false, g); builtIn(k, a, b, a + c, b + d, e, f); break;
+                    case 6: pen(false, g); builtIn(k, a, b, c, d, 0f, 0f); break;
+                    case 7: text(ti < texts.length ? texts[ti++] : "", a, b, e, (int) f); break;
+                    case 11: case 12: case 15: case 16: {
+                        // Polygons (11 fill, 12 stroke) and paths (15 fill, 16 stroke; f = the fill
+                        // rule). The texts entry is consumed either way: that channel is positional,
+                        // so a cache hit that skipped it would desynchronize every record after it.
+                        String t = ti < texts.length ? texts[ti++] : "";
+                        // The key, the offset and the count are whole numbers a float would round,
+                        // and two keys rounded to one would share a path: they stay as they came.
+                        double key = nums[i+1], from = nums[i+2], n = nums[i+3];
+                        pen(k == 11 || k == 15, g);
+                        path(k < 15 ? cachedPolygon(key, t, from, n) : cachedPath(key, t, from, n, (int) f));
                         break;
                     }
+                    // a,b origin · c,d size · e the BitmapId · f opacity (docs/images.md)
+                    case 22: image(DayBridge.bitmapFor((long) nums[i+5]), a, b, c, d, f); break;
+                    case 27: tile(DayBridge.bitmapFor((long) nums[i+5]), a, b, c, d, f, g); break;
+                    default: break;
                 }
-                if (!stampAt.isEmpty()) { cv.restore(); stampX = 0f; stampY = 0f; }
+                // A prefix record applies to one drawing record.
+                if (gradient != null) { gradient = null; paint.setShader(null); }
+                stylePending = false; fontPending = false; srcPending = false;
+                stampN = 0;
+            }
+            while (depth > 0) popState();
+            cv = null;
+            list = NOTHING;
+        }
+
+        private static final double[] NOTHING = new double[0];
+        private final float[] affine = new float[9];
+    }
+
+    /** What a painter decoded and may meet again. Two generations: a lookup moves an entry to the
+     *  young one, and {@link #turn}, called before each drawing, drops the old one once the young
+     *  holds more than a few hundred. Turning between drawings and never inside one keeps the
+     *  whole of a drawing larger than that. */
+    private static final class Kept<K, V> {
+        private java.util.HashMap<K, V> young = new java.util.HashMap<>(), old = new java.util.HashMap<>();
+
+        void turn() {
+            if (young.size() > 512) { old = young; young = new java.util.HashMap<>(); }
+        }
+
+        V get(K key) {
+            V v = young.get(key);
+            if (v == null && (v = old.get(key)) != null) young.put(key, v);
+            return v;
+        }
+
+        void put(K key, V value) { young.put(key, value); }
+    }
+
+    /** A mask layer keeps what is under it by the layer's alpha. */
+    private static final android.graphics.PorterDuffXfermode MASK =
+            new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN);
+
+    /** The twenty numbers of a day_spec::ColorMatrix, its constants scaled to the 0..255 this
+     *  platform counts them in; null when some are missing. */
+    private static float[] colorMatrix(String text) {
+        NumberScanner in = new NumberScanner(text);
+        float[] m = new float[20];
+        for (int i = 0; i < 20; i++) {
+            if (!in.skipSpaces() || !in.number()) return null;
+            m[i] = (float) in.value * (i % 5 == 4 ? 255f : 1f);
+        }
+        return m;
+    }
+
+    private static Paint filterPaint(float[] colors) {
+        Paint p = new Paint();
+        p.setColorFilter(new android.graphics.ColorMatrixColorFilter(colors));
+        return p;
+    }
+
+    /** Whether a color matrix neither reads nor changes alpha. */
+    private static boolean keepsAlpha(float[] m) {
+        return m[3] == 0f && m[8] == 0f && m[13] == 0f
+                && m[15] == 0f && m[16] == 0f && m[17] == 0f && m[18] == 1f && m[19] == 0f;
+    }
+
+    /** Blur a bitmap in place, for the canvases with no blur of their own (a software one, and
+     *  every one before API 31): three box passes along each axis of the premultiplied pixels,
+     *  which is day_spec::blur_premultiplied, whose box widths these are. */
+    private static void blurPixels(Bitmap bmp, float sigma) {
+        if (sigma <= 0.05f) return;
+        int w = bmp.getWidth(), h = bmp.getHeight(), stride = bmp.getRowBytes() / 4;
+        int[] px;
+        try {
+            px = new int[stride * h];
+        } catch (OutOfMemoryError e) {
+            android.util.Log.w("Day", "no memory to blur a layer of " + w + " x " + h, e);
+            return; // drawn sharp, which beats ending the app
+        }
+        bmp.copyPixelsToBuffer(java.nio.IntBuffer.wrap(px));
+        int low = (int) Math.sqrt(4f * sigma * sigma + 1f);
+        if (low % 2 == 0) low = Math.max(low, 2) - 1;
+        int small = Math.round((12f * sigma * sigma - 3f * low * low - 12f * low - 9f) / (-4f * low - 4f));
+        int[] line = new int[Math.max(w, h)];
+        for (int y = 0; y < h; y++) boxes(px, y * stride, 1, w, line, low, small);
+        for (int x = 0; x < w; x++) boxes(px, x, stride, h, line, low, small);
+        bmp.copyPixelsFromBuffer(java.nio.IntBuffer.wrap(px));
+    }
+
+    /** The three passes along one row or column: `len` pixels from `start`, `step` apart. Two
+     *  channels share an int, sixteen bits each, more than these boxes of under twenty pixels
+     *  can fill. */
+    private static void boxes(int[] px, int start, int step, int len, int[] line, int low, int small) {
+        for (int pass = 0; pass < 3; pass++) {
+            int r = low / 2 + (pass < small ? 0 : 1);
+            if (r == 0) continue;
+            int any = 0;
+            for (int i = 0, at = start; i < len; i++, at += step) any |= line[i] = px[at];
+            if (any == 0) return; // nothing on this line to spread
+            int part = 65536 / (2 * r + 1) + 1, even = 0, odd = 0;
+            for (int i = 0; i < Math.min(len, r + 1); i++) {
+                even += line[i] & 0x00FF00FF;
+                odd += (line[i] >>> 8) & 0x00FF00FF;
+            }
+            for (int i = 0, at = start; i < len; i++, at += step) {
+                px[at] = ((even & 0xFFFF) * part + 32768 >>> 16) | ((even >>> 16) * part + 32768 >>> 16) << 16
+                        | ((odd & 0xFFFF) * part + 32768 >>> 16) << 8 | ((odd >>> 16) * part + 32768 >>> 16) << 24;
+                if (i + r + 1 < len) {
+                    int next = line[i + r + 1];
+                    even += next & 0x00FF00FF;
+                    odd += (next >>> 8) & 0x00FF00FF;
                 }
-                stampAt.clear();
-                // A style record applies to one stroke, so anything else clears it; a font record
-                // likewise applies to one text.
-                if (k != 18) stylePending = false;
-                if (k != 19) fontPending = false;
-                if (k != 23) srcPending = false;
+                if (i >= r) {
+                    int last = line[i - r];
+                    even -= last & 0x00FF00FF;
+                    odd -= (last >>> 8) & 0x00FF00FF;
+                }
             }
         }
     }
@@ -1076,16 +1421,25 @@ public class DayCanvasView extends View {
         android.graphics.PorterDuff.Mode.LIGHTEN,
         android.graphics.PorterDuff.Mode.ADD,
         android.graphics.PorterDuff.Mode.DST_OUT,
+        // Porter-Duff has none of the last six. These come nearest, and each leaves the source
+        // where the canvas is empty; the final two, which take a difference of the colors, have
+        // no relative at all and draw as the normal mode.
+        android.graphics.PorterDuff.Mode.ADD, // color dodge
+        android.graphics.PorterDuff.Mode.DARKEN, // color burn
+        android.graphics.PorterDuff.Mode.OVERLAY, // hard light
+        android.graphics.PorterDuff.Mode.OVERLAY, // soft light
+        null, // difference
+        null, // exclusion
     };
     private static final android.graphics.PorterDuffXfermode[] XFERMODES =
             new android.graphics.PorterDuffXfermode[PORTER_DUFF.length];
     static {
         for (int i = 1; i < PORTER_DUFF.length; i++) {
-            XFERMODES[i] = new android.graphics.PorterDuffXfermode(PORTER_DUFF[i]);
+            if (PORTER_DUFF[i] != null) XFERMODES[i] = new android.graphics.PorterDuffXfermode(PORTER_DUFF[i]);
         }
     }
 
-    /** Set `p` to blend by day_spec::BlendMode `mode` (0 normal … 7 erase). API 29 has the
+    /** Set `p` to blend by day_spec::BlendMode `mode` (0 normal … 13 exclusion). API 29 has the
      *  W3C modes by name; older levels take the Porter-Duff table. */
     static void applyBlend(Paint p, int mode) {
         if (mode < 0 || mode >= XFERMODES.length) mode = 0;
@@ -1105,9 +1459,78 @@ public class DayCanvasView extends View {
             android.graphics.BlendMode.LIGHTEN,
             android.graphics.BlendMode.PLUS,
             android.graphics.BlendMode.DST_OUT,
+            android.graphics.BlendMode.COLOR_DODGE,
+            android.graphics.BlendMode.COLOR_BURN,
+            android.graphics.BlendMode.HARD_LIGHT,
+            android.graphics.BlendMode.SOFT_LIGHT,
+            android.graphics.BlendMode.DIFFERENCE,
+            android.graphics.BlendMode.EXCLUSION,
         };
         static void blend(Paint p, int mode) {
             p.setBlendMode(MODES[mode]);
+        }
+    }
+
+    /** `RenderEffect`, the GPU's own blur, arrived with API 31: in a class of its own for the
+     *  reason {@link Api29} is. The nodes pass through it as plain objects. */
+    private static final class Api31 {
+        static Object create() {
+            return new android.graphics.RenderNode("day canvas layer");
+        }
+
+        /** Make a node an empty picture at this place, in pixels. */
+        static void reset(Object node, int left, int top, int width, int height) {
+            android.graphics.RenderNode n = (android.graphics.RenderNode) node;
+            n.setPosition(left, top, left + width, top + height);
+            n.setRenderEffect(null);
+            n.setAlpha(1f);
+            n.setTranslationX(0f);
+            n.setTranslationY(0f);
+        }
+
+        static Canvas record(Object node) {
+            return ((android.graphics.RenderNode) node).beginRecording();
+        }
+
+        /** Draw a recorded layer onto `cv`, which counts in the layer's pixels: blurred by `blur`
+         *  (a radius, {@link #blurRadius}), faded, in blend mode `mode` or as a mask (-1). `cast`
+         *  is a node to draw its shadow through first, or null for none. */
+        static void draw(Canvas cv, Object layer, float blur, float opacity, int mode, Object cast,
+                int shadow, float shadowBlur, float dx, float dy) {
+            android.graphics.RenderNode picture = (android.graphics.RenderNode) layer;
+            picture.endRecording();
+            if (blur > 0f) picture.setRenderEffect(blurEffect(blur, null));
+            picture.setAlpha(opacity);
+            if (cast != null) {
+                android.graphics.RenderNode under = (android.graphics.RenderNode) cast;
+                Canvas c = under.beginRecording();
+                c.translate(-picture.getLeft(), -picture.getTop());
+                c.drawRenderNode(picture);
+                under.endRecording();
+                android.graphics.RenderEffect ink = android.graphics.RenderEffect.createColorFilterEffect(
+                        new android.graphics.BlendModeColorFilter(shadow, android.graphics.BlendMode.SRC_IN));
+                under.setRenderEffect(shadowBlur > 0f ? blurEffect(shadowBlur, ink) : ink);
+                under.setTranslationX(dx);
+                under.setTranslationY(dy);
+                put(cv, under, mode);
+            }
+            put(cv, picture, mode);
+        }
+
+        private static android.graphics.RenderEffect blurEffect(float radius, android.graphics.RenderEffect of) {
+            android.graphics.Shader.TileMode clear = android.graphics.Shader.TileMode.DECAL;
+            return of == null ? android.graphics.RenderEffect.createBlurEffect(radius, radius, clear)
+                    : android.graphics.RenderEffect.createBlurEffect(radius, radius, of, clear);
+        }
+
+        /** A node has no blend mode, so it borrows a layer's. */
+        private static void put(Canvas cv, android.graphics.RenderNode node, int mode) {
+            if (mode == 0) { cv.drawRenderNode(node); return; }
+            Paint p = new Paint();
+            if (mode < 0) p.setXfermode(MASK); else applyBlend(p, mode);
+            cv.saveLayer(null, p);
+            cv.drawRenderNode(node);
+            cv.restore();
         }
     }
 

@@ -21,6 +21,7 @@ day-process = { workspace = true }
 linkme = { workspace = true }
 
 [target.'cfg(target_os = "ios")'.dependencies]
+day-canvas-apple = { workspace = true }
 day-reactive = { workspace = true }
 # The realized tree, events and window policy. The ext module (docs/tweaks.md) reads the tree
 # to hand a tweak the native widget; the backend needs no widget builders for that.

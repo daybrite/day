@@ -896,6 +896,7 @@ const env = {
     s.position = 'absolute';
     if (el.__dayRuns?.[3]) animateProp(el, 3, [x, y, w, h], null);
     else { s.left = x + 'px'; s.top = y + 'px'; s.width = w + 'px'; s.height = h + 'px'; }
+    if (el.__drawn) canvasResized(id, el, w, h);
     followSheetCard(E(id));
     placeSlopSibling(E(id));
   },
@@ -1086,6 +1087,7 @@ const env = {
     if (prop === 2 && !ownFill(el)) spec = null;
     if (prop === 3) el.style.position = 'absolute';
     animateProp(el, prop, target, spec);
+    if (prop === 3 && el.__drawn) canvasResized(id, el, target[2], target[3]);
     if (prop === 3) placeSlopSibling(el);
   },
   // What an element displays right now (docs/tween.md "Mid-flight read-back"): `out` gets
@@ -1525,7 +1527,7 @@ const env = {
   day_dom_focus(id, focused) { const el = V(id); focused ? el.focus() : el.blur(); },
 
   day_dom_canvas_replay: (id, ops, opsLen, strs, strsLen, w, h) =>
-    replay(E(id), f64(ops, opsLen), new Uint8Array(wasm.memory.buffer, strs, strsLen), w, h),
+    replay(id, E(id), f64(ops, opsLen), new Uint8Array(wasm.memory.buffer, strs, strsLen), w, h),
   // A drawing exported to a bitmap (docs/canvas.md "Exporting"): painted into a detached canvas
   // of `pw` × `ph` pixels scaled to `scale` pixels per point, transparent where nothing is drawn.
   // The paint is synchronous, so the op views over wasm memory are read before anything awaits.
@@ -3962,17 +3964,6 @@ function measureNodes(el, font, maxW, numeric) {
 // Canvas replay (§11): interpret the f64 op stream from encode_ops (lib.rs).
 // ---------------------------------------------------------------------------
 
-function rgba(packed) {
-  const v = packed >>> 0;
-  return `rgba(${(v >>> 24) & 255},${(v >>> 16) & 255},${(v >>> 8) & 255},${(v & 255) / 255})`;
-}
-
-// The region a stroke of the current lineWidth covers, as a clip path. Canvas2D exposes no
-// "convert stroke to path", so this is the closest approximation available to it: clip to the
-// path's own outline. A gradient stroke therefore paints the gradient across the whole path
-// interior on web, which reads correctly for thin lines and diverges for very thick ones.
-function strokeRegion(ctx, p) { return p; }
-
 // ---- canvas fonts (docs/fonts.md) ----------------------------------------------------------
 
 // The CSS font shorthand canvas text draws and measures in: slant, CSS weight (0 = the
@@ -4029,41 +4020,160 @@ function fontListText() {
   return families.join(RS);
 }
 
-// Decoded path geometry, keyed by the encoder's content key (day_spec::geometry_key). It lives
-// out here because a cache inside `replay` would be built and thrown away every frame, which
-// is the cost it exists to remove. Entries can never go stale (the key is the content), so the
-// cap is only to keep a long-lived page from holding every path it has ever drawn.
-const pathCache = new Map();
+// What the painter decoded and may meet again, keyed by its content, so an entry never goes
+// stale. Two generations: a lookup moves an entry to the young one, and `turn`, called before
+// each drawing, drops the old one once the young holds more than `limit`. Turning between
+// drawings and never inside one keeps the whole of a drawing larger than the limit.
+class Kept {
+  constructor(limit) { this.limit = limit; this.young = new Map(); this.old = new Map(); }
+  turn() { if (this.young.size > this.limit) { this.old = this.young; this.young = new Map(); } }
+  get(key) {
+    let v = this.young.get(key);
+    if (v === undefined && (v = this.old.get(key)) !== undefined) this.young.set(key, v);
+    return v;
+  }
+  set(key, v) { this.young.set(key, v); }
+}
+// Path2D by the encoder's content key (day_spec::geometry_key), and CSS colors by packed value.
+const pathCache = new Kept(512), colorCache = new Kept(512);
 
-// The on-screen canvas: a backing store at the device pixel ratio, cleared, then painted.
-function replay(canvas, ops, strs, w, h) {
+function rgba(packed) {
+  let css = colorCache.get(packed);
+  if (css === undefined) {
+    const v = packed >>> 0;
+    css = `rgba(${(v >>> 24) & 255},${(v >>> 16) & 255},${(v >>> 8) & 255},${(v & 255) / 255})`;
+    colorCache.set(packed, css);
+  }
+  return css;
+}
+
+// The on-screen canvas: a backing store at the device pixel ratio, cleared, then painted. Setting
+// a canvas's size throws its store away and makes a new one, so it is set only when it changed.
+// `__drawn` is the size in points the canvas was last painted for.
+function replay(id, canvas, ops, strs, w, h) {
+  if (!ratioWatched) watchPixelRatio();
+  canvas.__drawn = { id, w, h };
+  if (!(w > 0 && h > 0)) return; // not laid out yet: its frame brings the size (`canvasResized`)
   const dpr = devicePixelRatio || 1;
-  canvas.width = Math.max(1, Math.round(w * dpr));
-  canvas.height = Math.max(1, Math.round(h * dpr));
+  const pw = Math.max(1, Math.round(w * dpr)), ph = Math.max(1, Math.round(h * dpr));
   const ctx = canvas.getContext('2d');
+  if (canvas.width !== pw || canvas.height !== ph) {
+    canvas.width = pw; canvas.height = ph;
+  } else {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, pw, ph);
+  }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, w, h);
   paint(ctx, ops, strs);
+}
+
+// A canvas got a frame of another size. The drawing usually changes with it and comes as a replay
+// in this same turn; one that does not is painted again once the turn is over.
+function canvasResized(id, canvas, w, h) {
+  const at = canvas.__drawn, waiting = !!at.to;
+  if (!waiting && at.w === w && at.h === h) return;
+  at.to = [w, h];
+  if (!waiting) queueMicrotask(() => {
+    if (canvas.__drawn === at && els[id] === canvas) wasm.day_dom_canvas_repaint(id, ...at.to);
+  });
+}
+
+// A zoomed page, or one moved to another display, has a new pixel ratio, and every canvas on it the
+// wrong number of pixels.
+let ratioWatched = false;
+function watchPixelRatio() {
+  ratioWatched = true;
+  matchMedia(`(resolution: ${devicePixelRatio || 1}dppx)`).addEventListener('change', () => {
+    watchPixelRatio();
+    for (const c of document.querySelectorAll('canvas.day-canvas')) {
+      if (c.__drawn && els[c.__drawn.id] === c) wasm.day_dom_canvas_repaint(c.__drawn.id, c.__drawn.w, c.__drawn.h);
+    }
+  }, { once: true });
 }
 
 // Whether the page asked for debug logging (`?DAY_LOG=debug`, docs/logging.md): the shim's own
 // timing lines follow the same switch as the wasm side's.
 const debugLog = new URLSearchParams(location.search).get('DAY_LOG') === 'debug';
 
+// `globalCompositeOperation` for each day_spec::BlendMode, in wire order; a number past the end
+// draws as Normal.
+const BLEND_MODES = ['source-over', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'lighter',
+  'destination-out', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion'];
+const LINE_CAPS = ['butt', 'round', 'square'], LINE_JOINS = ['miter', 'round', 'bevel'];
+
 // The one painter: the op stream drawn into `ctx` in canvas points, under whatever transform
 // the caller set. The on-screen canvas (`replay`) and an exported bitmap
 // (`day_dom_canvas_render_bitmap`) both paint through it, so the two cannot drift apart.
+// It leaves the context's state as it found it: the on-screen one is painted into again.
 function paint(ctx, ops, strs) {
+  pathCache.turn(); colorCache.turn();
   let i = 0;
   const next = () => ops[i++];
   // Backing-store pixels per canvas point. A context's shadow offset and blur are in those
   // pixels and ignore the transform (docs/canvas.md "Shadows"), so points are scaled by this.
   const entry = ctx.getTransform();
-  const unit = Math.hypot(entry.a, entry.b) || 1;
-  // Whether a shadow is set, tracked beside the context's own save/restore stack: the
-  // gradients painted through a clip need to know (`shadowed`).
-  let shadowOn = false;
-  const shadowStack = [];
+  let unit = Math.hypot(entry.a, entry.b) || 1;
+  // Kept beside the context's own save/restore stack, which cannot be asked for them: whether a
+  // shadow is set and how many pixels past its shape it reaches, whether a dash is set, and the
+  // box around the clip in pixels, which a layer is sized by.
+  let shadowOn = false, shadowReach = 0, dashed = false;
+  let clip = [0, 0, ctx.canvas.width, ctx.canvas.height];
+  const states = [];
+  const push = (layer) => { states.push({ ctx, layer, unit, shadowOn, shadowReach, dashed, clip }); ctx.save(); };
+  // The next restore: of a save, or of a layer, which is drawn first.
+  const pop = () => {
+    const was = states.pop(), layer = was.layer;
+    if (layer) {
+      const from = ctx;
+      from.restore();
+      ctx = was.ctx;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = layer.opacity;
+      if (layer.mask) { ctx.shadowColor = 'transparent'; ctx.globalCompositeOperation = 'destination-in'; }
+      const { width, height } = from.canvas;
+      let done = from;
+      if (layer.byHand) filterPixels(from, layer.matrix, layer.sigma);
+      else if (layer.matrix || layer.sigma > 0) {
+        const filter = filterText(layer.matrix, layer.sigma);
+        // Asked to filter and to cast a shadow at once, Chromium forgets what is off the canvas,
+        // whose shadow may well be on it. So the filter comes first, on a canvas of its own.
+        const apart = was.shadowOn && !layer.mask ? takeLayer(width, height, false) : null;
+        if (apart) {
+          apart.filter = filter;
+          apart.drawImage(from.canvas, 0, 0);
+          apart.filter = 'none';
+          done = apart;
+        } else ctx.filter = filter;
+      }
+      ctx.drawImage(done.canvas, layer.x, layer.y, width * layer.shrink, height * layer.shrink);
+      if (done !== from) giveLayer(done);
+      giveLayer(from);
+    }
+    ctx.restore();
+    ({ unit, shadowOn, shadowReach, dashed, clip } = was);
+  };
+  // Draw what follows, up to the matching `pop`, on a canvas of its own (docs/canvas.md
+  // "Layers"): the size of the clip, and of the margin a blur or a shadow brings pixels in from.
+  const openLayer = (opacity, blur, mask, matrix) => {
+    let sigma = (blur / 2) * unit;
+    const byHand = (sigma > 0 || !!matrix) && !contextFilters();
+    // A wide blur hides the resolution it was made at, and by hand every pixel counts.
+    const shrink = byHand && sigma >= 8 ? Math.floor(sigma / 4) : 1;
+    const pad = Math.ceil(3 * sigma + (mask ? 0 : shadowReach));
+    const x = Math.floor(clip[0]) - pad, y = Math.floor(clip[1]) - pad;
+    const w = Math.max(1, Math.ceil((clip[2] + pad - x) / shrink)), h = Math.max(1, Math.ceil((clip[3] + pad - y) / shrink));
+    const inner = takeLayer(w, h, byHand);
+    if (!inner) { push(null); return; } // no memory for it: draw without
+    const m = ctx.getTransform();
+    sigma /= shrink;
+    push({ opacity, sigma, mask, matrix, byHand, shrink, x, y });
+    ctx = inner;
+    ctx.save();
+    ctx.setTransform(m.a / shrink, m.b / shrink, m.c / shrink, m.d / shrink, (m.e - x) / shrink, (m.f - y) / shrink);
+    unit /= shrink;
+    shadowOn = false; shadowReach = 0; dashed = false;
+    clip = [0, 0, w, h];
+  };
   const readPaint = () => {
     const kind = next();
     if (kind === 0) return rgba(next());
@@ -4085,11 +4195,13 @@ function paint(ctx, ops, strs) {
       for (const [at, color] of stops) g.addColorStop(at, rgba(color));
       return g;
     }
-    // radial (elliptical): unit-circle gradient scaled to (rx, ry) about the center.
-    const cx = next(), cy = next(), rx = next(), ry = next(), n = next();
-    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    // radial: a circle a context has, an ellipse it does not. The ellipse is the unit circle's
+    // gradient, stretched to (rx, ry) about the center by whoever draws with it.
+    const cx = next(), cy = next(), rx = Math.max(next(), 0.01), ry = Math.max(next(), 0.01), n = next();
+    const round = Math.abs(rx - ry) < 1e-6;
+    const g = round ? ctx.createRadialGradient(cx, cy, 0, cx, cy, rx) : ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
     for (let k = 0; k < n; k++) g.addColorStop(Math.min(1, Math.max(0, next())), rgba(next()));
-    return { __radial: [cx, cy, Math.max(rx, 0.01), Math.max(ry, 0.01)], g };
+    return round ? g : { __radial: [cx, cy, rx, ry], g };
   };
   const path = () => {
     const kind = next(); const p = new Path2D();
@@ -4098,7 +4210,7 @@ function paint(ctx, ops, strs) {
     else if (kind === 2) { const x = next(), y = next(), pw = next(), ph = next(); p.ellipse(x + pw / 2, y + ph / 2, pw / 2, ph / 2, 0, 0, Math.PI * 2); }
     else if (kind === 3) {
       const x = next(), y = next(), pw = next(), ph = next(), start = next(), sweep = next();
-      p.ellipse(x + pw / 2, y + ph / 2, pw / 2, ph / 2, 0, (start * Math.PI) / 180, ((start + sweep) * Math.PI) / 180);
+      p.ellipse(x + pw / 2, y + ph / 2, pw / 2, ph / 2, 0, (start * Math.PI) / 180, ((start + sweep) * Math.PI) / 180, sweep < 0);
     } else if (kind === 4) { p.moveTo(next(), next()); p.lineTo(next(), next()); }
     else if (kind === 5 || kind === 6) {
       // Variable-length geometry: [key, payloadLen, …]. A key already decoded keeps its Path2D
@@ -4124,110 +4236,91 @@ function paint(ctx, ops, strs) {
           else p.closePath();
         }
       }
-      if (key) {
-        if (pathCache.size > 512) pathCache.clear();
-        pathCache.set(key, p);
-      }
+      if (key) pathCache.set(key, p);
     }
     return p;
   };
   // A paint as something a context takes for a style, under the transform it will draw in.
   const solve = (paint) => (paint.__conic ? conicPattern(ctx, ...paint.__conic) : paint);
-  // A radial gradient is painted THROUGH A CLIP, and a clip cuts the shadow as well as the
-  // paint. So under a shadow the drawing goes to a layer the size of the backing store first,
-  // and the layer is drawn back as one image: the context then shadows (and blends) the
-  // layer's own silhouette. `draw` gets the context to paint into.
-  const shadowed = (draw) => {
-    if (!shadowOn) { draw(ctx); return; }
-    const layer = Object.assign(document.createElement('canvas'),
-      { width: ctx.canvas.width, height: ctx.canvas.height });
-    const l = layer.getContext('2d');
-    if (!l) { draw(ctx); return; }
-    l.setTransform(ctx.getTransform());
-    draw(l);
-    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(layer, 0, 0); ctx.restore();
-  };
   const fillWith = (paint, p) => {
     if (paint.__radial) {
+      // Stretch the context and hand it the path shrunk to match: the outline stays where it
+      // was, and only the gradient is stretched.
       const [cx, cy, rx, ry] = paint.__radial;
-      shadowed((c) => {
-        c.save(); c.clip(p); c.translate(cx, cy); c.scale(rx, ry);
-        c.fillStyle = paint.g; c.fillRect(-1, -1, 2, 2); c.restore();
-      });
+      const q = new Path2D();
+      q.addPath(p, { a: 1 / rx, b: 0, c: 0, d: 1 / ry, e: -cx / rx, f: -cy / ry });
+      ctx.save(); ctx.translate(cx, cy); ctx.scale(rx, ry);
+      ctx.fillStyle = paint.g; ctx.fill(q, p.__rule || 'nonzero');
+      ctx.restore();
     } else { ctx.fillStyle = solve(paint); ctx.fill(p, p.__rule || 'nonzero'); }
   };
-  // The stroke style (width, cap, join, dash) is already on `ctx`.
-  const strokeWith = (paint, p) => {
-    if (paint.__radial) {
-      // No gradient-stroke primitive: clip to the stroked region, then paint the gradient
-      // through it. Canvas2D has no "stroke to path", so the clip is the stroke geometry.
-      const [cx, cy, rx, ry] = paint.__radial;
-      shadowed((c) => {
-        c.save(); c.strokeStyle = '#000'; c.clip(strokeRegion(c, p));
-        c.translate(cx, cy); c.scale(rx, ry);
-        c.fillStyle = paint.g; c.fillRect(-1, -1, 2, 2); c.restore();
-      });
-    } else { ctx.strokeStyle = solve(paint); ctx.stroke(p); }
+  // The style of the stroke being drawn: width, cap, join, miter limit, dash phase and pattern.
+  let lineWidth, lineCap, lineJoin, miterLimit, lineDashOffset, dash;
+  const readPen = () => {
+    lineWidth = next(); lineCap = LINE_CAPS[next()] || 'butt'; lineJoin = LINE_JOINS[next()] || 'miter';
+    miterLimit = next(); lineDashOffset = next();
+    const n = next(); dash = [];
+    for (let k = 0; k < n; k++) dash.push(next());
   };
+  const usePen = () => {
+    ctx.lineWidth = lineWidth; ctx.lineCap = lineCap; ctx.lineJoin = lineJoin; ctx.miterLimit = miterLimit;
+    if (dash.length || dashed) { ctx.setLineDash(dash); ctx.lineDashOffset = lineDashOffset; dashed = dash.length > 0; }
+  };
+  const strokeWith = (paint, p) => {
+    if (!(lineWidth > 0)) return; // a context ignores such a width and keeps the last one
+    if (paint.__radial) {
+      // Stretching the context would stretch the pen too, so the stroke is drawn plain on a
+      // layer and the stretched gradient then only where the stroke is.
+      const [cx, cy, rx, ry] = paint.__radial, far = 1e5 / Math.min(rx, ry);
+      openLayer(1, 0, false, null);
+      usePen();
+      ctx.strokeStyle = '#000'; ctx.stroke(p);
+      ctx.globalCompositeOperation = 'source-in';
+      ctx.translate(cx, cy); ctx.scale(rx, ry);
+      ctx.fillStyle = paint.g; ctx.fillRect(-far, -far, 2 * far, 2 * far);
+      pop();
+    } else { usePen(); ctx.strokeStyle = solve(paint); ctx.stroke(p); }
+  };
+  ctx.save();
   while (i < ops.length) {
     const op = next();
     if (op === 0) { // fill
-      const paint = readPaint(); const p = path();
-      fillWith(paint, p);
+      const paint = readPaint();
+      if (ops[i] === 0 && !paint.__radial) { // a rectangle needs no path
+        i++;
+        ctx.fillStyle = solve(paint); ctx.fillRect(next(), next(), next(), next());
+      } else fillWith(paint, path());
     } else if (op === 7) { // stamp: strokeFlag, (style)?, count, xy…, paint, template shape
       const stroked = next();
-      if (stroked) {
-        ctx.lineWidth = next();
-        ctx.lineCap = ['butt', 'round', 'square'][next()] || 'butt';
-        ctx.lineJoin = ['miter', 'round', 'bevel'][next()] || 'miter';
-        ctx.miterLimit = next();
-        ctx.lineDashOffset = next();
-        const nd = next(); const dash = [];
-        for (let k = 0; k < nd; k++) dash.push(next());
-        ctx.setLineDash(dash);
+      if (stroked) readPen();
+      const n = next(), at = i;
+      i += n * 2;
+      const paint = readPaint(), p = path();
+      // Each copy is drawn on its own, where the template is, moved: a gradient is then whole in
+      // every copy, and translucent copies darken where they overlap (docs/canvas.md "Stamping").
+      let x = 0, y = 0;
+      for (let k = at; k < at + n * 2; k += 2) {
+        ctx.translate(ops[k] - x, ops[k + 1] - y);
+        x = ops[k]; y = ops[k + 1];
+        if (stroked) strokeWith(paint, p); else fillWith(paint, p);
       }
-      const n = next();
-      const at = new Float64Array(n * 2);
-      for (let k = 0; k < n * 2; k++) at[k] = next();
-      const paint = readPaint(); const p = path();
-      if (typeof paint === 'string') {
-        // One Path2D holding every copy, then one fill or stroke: the whole batch enters the
-        // rasterizer once, however many positions it has (docs/canvas.md "Stamping").
-        const batch = new Path2D();
-        const m = new DOMMatrix();
-        for (let k = 0; k < n; k++) {
-          m.e = at[k * 2]; m.f = at[k * 2 + 1];
-          batch.addPath(p, m);
-        }
-        if (stroked) { ctx.strokeStyle = paint; ctx.stroke(batch); }
-        else { ctx.fillStyle = paint; ctx.fill(batch, p.__rule || 'nonzero'); }
-      } else {
-        // A gradient is placed against the template's own bounds, so each copy is drawn where
-        // the template is, moved: every copy is shaded alike.
-        for (let k = 0; k < n; k++) {
-          ctx.save(); ctx.translate(at[k * 2], at[k * 2 + 1]);
-          if (stroked) strokeWith(paint, p); else fillWith(paint, p);
-          ctx.restore();
-        }
-      }
-      if (stroked) ctx.setLineDash([]);
+      ctx.translate(-x, -y);
     } else if (op === 1) { // stroke: width, cap, join, miter, dash phase + pattern, paint, shape
-      ctx.lineWidth = next();
-      ctx.lineCap = ['butt', 'round', 'square'][next()] || 'butt';
-      ctx.lineJoin = ['miter', 'round', 'bevel'][next()] || 'miter';
-      ctx.miterLimit = next();
-      ctx.lineDashOffset = next();
-      const nd = next(); const dash = [];
-      for (let k = 0; k < nd; k++) dash.push(next());
-      ctx.setLineDash(dash);
-      const paint = readPaint(); const p = path();
-      strokeWith(paint, p);
-      ctx.setLineDash([]);
-    } else if (op === 6) { // clip
-      const p = path();
+      readPen();
+      const paint = readPaint();
+      strokeWith(paint, path());
+    } else if (op === 6) { // clip: the shape's bounds, then the shape
+      const bx = next(), by = next(), bw = next(), bh = next(), p = path(), m = ctx.getTransform();
       ctx.clip(p, p.__rule || 'nonzero');
+      const xs = [bx, bx + bw, bx, bx + bw].map((x, k) => m.a * x + m.c * (k < 2 ? by : by + bh) + m.e);
+      const ys = [bx, bx + bw, bx, bx + bw].map((x, k) => m.b * x + m.d * (k < 2 ? by : by + bh) + m.f);
+      clip = [Math.max(clip[0], Math.min(...xs)), Math.max(clip[1], Math.min(...ys)),
+        Math.min(clip[2], Math.max(...xs)), Math.min(clip[3], Math.max(...ys))];
     } else if (op === 2) { // text: anchor packed as h * 4 + v (TextAnchor::pack)
-      ctx.fillStyle = rgba(next());
+      // Safari leaves an emoji's own colors opaque whatever the fill's alpha is; the context's
+      // alpha reaches them everywhere.
+      const ink = next(), alpha = ink & 255;
+      ctx.fillStyle = rgba(ink - alpha + 255);
       const size = next(), anchor = next(), x = next(), y = next(), off = next(), len = next();
       const weight = next(), italic = next(), famOff = next(), famLen = next();
       const family = famLen > 0 ? utf8.decode(strs.slice(famOff, famOff + famLen)) : '';
@@ -4243,23 +4336,28 @@ function paint(ctx, ops, strs) {
       const h = Math.floor(anchor / 4), v = anchor % 4;
       ctx.textAlign = h === 1 ? 'center' : h === 2 ? 'right' : 'left';
       const dy = v === 1 ? -(asc + desc) / 2 : v === 2 ? -asc : v === 3 ? -(asc + desc) : 0;
+      ctx.globalAlpha = alpha / 255;
       ctx.fillText(text, x, y + dy + asc);
-    } else if (op === 3) { ctx.save(); shadowStack.push(shadowOn); }
-    else if (op === 4) { ctx.restore(); if (shadowStack.length) shadowOn = shadowStack.pop(); }
-    else if (op === 10) { // shadow: dx, dy, blur in points, color (clear = none)
+      ctx.globalAlpha = 1;
+    } else if (op === 3) push(null);
+    else if (op === 4) { if (states.length) pop(); }
+    else if (op === 13) { // layer: opacity, blur in points, mask, matrix flag, (matrix)?
+      const opacity = next(), blur = next(), mask = next() === 1;
+      openLayer(opacity, blur, mask, next() === 1 ? ops.slice(i, i += 20) : null);
+    } else if (op === 10) { // shadow: dx, dy, blur in points, color (clear = none)
       // The context's shadow is the spec's: cast by every fill, stroke, text and image, outside
       // the transform, part of save/restore, and `shadowBlur` is twice the Gaussian's sigma.
-      const dx = next(), dy = next(), blur = next(), color = next();
+      const dx = next() * unit, dy = next() * unit, blur = Math.max(0, next()) * unit, color = next();
       shadowOn = ((color >>> 0) & 255) !== 0;
+      shadowReach = shadowOn ? blur * 1.5 + Math.max(Math.abs(dx), Math.abs(dy)) : 0;
       ctx.shadowColor = shadowOn ? rgba(color) : 'transparent';
-      ctx.shadowOffsetX = dx * unit; ctx.shadowOffsetY = dy * unit;
-      ctx.shadowBlur = Math.max(0, blur) * unit;
+      ctx.shadowOffsetX = dx; ctx.shadowOffsetY = dy;
+      ctx.shadowBlur = blur;
     } else if (op === 11) { // blend: the mode's number (day_spec::BlendMode::wire)
       // The backdrop is this canvas's own pixels, and `destination-out` leaves them clear, so
       // the element behind shows through an erased hole. Part of save/restore.
       ctx.globalCompositeOperation = BLEND_MODES[next()] || 'source-over';
-    }
-    else if (op === 5) { const a = next(), b = next(), c = next(), d = next(), e = next(), f = next(); ctx.transform(a, b, c, d, e, f); }
+    } else if (op === 5) { const a = next(), b = next(), c = next(), d = next(), e = next(), f = next(); ctx.transform(a, b, c, d, e, f); }
     else if (op === 8 || op === 9) { // image: id, x, y, w, h, opacity (docs/images.md)
       // Every slot is read before the bitmap is looked up: this stream is variable-length, so a
       // branch that consumed fewer slots would desync every record after it. Op 9 is the same
@@ -4271,8 +4369,7 @@ function paint(ctx, ops, strs) {
       // A released bitmap draws nothing rather than a placeholder: a canvas re-records on every
       // tracked read, so a handle can be dropped between the record and this replay.
       if (b && b.bitmap && w > 0 && h > 0) {
-        const was = ctx.globalAlpha;
-        ctx.globalAlpha = was * Math.max(0, Math.min(1, alpha));
+        ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
         if (op === 8) ctx.drawImage(b.bitmap, x, y, w, h);
         else {
           // The region clamped to the bitmap with its mapping into the rect kept
@@ -4287,15 +4384,165 @@ function paint(ctx, ops, strs) {
               x + (x0 - sx) * kx, y + (y0 - sy) * ky, (x1 - x0) * kx, (y1 - y0) * ky);
           }
         }
-        ctx.globalAlpha = was;
+        ctx.globalAlpha = 1;
+      }
+    } else if (op === 12) { // tiled image: id, x, y, w, h, tile width, tile height
+      const id = next(), x = next(), y = next(), w = next(), h = next(), tw = next(), th = next();
+      const b = bitmaps.get(id);
+      if (b && b.bitmap && w > 0 && h > 0 && tw > 0 && th > 0) {
+        if (!b.pattern) b.pattern = ctx.createPattern(b.bitmap, 'repeat');
+        b.pattern.setTransform(new DOMMatrix([tw / b.bitmap.width, 0, 0, th / b.bitmap.height, x, y]));
+        ctx.fillStyle = b.pattern; ctx.fillRect(x, y, w, h);
       }
     }
   }
+  while (states.length) pop();
+  ctx.restore();
 }
 
-// `globalCompositeOperation` for each day_spec::BlendMode, in wire order; a number past the end
-// draws as Normal.
-const BLEND_MODES = ['source-over', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'lighter', 'destination-out'];
+// ---- layers (docs/canvas.md "Layers") ------------------------------------------------------
+
+// The canvases layers are drawn on, two kept for a moment for the next drawing: an animated layer
+// wants the same one every frame, and iOS counts every canvas a page made against one limit until
+// it collects them, so a canvas let go is emptied by hand. `readable` ones are read back
+// (`filterPixels`), which an engine is told when the context is made.
+const layerPool = [];
+let layerSweep = 0;
+function takeLayer(w, h, readable) {
+  const fits = (l) => l.readable === readable && l.ctx.canvas.width === w && l.ctx.canvas.height === h;
+  let at = layerPool.findIndex(fits);
+  if (at < 0) at = layerPool.findIndex((l) => l.readable === readable);
+  if (at >= 0) {
+    const { ctx } = layerPool.splice(at, 1)[0], c = ctx.canvas;
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } else ctx.clearRect(0, 0, w, h);
+    return ctx;
+  }
+  const c = Object.assign(document.createElement('canvas'), { width: w, height: h });
+  const ctx = c.getContext('2d', { willReadFrequently: readable });
+  if (ctx) ctx.__readable = readable;
+  return ctx;
+}
+function giveLayer(ctx) {
+  layerPool.push({ ctx, readable: ctx.__readable });
+  const drop = (keep) => { while (layerPool.length > keep) { const c = layerPool.shift().ctx.canvas; c.width = c.height = 0; } };
+  drop(2);
+  clearTimeout(layerSweep);
+  layerSweep = setTimeout(() => drop(0), 2000);
+}
+
+// Whether a 2D context filters what it draws. Safari's has no `filter`, and one that does may not
+// take the SVG filter a color matrix needs, so a pixel is sent through one and read back. A
+// browser that hands out false pixels (a privacy setting) cannot be asked, and is believed.
+let filtersWork = null;
+function contextFilters() {
+  if (filtersWork === null) {
+    filtersWork = false;
+    const make = () => Object.assign(document.createElement('canvas'), { width: 4, height: 4 }).getContext('2d', { willReadFrequently: true });
+    const from = make(), to = make();
+    if (from && to && 'filter' in to) {
+      const near = (ctx, want) => { const px = ctx.getImageData(1, 1, 1, 1).data; return want.every((v, k) => Math.abs(px[k] - v) < 24); };
+      from.fillStyle = '#ff0000'; from.fillRect(0, 0, 4, 4);
+      const honest = near(from, [255, 0, 0, 255]);
+      to.filter = filterText([0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], 0);
+      to.drawImage(from.canvas, 0, 0);
+      filtersWork = !honest || near(to, [0, 255, 0, 255]);
+    }
+  }
+  return filtersWork;
+}
+
+// A layer's color matrix and then its blur as a context's `filter`. A matrix has no CSS form, so it
+// is an SVG filter in the page. Eight take turns, each under a new name when its numbers change:
+// a drawing that turns the hue every frame then leaves nothing behind.
+const colorFilters = [];
+let colorFilterNames = 0;
+function filterText(matrix, sigma) {
+  let text = '';
+  if (matrix) {
+    const values = Array.from(matrix).join(' ');
+    let at = colorFilters.findIndex((f) => f.values === values);
+    if (at < 0) {
+      let f;
+      if (colorFilters.length < 8) {
+        const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.style.cssText = 'position:absolute;width:0;height:0;pointer-events:none';
+        const node = svg.appendChild(document.createElementNS(NS, 'filter'));
+        // Canvas colors are plain sRGB numbers, and an SVG filter works in linear light unless told.
+        node.setAttribute('color-interpolation-filters', 'sRGB');
+        for (const [k, v] of [['x', '0'], ['y', '0'], ['width', '100%'], ['height', '100%']]) node.setAttribute(k, v);
+        f = { node, step: node.appendChild(document.createElementNS(NS, 'feColorMatrix')) };
+        document.body.append(svg);
+      } else f = colorFilters.shift();
+      f.values = values;
+      f.step.setAttribute('values', values);
+      f.node.id = `day-canvas-colors-${++colorFilterNames}`;
+      at = colorFilters.push(f) - 1;
+    }
+    text = `url(#${colorFilters[at].node.id}) `;
+  }
+  return sigma > 0 ? `${text}blur(${sigma}px)` : text;
+}
+
+// The same, worked out here for a context without `filter`: the color matrix on straight-alpha
+// colors (day_spec::ColorMatrix::apply), then the blur (day_spec::blur_premultiplied).
+function filterPixels(ctx, matrix, sigma) {
+  const { width: w, height: h } = ctx.canvas;
+  const image = ctx.getImageData(0, 0, w, h), px = image.data;
+  if (matrix) {
+    const m = Array.from(matrix, (v, k) => (k % 5 === 4 ? v * 255 : v));
+    for (let k = 0; k < px.length; k += 4) {
+      const r = px[k], g = px[k + 1], b = px[k + 2], a = px[k + 3];
+      if (a === 0 && m[19] <= 0) continue;
+      px[k] = m[0] * r + m[1] * g + m[2] * b + m[3] * a + m[4];
+      px[k + 1] = m[5] * r + m[6] * g + m[7] * b + m[8] * a + m[9];
+      px[k + 2] = m[10] * r + m[11] * g + m[12] * b + m[13] * a + m[14];
+      px[k + 3] = m[15] * r + m[16] * g + m[17] * b + m[18] * a + m[19];
+    }
+  }
+  if (sigma > 0.05) {
+    for (let k = 0; k < px.length; k += 4) {
+      const a = px[k + 3] / 255;
+      if (a < 1) { px[k] *= a; px[k + 1] *= a; px[k + 2] *= a; }
+    }
+    blurPixels(px, w, h, sigma);
+    for (let k = 0; k < px.length; k += 4) {
+      const a = px[k + 3];
+      if (a > 0 && a < 255) { const f = 255 / a; px[k] *= f; px[k + 1] *= f; px[k + 2] *= f; }
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+// Three box passes along each axis of premultiplied pixels (day_spec::blur_premultiplied, whose
+// box widths these are), the edges fading into transparency.
+function blurPixels(px, w, h, sigma) {
+  let low = Math.floor(Math.sqrt(4 * sigma * sigma + 1));
+  if (low % 2 === 0) low = Math.max(low, 2) - 1;
+  const small = Math.round((12 * sigma * sigma - 3 * low * low - 12 * low - 9) / (-4 * low - 4));
+  const radii = [0, 1, 2].map((k) => (low >> 1) + (k < small ? 0 : 1)).filter((r) => r > 0);
+  const line = new Uint8Array(Math.max(w, h) * 4);
+  const pass = (start, step, len) => {
+    for (const r of radii) {
+      let any = false;
+      for (let k = 0, at = start; k < len * 4; k += 4, at += step) {
+        line[k] = px[at]; line[k + 1] = px[at + 1]; line[k + 2] = px[at + 2];
+        if ((line[k + 3] = px[at + 3]) !== 0) any = true;
+      }
+      if (!any) return; // nothing on this line to spread
+      const part = 1 / (2 * r + 1);
+      let s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+      for (let k = 0; k < Math.min(len, r + 1) * 4; k += 4) { s0 += line[k]; s1 += line[k + 1]; s2 += line[k + 2]; s3 += line[k + 3]; }
+      for (let k = 0, at = start; k < len; k++, at += step) {
+        px[at] = s0 * part; px[at + 1] = s1 * part; px[at + 2] = s2 * part; px[at + 3] = s3 * part;
+        if (k + r + 1 < len) { const n = (k + r + 1) * 4; s0 += line[n]; s1 += line[n + 1]; s2 += line[n + 2]; s3 += line[n + 3]; }
+        if (k >= r) { const n = (k - r) * 4; s0 -= line[n]; s1 -= line[n + 1]; s2 -= line[n + 2]; s3 -= line[n + 3]; }
+      }
+    }
+  };
+  for (let y = 0; y < h; y++) pass(y * w * 4, 4, w);
+  for (let x = 0; x < w; x++) pass(x * 4, w * 4, h);
+}
 
 // The color of a conic gradient `t` of a turn past its start (day_spec::ConicGradient::color_at):
 // linear between stops, channel by channel, flat before the first and after the last. `stops`

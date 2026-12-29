@@ -489,6 +489,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "day-canvas-apple"
+version = "0.8.8"
+dependencies = [
+ "day-spec",
+ "log",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "day-cli"
 version = "0.8.8"
 dependencies = [
@@ -1032,6 +1044,7 @@ dependencies = [
  "block2",
  "cc",
  "day-build",
+ "day-canvas-apple",
  "day-core",
  "day-localization",
  "day-localization-ui",
@@ -1148,6 +1161,7 @@ version = "0.8.8"
 dependencies = [
  "block2",
  "cc",
+ "day-canvas-apple",
  "day-core",
  "day-process",
  "day-reactive",

@@ -230,8 +230,8 @@ pub mod prelude {
     pub use day_spec::{RowAlign, ScrollPhase};
     // Text entry (docs/textfield.md): what a field collects and what its action key says.
     pub use day_spec::{
-        BlendMode, Border, ConicGradient, Corners, DrawOp, LinearGradient, Paint, RadialGradient,
-        Shadow, Shape, TextAnchor, TextVAlign, UnitPoint,
+        BlendMode, Border, ColorMatrix, ConicGradient, Corners, DrawOp, LayerStyle, LinearGradient,
+        Paint, RadialGradient, Shadow, Shape, TextAnchor, TextVAlign, UnitPoint,
     };
     pub use day_spec::{InputPurpose, SubmitLabel};
     // Canvas fonts and the platform font list (docs/fonts.md).

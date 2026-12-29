@@ -492,7 +492,8 @@ async fn run_step(
                 DriveOp::AssertNative(id, _)
                 | DriveOp::AssertFrame(id, _)
                 | DriveOp::AssertDisplayed(id, _)
-                | DriveOp::SamplePixel(id, ..) => Some(id),
+                | DriveOp::SamplePixel(id, ..)
+                | DriveOp::SamplePixels(id, ..) => Some(id),
                 _ => None,
             };
             if let (Some(id), Some(data)) = (checked, &reply.data) {
@@ -555,7 +556,9 @@ fn op_name(op: &DriveOp) -> String {
         DriveOp::AssertNative(id, _) => format!("assert_native {id}"),
         DriveOp::AssertFrame(id, _) => format!("assert_frame {id}"),
         DriveOp::AssertDisplayed(id, _) => format!("assert_displayed {id}"),
-        DriveOp::SamplePixel(id, ..) => format!("sample_pixel {id}"),
+        DriveOp::SamplePixel(id, ..) | DriveOp::SamplePixels(id, ..) => {
+            format!("sample_pixel {id}")
+        }
         DriveOp::AssertOpenedUrl(url) => format!("assert_opened_url {url}"),
         DriveOp::Activate(id, _) => format!("activate {id}"),
         DriveOp::Reorder(id, ..) => format!("reorder {id}"),
@@ -652,6 +655,19 @@ fn step_for(op: &DriveOp) -> Result<Step, Fail> {
         }),
         DriveOp::SamplePixel(id, x, y, color) => {
             json!({"op": "sample_pixel", "id": id, "x": x, "y": y, "color": color})
+        }
+        DriveOp::SamplePixels(id, points, tolerance) => {
+            let mut points = points
+                .iter()
+                .map(|(x, y, color)| json!({"x": x, "y": y, "color": color}));
+            let mut step = points
+                .next()
+                .ok_or_else(|| Fail(format!("sample_pixels {id}: no points")))?;
+            step["op"] = "sample_pixel".into();
+            step["id"] = id.as_str().into();
+            step["tolerance"] = (*tolerance).into();
+            step["more"] = points.collect();
+            step
         }
         DriveOp::AssertOpenedUrl(url) => json!({"op": "assert_opened_url", "url": url}),
         DriveOp::Activate(id, index) => json!({"op": "activate", "id": id, "index": index}),

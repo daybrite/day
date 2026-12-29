@@ -1,0 +1,29 @@
+[package]
+name = "day-canvas-apple"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Day's canvas on Apple platforms: one Core Graphics painter and one GPU painter for the UIKit and AppKit toolkits"
+repository.workspace = true
+license.workspace = true
+
+# The GPU painter's Swift half (docs/canvas.md "How Apple platforms draw"). `day build` compiles it
+# into the app; without it (a plain `cargo test`) everything is drawn with Core Graphics.
+[package.metadata.day.ios]
+swift = ["swift"]
+frameworks = ["CoreText"]
+
+[package.metadata.day.macos]
+swift = ["swift"]
+frameworks = ["CoreText"]
+
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+log = { workspace = true }
+day-spec = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, features = ["NSAttributedString", "NSDictionary", "NSString", "NSValue"] }
+objc2-core-foundation = { workspace = true, default-features = true, features = ["CFCGTypes"] }
+objc2-core-graphics = { workspace = true, features = ["CGBitmapContext", "CGColor", "CGColorSpace", "CGContext", "CGGradient", "CGImage", "CGPath"] }
+
+[lints]
+workspace = true

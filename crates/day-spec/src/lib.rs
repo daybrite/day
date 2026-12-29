@@ -21,6 +21,11 @@ pub use controls::datetime::{DayDate, DayTime, now_epoch_millis, now_epoch_secs}
 
 pub mod applications;
 pub mod capture;
+mod draw;
+pub use draw::{
+    ColorMatrix, ImageTile, LayerStyle, Visibility, blur_premultiplied, full_turn, may_hold_emoji,
+    one_line, stays_inside, visible as visible_ops,
+};
 pub mod ink;
 mod metrics;
 pub use metrics::{
@@ -6485,11 +6490,23 @@ pub enum BlendMode {
     /// there so whatever is behind the canvas shows through: a hole punched in a ticket. The
     /// new drawing's color is ignored.
     Erase,
+    /// Brightens the old by the new: glare, burnt-out highlights.
+    ColorDodge,
+    /// Darkens the old by the new: scorched edges.
+    ColorBurn,
+    /// Overlay with the two swapped: the new color decides whether to multiply or screen.
+    HardLight,
+    /// A gentler hard light, as a diffuse lamp in the new color would give.
+    SoftLight,
+    /// The distance between the colors, per channel: identical colors come out black.
+    Difference,
+    /// Difference with less contrast.
+    Exclusion,
 }
 
 impl BlendMode {
     /// Every mode, in wire order.
-    pub const ALL: [BlendMode; 8] = [
+    pub const ALL: [BlendMode; 14] = [
         BlendMode::Normal,
         BlendMode::Multiply,
         BlendMode::Screen,
@@ -6498,6 +6515,12 @@ impl BlendMode {
         BlendMode::Lighten,
         BlendMode::Add,
         BlendMode::Erase,
+        BlendMode::ColorDodge,
+        BlendMode::ColorBurn,
+        BlendMode::HardLight,
+        BlendMode::SoftLight,
+        BlendMode::Difference,
+        BlendMode::Exclusion,
     ];
 
     /// The mode as its wire number (slot `a` of [`OpCode::SetBlend`]): the position in
@@ -6591,7 +6614,11 @@ impl std::ops::BitOr for Corners {
 /// A scatter plot is the case this exists for. Drawn as individual ops, fifty thousand points are
 /// fifty thousand `DrawOp`s, rebuilt, compared and cloned on every frame that re-records, before
 /// a backend draws anything. As one `Stamp` they are one op and a flat array of coordinates, and
-/// a backend can put every copy into one path and hand the rasterizer a single fill.
+/// a backend builds the template once and draws it that many times.
+///
+/// The result is the one drawing each copy on its own would give: a gradient fits each copy,
+/// and where translucent copies overlap they add up. A backend may join copies into one path
+/// only where the picture cannot tell, which an opaque ink allows.
 ///
 /// Every copy shares the shape, the size and the paint. Varying any of those means more than one
 /// stamp: group by what varies, which for a chart is usually the series color.
@@ -6843,7 +6870,10 @@ pub enum DrawOp {
         opacity: f64,
         source: Option<Rect>,
     },
-    /// Intersect the clip with `shape`; everything drawn afterwards is confined to it.
+    /// Cover a rectangle with copies of an image (docs/images.md "Tiling"): [`ImageTile`].
+    Tile(ImageTile),
+    /// Intersect the clip with `shape`; everything drawn afterwards is confined to it. A shape
+    /// that is only a line has no inside, and [`Shape::as_clip`] is what a painter clips to.
     ///
     /// Scoped by [`DrawOp::Save`]/[`DrawOp::Restore`], which is the only way to widen a clip
     /// again; every native 2-D context works this way, so there is no "unclip".
@@ -6859,6 +6889,14 @@ pub enum DrawOp {
     /// (docs/canvas.md "Blend modes"). Graphics state, scoped by [`DrawOp::Save`] and
     /// [`DrawOp::Restore`] like the clip and the shadow.
     Blend(BlendMode),
+    /// Draw everything up to the matching [`DrawOp::Restore`] into a layer of its own, then the
+    /// layer onto the canvas as one picture (docs/canvas.md "Layers"), as its [`LayerStyle`]
+    /// says and under the clip, shadow and blend mode in force here. Inside, drawing starts with
+    /// no shadow and in the normal mode, and blends only with the layer.
+    ///
+    /// Counts as a [`DrawOp::Save`]: the same `Restore` ends the layer and puts the graphics
+    /// state back. Boxed for the reason [`DrawOp::Stamp`] is.
+    Layer(Box<LayerStyle>),
     /// Push the current transform, clip, shadow and blend mode (§11, shapes). Backends map to
     /// save/restore of the native 2-D context; `Concat` multiplies an affine onto the CTM (shape
     /// rotate/scale/offset).
@@ -10204,6 +10242,13 @@ pub trait Toolkit: Sized + 'static {
     }
     fn replay(&mut self, _h: &Self::Handle, _ops: &[DrawOp], _size: Size) {}
 
+    /// [`replay`](Toolkit::replay) with the list in a form that can be kept without copying it,
+    /// which is what the runtime calls. For a toolkit whose canvas draws later than the replay:
+    /// an animated drawing of a few thousand operations is a megabyte to copy for each frame.
+    fn replay_shared(&mut self, h: &Self::Handle, ops: &std::rc::Rc<Vec<DrawOp>>, size: Size) {
+        self.replay(h, ops, size);
+    }
+
     /// Every family this toolkit can draw canvas text in, with the faces each ships
     /// (docs/fonts.md; probe [`Cap::FontList`]). Default: none. `day::font_families` calls
     /// this once per process and caches the answer: enumeration is slow on every platform
@@ -11547,8 +11592,8 @@ pub enum OpCode {
     FillEllipse = 3,
     /// Stroke an ellipse (g=width).
     StrokeEllipse = 4,
-    /// Stroke an arc (e=start°, f=sweep°, g=width). `Fill(Shape::Arc)` also encodes as
-    /// this with width 0, the known asymmetry; see [`encode_ops`].
+    /// Stroke an arc of the rect's inscribed ellipse (e=start°, f=sweep°, g=width). A filled
+    /// arc travels as [`OpCode::FillPath`].
     StrokeArc = 5,
     /// Line a,b → c,d (g=width).
     Line = 6,
@@ -11643,16 +11688,28 @@ pub enum OpCode {
     /// The offset and blur are not transformed by [`OpCode::Concat`].
     SetShadow = 24,
     /// Set the blend mode for every drawing record that follows: `a` = [`BlendMode::wire`]
-    /// (0 normal, 1 multiply, 2 screen, 3 overlay, 4 darken, 5 lighten, 6 add, 7 erase).
+    /// (0 normal, 1 multiply, 2 screen, 3 overlay, 4 darken, 5 lighten, 6 add, 7 erase,
+    /// 8 color dodge, 9 color burn, 10 hard light, 11 soft light, 12 difference, 13 exclusion).
     /// Graphics state, scoped by save and restore exactly as [`OpCode::SetShadow`] is. A decoder
     /// that meets a number it does not know draws with the normal mode.
     SetBlend = 25,
+    /// Begin a layer, which the [`OpCode::Restore`] that matches it ends ([`DrawOp::Layer`]):
+    /// a=opacity, b=blur in points (the measure of [`OpCode::SetShadow`]'s), c=1 when the layer
+    /// is a mask, d=1 when it has a color matrix. The twenty numbers of the [`ColorMatrix`] ride
+    /// the texts channel, space-separated; the entry is empty when there is none.
+    ///
+    /// Counts as a [`OpCode::Save`]. A decoder draws the layer with the clip, shadow and blend
+    /// mode in force at this record, and starts the layer itself with no shadow and mode 0.
+    Layer = 26,
+    /// Cover the rect a..d with copies of the bitmap `e` ([`BitmapId`]), each `f` by `g` points,
+    /// the first at the rect's origin ([`DrawOp::Tile`]).
+    Tile = 27,
 }
 
 impl OpCode {
     /// Every code, in wire order. The density test iterates this so a new variant that
     /// forgets to join fails loudly.
-    pub const ALL: [OpCode; 26] = [
+    pub const ALL: [OpCode; 28] = [
         OpCode::FillRect,
         OpCode::StrokeRect,
         OpCode::FillRrect,
@@ -11679,6 +11736,8 @@ impl OpCode {
         OpCode::ImageSource,
         OpCode::SetShadow,
         OpCode::SetBlend,
+        OpCode::Layer,
+        OpCode::Tile,
     ];
 
     /// The code back from a wire number (a decoder-side aid and the round-trip test's
@@ -11698,10 +11757,7 @@ impl OpCode {
 /// The kind slot carries an [`OpCode`]; its doc comments are the per-slot contract.
 ///
 /// Transports join `texts` with the unit separator U+001F (one entry per text-carrying
-/// record, in order), so text payloads must not contain U+001F. Known asymmetry:
-/// `Fill(Shape::Arc)` encodes as [`OpCode::StrokeArc`] with width 0. Filled arcs render
-/// only on the direct-replay backends (AppKit/UIKit); use a polygon fan if a filled arc
-/// must be portable.
+/// record, in order), so text payloads must not contain U+001F.
 /// Serialize a path for the `texts` side-channel: one space-separated token per segment,
 /// `M x y` / `L x y` / `Q cx cy x y` / `C c1x c1y c2x c2y x y` / `Z`.
 ///
@@ -12089,6 +12145,12 @@ fn encode_ops_into(ops: &[DrawOp], mut geometry: Option<&mut Vec<f64>>) -> (Vec<
                 col,
                 nums,
             ),
+            // A filled arc is the region between the curve and its chord, which no context has a
+            // record for: it goes over as the path that draws it.
+            Shape::Arc { .. } if !stroke => {
+                let path = Shape::Path(shape.to_path());
+                shape_record(stroke, &path, w, col, nums, texts, geometry);
+            }
             Shape::Arc { rect, start, sweep } => push(
                 OpCode::StrokeArc,
                 rect.origin.x,
@@ -12311,6 +12373,13 @@ fn encode_ops_into(ops: &[DrawOp], mut geometry: Option<&mut Vec<f64>>) -> (Vec<
                 );
             }
             DrawOp::Clip(shape) => {
+                let shape = shape.as_clip();
+                // There is no record for an arc with an inside: the path of its segment.
+                let shape = match shape.as_ref() {
+                    Shape::Arc { .. } => std::borrow::Cow::Owned(Shape::Path(shape.to_path())),
+                    _ => shape,
+                };
+                let shape = shape.as_ref();
                 // One record for every clip shape, with the shape kind in slot f and the
                 // geometry in a..e; a path or polygon puts its points on the texts channel.
                 // Encoding clips as a variant of `shape_record` instead would need a third
@@ -12362,9 +12431,8 @@ fn encode_ops_into(ops: &[DrawOp], mut geometry: Option<&mut Vec<f64>>) -> (Vec<
                         );
                         (4.0, [geometry_key(shape), offset, count, 0.0], 0.0, None)
                     }
-                    // A clip to a line or an arc has no interior to clip to. Clipping to an
-                    // empty region would blank everything after it, so clip to the shape's
-                    // bounds instead: wrong in the same direction as no clip at all.
+                    // Neither gets here: `as_clip` and the lines above made them a rectangle
+                    // and a path.
                     Shape::Line(..) | Shape::Arc { .. } => {
                         let r = shape.bounds();
                         (
@@ -12493,6 +12561,37 @@ fn encode_ops_into(ops: &[DrawOp], mut geometry: Option<&mut Vec<f64>>) -> (Vec<
                 Color::CLEAR,
                 &mut nums,
             ),
+            DrawOp::Tile(t) => push(
+                OpCode::Tile,
+                t.rect.origin.x,
+                t.rect.origin.y,
+                t.rect.size.width,
+                t.rect.size.height,
+                t.image.0 as f64,
+                t.tile.width,
+                t.tile.height,
+                Color::CLEAR,
+                &mut nums,
+            ),
+            DrawOp::Layer(style) => {
+                push(
+                    OpCode::Layer,
+                    style.opacity.clamp(0.0, 1.0),
+                    style.blur.max(0.0),
+                    f64::from(u8::from(style.mask)),
+                    f64::from(u8::from(style.colors.is_some())),
+                    0.0,
+                    0.0,
+                    0.0,
+                    Color::CLEAR,
+                    &mut nums,
+                );
+                texts.push(
+                    style
+                        .colors
+                        .map_or_default(|m| m.0.map(|v| v.to_string()).join(" ")),
+                );
+            }
             DrawOp::Save => push(
                 OpCode::Save,
                 0.0,
@@ -12838,6 +12937,24 @@ mod encode_ops_tests {
         assert_eq!(OpCode::from_wire(0.5), None);
     }
 
+    /// An arc has no clip record of its own: it goes over as the path that filling it draws. A
+    /// line, with no inside to clip to, is its bounds.
+    #[test]
+    fn a_clip_to_an_arc_is_its_segment_and_to_a_line_its_box() {
+        let arc = Shape::Arc {
+            rect: Rect::new(1.0, 2.0, 30.0, 40.0),
+            start: Angle::ZERO,
+            sweep: Angle::QUARTER,
+        };
+        let line = Shape::Line(Point::new(9.0, 1.0), Point::new(3.0, 5.0));
+        let (nums, texts) = encode_ops(&[DrawOp::Clip(arc.clone()), DrawOp::Clip(line)]);
+        let (path, clip) = (arc.to_path(), f64::from(OpCode::Clip as i32));
+        assert_eq!((nums[0], nums[6]), (clip, 3.0));
+        assert_eq!(texts, [encode_path(&path)]);
+        assert_eq!(nums[1], geometry_key(&Shape::Path(path)));
+        assert_eq!(nums[9..16], [clip, 3.0, 1.0, 6.0, 4.0, 0.0, 0.0]);
+    }
+
     /// Reference decode of a display list covering every op arm: the record stream must be
     /// whole 9-slot records of known codes, and the texts channel must carry exactly one
     /// entry per text-carrying record, in order: the contract every shim decoder assumes.
@@ -12858,7 +12975,7 @@ mod encode_ops_tests {
             ),
             DrawOp::Fill(Shape::RoundedRect(r, 5.0), Paint::Solid(red.into())),
             DrawOp::Fill(Shape::Ellipse(r), Paint::Solid(red.into())),
-            // The documented asymmetry: a filled arc encodes as StrokeArc with width 0.
+            // A filled arc travels as the path of its segment.
             DrawOp::Fill(
                 Shape::Arc {
                     rect: r,
@@ -12936,6 +13053,19 @@ mod encode_ops_tests {
                 opacity: 1.0,
                 source: Some(Rect::new(16.0, 32.0, 8.0, 8.0)),
             },
+            DrawOp::Tile(ImageTile {
+                image: BitmapId(7),
+                rect: r,
+                tile: Size::new(16.0, 8.0),
+            }),
+            DrawOp::Layer(Box::new(LayerStyle::opacity(0.25))),
+            DrawOp::Layer(Box::new(LayerStyle {
+                blur: 6.0,
+                colors: Some(ColorMatrix::INVERT),
+                ..LayerStyle::mask()
+            })),
+            DrawOp::Restore,
+            DrawOp::Restore,
         ];
         let (nums, texts) = encode_ops(&ops);
         assert_eq!(nums.len() % 9, 0, "partial record on the wire");
@@ -12954,7 +13084,8 @@ mod encode_ops_tests {
                 | OpCode::FillPath
                 | OpCode::StrokePath
                 | OpCode::StrokeStyle
-                | OpCode::SetFont => 1,
+                | OpCode::SetFont
+                | OpCode::Layer => 1,
                 // Clip carries a payload only for its path (3) / polygon (4) sub-kinds.
                 OpCode::Clip => usize::from(rec[6] == 3.0 || rec[6] == 4.0),
                 _ => 0,
@@ -12976,7 +13107,7 @@ mod encode_ops_tests {
                 StrokeRect,
                 FillRrect,
                 FillEllipse,
-                StrokeArc, // the filled arc's stroke encoding…
+                FillPath, // the filled arc
                 Line,
                 FillPolygon,
                 SetGradient, // gradient precedes its shape record
@@ -12992,6 +13123,11 @@ mod encode_ops_tests {
                 Image,
                 ImageSource, // a region precedes its image record; a whole-image draw has none
                 Image,
+                Tile,
+                Layer,
+                Layer,
+                Restore,
+                Restore,
             ]
         };
         assert_eq!(decoded, expected);
@@ -13015,16 +13151,21 @@ mod encode_ops_tests {
             .expect("SetFont record");
         assert_eq!(&font_rec[1..3], &[700.0, 1.0]);
         assert_eq!(texts.iter().filter(|t| *t == "Day Sans").count(), 1);
-        // …with width 0, per the documented asymmetry.
-        let arc = nums
-            .chunks(9)
-            .find(|r| r[0] == f64::from(OpCode::StrokeArc as i32));
-        assert_eq!(arc.map(|r| r[7]), Some(0.0));
+        let records = |code: OpCode| {
+            nums.chunks(9)
+                .filter(move |r| r[0] == f64::from(code as i32))
+        };
+        let tile = records(OpCode::Tile).next().expect("Tile record");
+        assert_eq!(&tile[1..8], &[1.0, 2.0, 3.0, 4.0, 7.0, 16.0, 8.0]);
+        // Opacity, blur, whether it is a mask, whether a matrix follows on the texts channel.
+        let layers: Vec<&[f64]> = records(OpCode::Layer).map(|r| &r[1..5]).collect();
+        assert_eq!(layers, [&[0.25, 0.0, 0.0, 0.0], &[1.0, 6.0, 1.0, 1.0]]);
+        let matrix = texts.last().expect("the layer's matrix");
+        let matrix: Vec<f64> = matrix.split(' ').filter_map(|v| v.parse().ok()).collect();
+        assert_eq!(matrix, ColorMatrix::INVERT.0);
         // A gradient-filled shape's color slot is opaque white, never clear (Skia decoders
         // modulate the shader by it).
-        let path_rec = nums
-            .chunks(9)
-            .find(|r| r[0] == f64::from(OpCode::FillPath as i32));
+        let path_rec = records(OpCode::FillPath).next_back();
         assert_eq!(
             path_rec.map(|r| r[8] as u32),
             Some(0xFFFF_FFFF),

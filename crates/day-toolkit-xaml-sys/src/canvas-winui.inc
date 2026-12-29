@@ -134,54 +134,350 @@ static WCT::CanvasTextLayout canvas_text(WC::CanvasDevice const& device, std::st
     return WCT::CanvasTextLayout(device, hs(text.c_str()), format, 0, 0);
 }
 
-static WCG::CanvasGeometry canvas_path(WC::CanvasDevice const& device, GeoData const& data) {
-    WCG::CanvasPathBuilder builder(device);
-    builder.SetFilledRegionDetermination(data.rule == 1 ? WCG::CanvasFilledRegionDetermination::Alternate
-                                                       : WCG::CanvasFilledRegionDetermination::Winding);
-    for (auto const& figure : data.figs) {
-        builder.BeginFigure(WFN::float2{figure.x, figure.y});
-        for (auto const& seg : figure.segs) {
-            if (seg.op == 'L') builder.AddLine(WFN::float2{seg.v[0], seg.v[1]});
-            else if (seg.op == 'Q') builder.AddQuadraticBezier({seg.v[0], seg.v[1]}, {seg.v[2], seg.v[3]});
-            else builder.AddCubicBezier({seg.v[0], seg.v[1]}, {seg.v[2], seg.v[3]}, {seg.v[4], seg.v[5]});
-        }
-        builder.EndFigure(figure.closed ? WCG::CanvasFigureLoop::Closed : WCG::CanvasFigureLoop::Open);
+// ---- what a drawing keeps between paints ----
+
+/// Native objects by content, forgetting the ones no drawing asks for any more: two generations
+/// of a bounded weight each. A hit moves its entry to the young one; when that is full it becomes
+/// the old one, and what was still in the old one goes. An animation whose shapes all change
+/// therefore costs a bounded amount of memory, and a drawing larger than the bound loses its
+/// oldest entries instead of all of them.
+template <class K, class V> struct CanvasCache {
+    struct Slot { V value; size_t weight; };
+    std::unordered_map<K, Slot> young, old;
+    size_t limit, held = 0;
+    explicit CanvasCache(size_t most) : limit(most) {}
+    void put(K const& key, V value, size_t weight) {
+        if (held + weight > limit && !young.empty()) { old = std::move(young); young = {}; held = 0; }
+        held += weight;
+        young.insert_or_assign(key, Slot{std::move(value), weight});
     }
-    return WCG::CanvasGeometry::CreatePath(builder);
+    /// The value, or a null one.
+    V get(K const& key) {
+        if (auto hit = young.find(key); hit != young.end()) return hit->second.value;
+        auto hit = old.find(key);
+        if (hit == old.end()) return V{nullptr};
+        Slot slot = std::move(hit->second);
+        old.erase(hit);
+        V value = slot.value;
+        put(key, std::move(slot.value), slot.weight);
+        return value;
+    }
+    void clear() { young.clear(); old.clear(); held = 0; }
+};
+
+/// One laid-out line of text, with the box its anchor is measured from.
+struct CanvasLine { WCT::CanvasTextLayout layout{nullptr}; float width = 0, height = 0, baseline = 0; };
+
+/// The caches every canvas shares, emptied when the device they were built on is replaced.
+struct CanvasShared {
+    WC::CanvasDevice device{nullptr};
+    // Weighed in coordinates: a chart's one long line counts for as much as many small shapes.
+    CanvasCache<uint64_t, WCG::CanvasGeometry> figures{1 << 19};
+    CanvasCache<std::string, WCB::ICanvasBrush> gradients{1 << 10};
+    CanvasCache<std::string, std::shared_ptr<CanvasLine>> lines{1 << 12};
+};
+static CanvasShared& canvas_shared(WC::CanvasDevice const& device) {
+    static CanvasShared shared;
+    if (shared.device != device) {
+        shared.figures.clear(); shared.gradients.clear(); shared.lines.clear();
+        shared.device = device;
+    }
+    return shared;
 }
 
-static GeoData canvas_polygon(std::string const& text) {
-    GeoData data; data.rule = 0; data.figs.emplace_back();
-    auto& f = data.figs.back(); f.closed = true;
-    const char* pos = text.data(); const char* end = pos + text.size();
-    bool first = true;
-    while (pos < end) {
-        while (pos < end && (*pos == ' ' || *pos == ',')) ++pos;
-        float x = 0, y = 0;
-        auto a = std::from_chars(pos, end, x); if (a.ec != std::errc()) break; pos = a.ptr;
-        while (pos < end && (*pos == ' ' || *pos == ',')) ++pos;
-        auto b = std::from_chars(pos, end, y); if (b.ec != std::errc()) break; pos = b.ptr;
-        if (first) { f.x = x; f.y = y; first = false; }
-        else f.segs.push_back({'L', {x, y}});
+// ---- the display list, decoded once when it arrives ----
+
+enum class CanvasOp : uint8_t { Fill, Stroke, Text, Image, Tile, Save, Restore, Concat, Clip, Shadow, Blend, Layer };
+enum class CanvasShape : uint8_t { Rect, RoundRect, Ellipse, Line, Arc, Figure };
+
+/// One operation. `v` holds its numbers: a rectangle as x, y, width, height (never negative),
+/// then the corner radius or the arc's start and sweep; a line's two ends; a transform; an
+/// image's or a tile's rectangle, then the opacity or the tile's size. The indices name what the
+/// record refers to in its list, -1 for nothing.
+struct CanvasRecord {
+    CanvasOp op{}; CanvasShape shape = CanvasShape::Rect;
+    int mode = 0;                                      // the blend mode; a text's anchor
+    float v[6]{};
+    float width = 0;                                   // of a stroke; the size of a text
+    WUI::Color color{};
+    int item = -1;                                     // a figure, text run, image region or layer
+    int gradient = -1, pen = -1, stamp = -1;
+    bool dashed = false;
+    uint64_t bitmap = 0;
+};
+/// A path or polygon, as its place in the geometry channel, and the native geometry once drawn.
+struct CanvasFigure {
+    size_t at = 0, count = 0; bool polygon = false; int rule = 0; uint64_t key = 0;
+    WF::Rect box{};                                    // what a gradient's unit points measure
+    WCG::CanvasGeometry geometry{nullptr};
+};
+struct CanvasGradient {
+    int kind = 0; float v[4]{}; std::vector<WCB::CanvasGradientStop> stops; std::string key;
+    WCB::ICanvasBrush brush{nullptr};
+};
+struct CanvasRun { std::string text, family; int weight = 0; bool italic = false; std::shared_ptr<CanvasLine> line; };
+struct CanvasCopies { size_t first = 0, count = 0; };
+struct CanvasLayerStyle {
+    float opacity = 1, blur = 0; bool mask = false, recolors = false, adds_alpha = false;
+    // Something drawn straight into the layer blends with what the layer holds already.
+    bool reads_back = false;
+    WCE::Matrix5x4 matrix{};
+};
+
+/// Whether a mode needs the picture behind it as an input, which no Direct2D target gives while
+/// it is drawn to. Add and Erase are done by the target itself.
+static bool canvas_reads_back(int mode) { return mode >= 1 && mode <= 13 && mode != 6 && mode != 7; }
+
+/// Every number in a list separated by spaces.
+static void canvas_numbers(std::string_view text, std::vector<float>& out) {
+    const char* at = text.data(); const char* end = at + text.size();
+    while (at < end) {
+        if (*at == ' ') { ++at; continue; }
+        float value = 0;
+        auto parsed = std::from_chars(at, end, value);
+        if (parsed.ec != std::errc()) break;
+        out.push_back(value); at = parsed.ptr;
     }
-    return data;
 }
 
 struct CanvasDisplayList {
-    std::vector<double> nums;
-    std::vector<std::string> texts;
-    void assign(const double* values, int count, const char* joined) {
-        nums.assign(values, values + count); texts.clear();
-        std::string all = joined ? joined : "";
-        size_t start = 0;
-        do {
-            size_t next = all.find('\x1f', start);
-            texts.push_back(all.substr(start, next == std::string::npos ? next : next - start));
-            if (next == std::string::npos) break;
-            start = next + 1;
-        } while (true);
+    std::vector<CanvasRecord> records;
+    std::vector<double> points;                        // the geometry channel
+    std::vector<CanvasFigure> figures;
+    std::vector<CanvasGradient> gradients;
+    std::vector<WCG::CanvasStrokeStyle> pens;
+    std::vector<CanvasRun> runs;
+    std::vector<WF::Rect> regions;
+    std::vector<CanvasCopies> stamps;
+    std::vector<WFN::float2> places;
+    std::vector<CanvasLayerStyle> layers;
+    bool reads_back = false;                           // as `CanvasLayerStyle::reads_back`, for the canvas
+    WC::CanvasDevice device{nullptr};
+
+    /// The channels of `day_spec::encode_ops_with_geometry`.
+    void assign(const double* nums, int count, const char* joined, const double* geometry, int geometry_count);
+    /// Ready for painting on `on`: native objects made for a device that was lost are dropped.
+    void prepare(WC::CanvasDevice const& on) {
+        if (device == on) return;
+        for (auto& figure : figures) figure.geometry = nullptr;
+        for (auto& gradient : gradients) gradient.brush = nullptr;
+        for (auto& run : runs) run.line = nullptr;
+        device = on;
     }
 };
+
+void CanvasDisplayList::assign(const double* nums, int count, const char* joined, const double* geometry, int geometry_count) {
+    records.clear(); figures.clear(); gradients.clear(); pens.clear(); runs.clear(); regions.clear();
+    stamps.clear(); places.clear(); layers.clear(); reads_back = false;
+    points.assign(geometry, geometry + geometry_count);
+    records.reserve(size_t(count) / 9);
+    // The texts are positional: every record that has one takes the next.
+    std::string_view rest = joined ? joined : "";
+    auto text = [&rest] {
+        const size_t end = rest.find('\x1f');
+        auto entry = rest.substr(0, end);
+        rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 1);
+        return entry;
+    };
+    // What the prefix records have said about the next drawing record.
+    struct Pen { bool set = false; int cap = 0, join = 0; float miter = 10, phase = 0; std::vector<float> dash; } pen;
+    int gradient = -1, stamp = -1, region = -1, weight = 0; bool italic = false; std::string family;
+    // The last pen made, for the runs of equal strokes a drawing is full of.
+    Pen made; float made_width = 0;
+    // Which layer each open save belongs to, and the layers around the current record.
+    std::vector<bool> opens_layer; std::vector<int> around;
+    auto figure = [&](double const* p, bool polygon, int rule) {
+        const double first = p[2], amount = p[3];
+        CanvasFigure f; f.polygon = polygon; f.rule = rule;
+        std::memcpy(&f.key, p + 1, sizeof f.key);
+        if (first >= 0 && amount > 0 && first + amount <= double(points.size())) { f.at = size_t(first); f.count = size_t(amount); }
+        double x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool any = false;
+        for (size_t i = f.at, end = f.at + f.count; i < end;) {
+            const int code = polygon ? 1 : int(points[i++]);
+            for (int pair = code == 4 ? 0 : code == 3 ? 3 : code == 2 ? 2 : 1; pair > 0 && i + 1 < end; --pair, i += 2) {
+                const double x = points[i], y = points[i + 1];
+                if (!any) { x0 = x1 = x; y0 = y1 = y; any = true; }
+                x0 = (std::min)(x0, x); x1 = (std::max)(x1, x); y0 = (std::min)(y0, y); y1 = (std::max)(y1, y);
+            }
+            if (polygon && i + 1 >= end) break;
+        }
+        f.box = {float(x0), float(y0), float(x1 - x0), float(y1 - y0)};
+        figures.push_back(std::move(f));
+        return int(figures.size()) - 1;
+    };
+    // A rectangle measured from its far corner is the same rectangle.
+    auto rectangle = [](CanvasRecord& r, double const* p) {
+        const double w = p[3], h = p[4];
+        r.v[0] = float(w < 0 ? p[1] + w : p[1]); r.v[1] = float(h < 0 ? p[2] + h : p[2]);
+        r.v[2] = float(std::abs(w)); r.v[3] = float(std::abs(h));
+    };
+    for (int i = 0; i + 8 < count; i += 9) {
+        const double* p = nums + i;
+        const int kind = int(p[0]);
+        CanvasRecord r;
+        switch (kind) {
+        case 14: {
+            CanvasGradient g; g.kind = int(p[6]);
+            for (int k = 0; k < 4; ++k) g.v[k] = float(p[1 + k]);
+            auto stops = text();
+            const char* at = stops.data(); const char* end = at + stops.size();
+            while (at < end) {
+                if (*at == ' ') { ++at; continue; }
+                float offset = 0; unsigned bits = 0;
+                auto x = std::from_chars(at, end, offset); if (x.ec != std::errc() || x.ptr == end) break;
+                auto y = std::from_chars(x.ptr + 1, end, bits, 16); if (y.ec != std::errc()) break;
+                g.stops.push_back({offset, color_argb(bits)}); at = y.ptr;
+            }
+            std::stable_sort(g.stops.begin(), g.stops.end(), [](auto const& x, auto const& y) { return x.Position < y.Position; });
+            gradient = -1;
+            if (g.stops.size() >= 2) {
+                g.key = char('0' + g.kind); g.key += stops;
+                gradient = int(gradients.size()); gradients.push_back(std::move(g));
+            }
+            continue;
+        }
+        case 18:
+            pen = {true, int(p[1]), int(p[2]), float(p[3]), float(p[4]), {}};
+            canvas_numbers(text(), pen.dash);
+            // A pattern of odd length runs twice, dashes and gaps trading places, before it repeats.
+            if (pen.dash.size() % 2) { auto once = pen.dash; pen.dash.insert(pen.dash.end(), once.begin(), once.end()); }
+            continue;
+        case 19: weight = int(p[1]); italic = p[2] != 0; family = text(); continue;
+        case 20: stamp = int(stamps.size()); stamps.push_back({places.size(), size_t((std::max)(p[1], 0.0))}); continue;
+        case 21:
+            if (stamp >= 0)
+                for (int k = 0; k < 4 && places.size() < stamps[stamp].first + stamps[stamp].count; ++k)
+                    places.push_back({float(p[1 + k * 2]), float(p[2 + k * 2])});
+            continue;
+        case 23: region = int(regions.size()); regions.push_back({float(p[1]), float(p[2]), float(p[3]), float(p[4])}); continue;
+        case 8: r.op = CanvasOp::Save; opens_layer.push_back(false); records.push_back(r); continue;
+        case 9:
+            if (opens_layer.empty()) continue;
+            if (opens_layer.back()) around.pop_back();
+            opens_layer.pop_back();
+            r.op = CanvasOp::Restore; records.push_back(r); continue;
+        case 26: {
+            CanvasLayerStyle style;
+            style.opacity = std::clamp(float(p[1]), 0.0f, 1.0f); style.blur = (std::max)(float(p[2]), 0.0f); style.mask = p[3] != 0;
+            std::vector<float> m; canvas_numbers(text(), m);
+            if (p[4] != 0 && m.size() == 20) {
+                // Day writes a row per output channel, Direct2D one per input.
+                float turned[20]; static_assert(sizeof turned == sizeof style.matrix);
+                for (int in = 0; in < 5; ++in) for (int out = 0; out < 4; ++out) turned[in * 4 + out] = m[out * 5 + in];
+                std::memcpy(&style.matrix, turned, sizeof turned);
+                style.recolors = true; style.adds_alpha = m[19] > 0;
+            }
+            r.op = CanvasOp::Layer; r.item = int(layers.size());
+            opens_layer.push_back(true); around.push_back(r.item);
+            layers.push_back(style); records.push_back(r); continue;
+        }
+        case 10: r.op = CanvasOp::Concat; for (int k = 0; k < 6; ++k) r.v[k] = float(p[1 + k]); records.push_back(r); continue;
+        // Graphics state, like the clip: a transparent color is no shadow, and a mode this
+        // decoder does not know draws as Normal.
+        case 24:
+            r.op = CanvasOp::Shadow; r.color = color_argb(static_cast<unsigned>(p[8]));
+            r.v[0] = float(p[1]); r.v[1] = float(p[2]); r.v[2] = (std::max)(float(p[3]), 0.0f); records.push_back(r); continue;
+        case 25:
+            r.op = CanvasOp::Blend; r.mode = int(p[1]); if (r.mode < 0 || r.mode > 13) r.mode = 0;
+            if (canvas_reads_back(r.mode)) (around.empty() ? reads_back : layers[around.back()].reads_back) = true;
+            records.push_back(r); continue;
+        default: break;
+        }
+        bool draws = true;
+        r.color = color_argb(static_cast<unsigned>(p[8]));
+        r.gradient = gradient; r.stamp = stamp;
+        const int shape = kind == 17 ? (int(p[6]) == 1 ? 2 : int(p[6]) == 2 ? 3 : int(p[6]) == 3 ? 15 : int(p[6]) == 4 ? 11 : 0) : kind;
+        switch (shape) {
+        case 0: case 1: rectangle(r, p); r.op = shape == 1 ? CanvasOp::Stroke : CanvasOp::Fill; break;
+        case 2: case 13: r.shape = CanvasShape::RoundRect; rectangle(r, p);
+            // Direct2D limits a corner's two radii separately, which makes an ellipse of a radius
+            // past half the short side; everywhere else that is a capsule.
+            r.v[4] = std::clamp(float(p[5]), 0.0f, (std::min)(r.v[2], r.v[3]) / 2);
+            r.op = shape == 13 ? CanvasOp::Stroke : CanvasOp::Fill; break;
+        case 3: case 4: r.shape = CanvasShape::Ellipse; rectangle(r, p); r.op = shape == 4 ? CanvasOp::Stroke : CanvasOp::Fill; break;
+        case 5: r.shape = CanvasShape::Arc; rectangle(r, p); r.v[4] = float(p[5]); r.v[5] = float(p[6]); r.op = CanvasOp::Stroke;
+            // Its geometry is kept where a path's is.
+            r.item = int(figures.size()); figures.emplace_back(); break;
+        case 6: r.shape = CanvasShape::Line; for (int k = 0; k < 4; ++k) r.v[k] = float(p[1 + k]); r.op = CanvasOp::Stroke; break;
+        case 11: case 12: case 15: case 16:
+            text(); // Its points came as numbers; the entry is empty and still takes a place.
+            r.shape = CanvasShape::Figure; r.item = figure(p, shape < 15, int(kind == 17 ? p[5] : p[6]));
+            r.op = shape == 12 || shape == 16 ? CanvasOp::Stroke : CanvasOp::Fill; break;
+        case 7:
+            r.op = CanvasOp::Text; r.v[0] = float(p[1]); r.v[1] = float(p[2]); r.width = float(p[5]); r.mode = int(p[6]);
+            r.item = int(runs.size()); runs.push_back({std::string(text()), family, weight, italic, nullptr});
+            draws = r.width > 0 && std::isfinite(r.width); break;
+        case 22: case 27:
+            r.op = shape == 22 ? CanvasOp::Image : CanvasOp::Tile; for (int k = 0; k < 4; ++k) r.v[k] = float(p[1 + k]);
+            r.bitmap = static_cast<uint64_t>(p[5]); r.v[4] = float(p[6]); r.v[5] = float(p[7]); r.item = region;
+            draws = r.v[2] > 0 && r.v[3] > 0 && (shape == 22 || (r.v[4] > 0 && r.v[5] > 0)); break;
+        default: draws = false; break;
+        }
+        if (kind == 17) r.op = CanvasOp::Clip;
+        if (r.op == CanvasOp::Stroke) {
+            r.width = float(p[7]); draws = draws && r.width > 0;
+            if (draws && pen.set) {
+                const bool again = made.set && made.cap == pen.cap && made.join == pen.join && made.miter == pen.miter
+                    && made.phase == pen.phase && made.dash == pen.dash && (pen.dash.empty() || made_width == r.width);
+                if (!again) {
+                    WCG::CanvasStrokeStyle style;
+                    auto cap = pen.cap == 1 ? WCG::CanvasCapStyle::Round : pen.cap == 2 ? WCG::CanvasCapStyle::Square : WCG::CanvasCapStyle::Flat;
+                    style.StartCap(cap); style.EndCap(cap); style.DashCap(cap);
+                    // Past its limit a miter is cut to a bevel, not to the limit's length.
+                    style.LineJoin(pen.join == 1 ? WCG::CanvasLineJoin::Round : pen.join == 2 ? WCG::CanvasLineJoin::Bevel
+                                                                                             : WCG::CanvasLineJoin::MiterOrBevel);
+                    style.MiterLimit(pen.miter);
+                    if (!pen.dash.empty()) {
+                        // Day dashes are lengths; Direct2D's are multiples of the stroke's width.
+                        auto dash = pen.dash; for (auto& length : dash) length /= r.width;
+                        style.CustomDashStyle(dash); style.DashOffset(pen.phase / r.width);
+                    }
+                    pens.push_back(style); made = pen; made_width = r.width;
+                }
+                r.pen = int(pens.size()) - 1; r.dashed = !pen.dash.empty();
+            }
+        }
+        if (draws) records.push_back(r);
+        gradient = stamp = region = -1; pen.set = false; weight = 0; italic = false; family.clear();
+    }
+}
+
+/// A path's or polygon's geometry from its place in the geometry channel.
+static WCG::CanvasGeometry canvas_figure(WC::CanvasDevice const& device, CanvasFigure const& figure, const double* p) {
+    WCG::CanvasPathBuilder path(device);
+    path.SetFilledRegionDetermination(figure.rule == 1 ? WCG::CanvasFilledRegionDetermination::Alternate
+                                                       : WCG::CanvasFilledRegionDetermination::Winding);
+    const double* end = p + figure.count;
+    auto next = [&p] { WFN::float2 at{float(p[0]), float(p[1])}; p += 2; return at; };
+    if (figure.polygon) {
+        if (figure.count >= 2) {
+            path.BeginFigure(next());
+            while (end - p >= 2) path.AddLine(next());
+            path.EndFigure(WCG::CanvasFigureLoop::Closed);
+        }
+        return WCG::CanvasGeometry::CreatePath(path);
+    }
+    bool open = false; WFN::float2 start{};
+    while (p < end) {
+        const int code = int(*p++);
+        if (code == 4) {
+            if (open) path.EndFigure(WCG::CanvasFigureLoop::Closed);
+            open = false; continue;
+        }
+        if (end - p < (code == 3 ? 6 : code == 2 ? 4 : 2)) break;
+        if (code == 0) {
+            if (open) path.EndFigure(WCG::CanvasFigureLoop::Open);
+            start = next(); path.BeginFigure(start); open = true; continue;
+        }
+        // What follows a closed contour goes on from where that contour started.
+        if (!open) { path.BeginFigure(start); open = true; }
+        if (code == 1) path.AddLine(next());
+        else if (code == 2) { auto a = next(); path.AddQuadraticBezier(a, next()); }
+        else { auto a = next(); auto b = next(); path.AddCubicBezier(a, b, next()); }
+    }
+    if (open) path.EndFigure(WCG::CanvasFigureLoop::Open);
+    return WCG::CanvasGeometry::CreatePath(path);
+}
 
 // ---- conic gradients (docs/canvas.md "Conic gradients") ----
 //
@@ -281,284 +577,509 @@ static void canvas_conic(WC::CanvasDrawingSession const& s, WCG::CanvasGeometry 
     layer.Close();
 }
 
-/// The two offscreen targets a canvas with a separable blend mode paints through, kept between
-/// frames so an animated one does not allocate them again each time.
-struct CanvasScratch { WC::CanvasRenderTarget front{nullptr}, back{nullptr}; };
-
-/// Paint a display list. `size` is the destination's extent in the session's units, `scale`
-/// the units per point (1 on screen, the pixel scale for an export).
-///
-/// Shadows and blend modes are graphics state Direct2D does not have, so both live here:
-///
-/// - A shadow (kind 24) is a `ShadowEffect` over a command list holding the one record, drawn
-///   under it with the identity transform, so its offset and blur are points whatever the
-///   current transform is. `BlurAmount` is the Gaussian's standard deviation: half Day's blur.
-/// - Add is Direct2D's own primitive blend and Erase its DestinationOut composite, both applied
-///   to the record as an image. The clip is then cut into that image, because a clip layer on
-///   the target would confine either one to the layer's own, empty, content.
-/// - Multiply, Screen, Overlay, Darken and Lighten need the backdrop as an input
-///   (`BlendEffect`), and a target cannot be read while it is drawn to. A list that uses one of
-///   them is painted into an offscreen target and its twin, swapped at each such record, and
-///   copied to the destination at the end. The backdrop is therefore only ever this canvas.
-static void paint_canvas(WC::CanvasDrawingSession const& ds, CanvasDisplayList const& ops,
-                         WF::Size size, float scale = 1, CanvasScratch* scratch = nullptr) {
-    auto device = ds.Device();
-    const WFN::float3x2 identity = WFN::float3x2::identity();
-    const WF::Rect all{0, 0, size.Width, size.Height};
-    bool separable = false;
-    for (size_t i = 0; i + 8 < ops.nums.size(); i += 9) {
-        const int mode = int(ops.nums[i + 1]);
-        if (int(ops.nums[i]) == 25 && mode >= 1 && mode <= 5) separable = true;
-    }
-    // The session being drawn to: the destination, or the offscreen front target.
-    WC::CanvasDrawingSession t = ds;
-    WC::CanvasRenderTarget front{nullptr}, back{nullptr};
-    if (separable && size.Width > 0 && size.Height > 0) {
-        try {
-            CanvasScratch local;
-            auto& kept = scratch ? *scratch : local;
-            auto fits = [&](WC::CanvasRenderTarget const& target) {
-                return target && target.Device() == device && target.Size() == size && target.Dpi() == ds.Dpi();
-            };
-            if (!fits(kept.front)) kept.front = WC::CanvasRenderTarget(ds, size);
-            if (!fits(kept.back)) kept.back = WC::CanvasRenderTarget(ds, size);
-            front = kept.front; back = kept.back;
-            t = front.CreateDrawingSession();
-            t.Clear(color_argb(0));
-        } catch (...) {
-            // No offscreen target (a canvas larger than a texture): those modes draw as Normal.
-            front = nullptr; back = nullptr; t = ds;
+/// Offscreen targets kept between a canvas's paints, so an animated one that blends does not
+/// allocate them again each time. One is free again only when the paint that took it has ended:
+/// until then a session may still have to draw from it.
+struct CanvasScratch {
+    struct Target { WC::CanvasRenderTarget bitmap; bool taken; };
+    std::vector<Target> targets;
+    WC::CanvasRenderTarget take(WC::CanvasDevice const& device, float width, float height, float dpi) {
+        for (auto& t : targets) {
+            if (t.taken || t.bitmap.Device() != device || t.bitmap.Dpi() != dpi) continue;
+            const auto size = t.bitmap.Size();
+            if (size.Width == width && size.Height == height) { t.taken = true; return t.bitmap; }
         }
+        targets.push_back({WC::CanvasRenderTarget(device, width, height, dpi), true});
+        return targets.back().bitmap;
     }
-    const bool offscreen = static_cast<bool>(front);
+    /// End a paint: what it had no use for goes.
+    void settle() {
+        targets.erase(std::remove_if(targets.begin(), targets.end(), [](Target const& t) { return !t.taken; }), targets.end());
+        for (auto& t : targets) t.taken = false;
+    }
+};
 
-    WFN::float3x2 cur = WFN::make_float3x2_scale(scale);
+/// The box around `r` under `m`.
+static WF::Rect canvas_through(WF::Rect const& r, WFN::float3x2 const& m) {
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool any = false;
+    for (float x : {r.X, r.X + r.Width}) for (float y : {r.Y, r.Y + r.Height}) {
+        const auto p = WFN::transform(WFN::float2{x, y}, m);
+        if (!any) { x0 = x1 = p.x; y0 = y1 = p.y; any = true; }
+        x0 = (std::min)(x0, p.x); x1 = (std::max)(x1, p.x); y0 = (std::min)(y0, p.y); y1 = (std::max)(y1, p.y);
+    }
+    return {x0, y0, x1 - x0, y1 - y0};
+}
+
+/// One paint of a display list. Positions are canvas coordinates: the destination's units, with
+/// `scale` of them to a point (1 on screen, the pixel scale for an export).
+///
+/// What Direct2D does not have lives here:
+///
+/// - A shadow is a `ShadowEffect` over a command list holding the one record, drawn under it with
+///   no transform, so its offset and blur are points whatever the current transform is.
+///   `BlurAmount` is the Gaussian's standard deviation: half Day's blur.
+/// - A layer is recorded into a command list of its own, and its Restore draws that list through
+///   the layer's effects under the state its record was met in. A command list has no size, so
+///   Direct2D renders the part the clip leaves, and nothing is lost where a blur reaches past it.
+/// - Add is Direct2D's own primitive blend and Erase its DestinationOut composite, both applied to
+///   the record as an image. The clip is then cut into that image, because a clip layer on the
+///   target would confine either one to the layer's own, empty, content. A mask is the Erase of
+///   everything the mask leaves empty.
+/// - The separable modes need the picture behind them as an input (`BlendEffect`), and a target
+///   cannot be read while it is drawn to. The canvas or layer that uses one is painted into an
+///   offscreen target instead, and the part a record is about to change is copied aside first.
+///   The backdrop is therefore only ever this canvas, or this layer.
+struct CanvasPainter {
     struct Shade { WUI::Color color{}; float dx = 0, dy = 0, blur = 0; bool on = false; };
-    Shade shade; int blend = 0;
-    struct Saved { WFN::float3x2 transform; size_t clips; Shade shade; int blend; };
-    std::vector<Saved> saved;
-    // The clip stack, and the layers that realize it on `t`. The layers are opened lazily and
-    // dropped whenever a record must reach the target unclipped (see above).
-    struct Clip { WCG::CanvasGeometry geometry; WFN::float3x2 transform; };
-    std::vector<Clip> clips;
-    std::vector<WC::CanvasActiveLayer> layers;
-    auto drop_layers = [&] { while (!layers.empty()) { layers.back().Close(); layers.pop_back(); } };
-    auto ensure_layers = [&] {
-        while (layers.size() < clips.size()) {
-            auto const& clip = clips[layers.size()];
-            t.Transform(clip.transform);
-            layers.push_back(t.CreateLayer(1.0f, clip.geometry));
+    struct State { WFN::float3x2 transform; Shade shade; int blend = 0; };
+    struct Clip { WF::Rect rect{}; WCG::CanvasGeometry geometry{nullptr}; WFN::float3x2 transform; };
+    struct Saved { State state; size_t clips; int layer; };
+    /// What is being drawn to: the destination, a layer's command list, or an offscreen target.
+    struct Surface {
+        WC::CanvasDrawingSession session{nullptr};
+        bool owned = false;
+        WC::CanvasCommandList list{nullptr};
+        WC::CanvasRenderTarget front{nullptr}, back{nullptr};
+        WF::Rect area{};                               // what of the canvas it matters for
+        WFN::float2 shift{};                           // from canvas coordinates to the session's
+        // The clip stack, and the layers that realize it. They are opened when something is
+        // drawn and closed whenever a record must reach the target unclipped (see above).
+        std::vector<Clip> clips;
+        std::vector<WC::CanvasActiveLayer> open;
+        WFN::float3x2 placed{}; bool is_placed = false;
+        void place(WFN::float3x2 m) {
+            m.m31 += shift.x; m.m32 += shift.y;
+            if (is_placed && m == placed) return;
+            session.Transform(m); placed = m; is_placed = true;
         }
+        void plain() { place(WFN::make_float3x2_translation(-shift)); }
+        void clip() {
+            while (open.size() < clips.size()) {
+                auto const& c = clips[open.size()];
+                place(c.transform);
+                open.push_back(c.geometry ? session.CreateLayer(1.0f, c.geometry) : session.CreateLayer(1.0f, c.rect));
+            }
+        }
+        void unclip(size_t keep) { while (open.size() > keep) { open.back().Close(); open.pop_back(); } }
     };
-    // Close layers in reverse order, and the offscreen session, even if a drawing operation fails.
-    struct Finish {
-        std::vector<WC::CanvasActiveLayer>& layers; WC::CanvasDrawingSession& t; bool offscreen;
-        ~Finish() {
-            while (!layers.empty()) { try { layers.back().Close(); } catch (...) {} layers.pop_back(); }
-            if (offscreen) { try { t.Close(); } catch (...) {} }
-        }
-    } finish{layers, t, offscreen};
 
-    // Put `image`, moved by `at`, on the target under the current blend mode.
-    auto compose = [&](WC::ICanvasImage const& image, WFN::float2 at) {
-        if (blend == 0 || (blend >= 1 && blend <= 5 && !offscreen)) {
-            ensure_layers(); t.Transform(identity); t.DrawImage(image, at);
+    WC::CanvasDevice device; CanvasDisplayList& list; CanvasScratch& scratch; float scale, dpi;
+    WCB::CanvasSolidColorBrush ink; WCG::CanvasStrokeStyle plain_pen;
+    State now; std::vector<Saved> saved; std::vector<Surface> surfaces;
+
+    CanvasPainter(WC::CanvasDrawingSession const& ds, CanvasDisplayList& ops, CanvasScratch& kept, WF::Size size, float units)
+        : device(ds.Device()), list(ops), scratch(kept), scale(units), dpi(ds.Dpi()), ink(device, color_argb(0)) {
+        now.transform = WFN::make_float3x2_scale(scale);
+        Surface root; root.session = ds; root.area = {0, 0, size.Width, size.Height};
+        surfaces.push_back(std::move(root));
+        if (list.reads_back && size.Width > 0 && size.Height > 0) {
+            // The destination stays as it is until the end, when the whole picture goes over.
+            Surface whole; whole.area = surfaces[0].area;
+            if (offscreen(whole)) surfaces.push_back(std::move(whole));
+        }
+    }
+    CanvasPainter(CanvasPainter const&) = delete;
+    /// Close layers in reverse order, and the sessions made here, even if a drawing call failed.
+    ~CanvasPainter() {
+        while (!surfaces.empty()) {
+            auto& s = surfaces.back();
+            while (!s.open.empty()) { try { s.open.back().Close(); } catch (...) {} s.open.pop_back(); }
+            if (s.owned) { try { s.session.Close(); } catch (...) {} }
+            surfaces.pop_back();
+        }
+        scratch.settle();
+    }
+
+    /// Give `s` a target that can be read back. Not when it is larger than a texture may be: its
+    /// modes then draw as Normal.
+    bool offscreen(Surface& s) {
+        try {
+            s.front = scratch.take(device, s.area.Width, s.area.Height, dpi);
+            s.back = scratch.take(device, s.area.Width, s.area.Height, dpi);
+            s.session = s.front.CreateDrawingSession(); s.owned = true;
+            s.session.Clear(color_argb(0));
+            s.shift = {-s.area.X, -s.area.Y};
+            return true;
+        } catch (winrt::hresult_error const&) { s.front = nullptr; s.back = nullptr; return false; }
+    }
+
+    /// `r` out to whole pixels.
+    WF::Rect snapped(WF::Rect const& r) const {
+        const float k = dpi / 96;
+        const float x0 = std::floor(r.X * k), y0 = std::floor(r.Y * k);
+        return {x0 / k, y0 / k, (std::ceil((r.X + r.Width) * k) - x0) / k, (std::ceil((r.Y + r.Height) * k) - y0) / k};
+    }
+    static WF::Rect shared(WF::Rect const& a, WF::Rect const& b) {
+        const float x0 = (std::max)(a.X, b.X), y0 = (std::max)(a.Y, b.Y);
+        const float x1 = (std::min)(a.X + a.Width, b.X + b.Width), y1 = (std::min)(a.Y + a.Height, b.Y + b.Height);
+        return {x0, y0, (std::max)(x1 - x0, 0.0f), (std::max)(y1 - y0, 0.0f)};
+    }
+
+    /// A command list of what `draw` does in canvas coordinates.
+    template <class F> WC::CanvasCommandList record(F const& draw) {
+        WC::CanvasCommandList made(device);
+        auto s = made.CreateDrawingSession(); draw(s); s.Close();
+        return made;
+    }
+    /// The shadow in force, cast by `image` where the image is.
+    WC::ICanvasImage cast(WC::ICanvasImage const& image) const {
+        WCE::ShadowEffect effect; effect.Source(image);
+        effect.BlurAmount((std::min)(now.shade.blur / 2 * scale, 250.0f));
+        effect.ShadowColor(now.shade.color);
+        return effect;
+    }
+
+    /// Put `image`, moved by `at`, on the current surface in blend mode `mode`.
+    void compose(WC::ICanvasImage const& image, WFN::float2 at, int mode) {
+        auto& s = surfaces.back();
+        if (mode == 0 || (canvas_reads_back(mode) && !s.front)) {
+            s.clip(); s.place(WFN::float3x2::identity()); s.session.DrawImage(image, at);
             return;
         }
-        WC::CanvasCommandList clipped(device);
-        {
-            auto s = clipped.CreateDrawingSession();
-            std::vector<WC::CanvasActiveLayer> open;
-            for (auto const& clip : clips) { s.Transform(clip.transform); open.push_back(s.CreateLayer(1.0f, clip.geometry)); }
-            s.Transform(identity); s.DrawImage(image, at);
-            while (!open.empty()) { open.back().Close(); open.pop_back(); }
-            s.Close();
+        // In the session's own coordinates from here on, the clip cut into the image.
+        const WF::Rect whole{s.area.X + s.shift.x, s.area.Y + s.shift.y, s.area.Width, s.area.Height};
+        WC::ICanvasImage cut = image;
+        if (!s.clips.empty() || at.x != 0 || at.y != 0 || s.shift.x != 0 || s.shift.y != 0) {
+            const auto shift = WFN::make_float3x2_translation(s.shift);
+            cut = record([&](WC::CanvasDrawingSession const& to) {
+                std::vector<WC::CanvasActiveLayer> open;
+                for (auto const& c : s.clips) {
+                    to.Transform(c.transform * shift);
+                    open.push_back(c.geometry ? to.CreateLayer(1.0f, c.geometry) : to.CreateLayer(1.0f, c.rect));
+                }
+                to.Transform(WFN::make_float3x2_translation(at + s.shift)); to.DrawImage(image);
+                while (!open.empty()) { open.back().Close(); open.pop_back(); }
+            });
         }
-        // Cropped to the canvas: an effect, so Direct2D composes it as one image, and bounded.
-        WCE::CropEffect source; source.Source(clipped); source.SourceRectangle(all);
-        drop_layers(); t.Transform(identity);
-        if (blend == 6) {
-            t.Blend(WC::CanvasBlend::Add); t.DrawImage(source); t.Blend(WC::CanvasBlend::SourceOver);
-        } else if (blend == 7) {
-            t.DrawImage(source, 0.0f, 0.0f, all, 1.0f, WC::CanvasImageInterpolation::NearestNeighbor,
-                        WC::CanvasComposite::DestinationOut);
+        // An effect, so Direct2D composes it as one image, and bounded.
+        auto one = [&cut](WF::Rect const& r) { WCE::CropEffect crop; crop.Source(cut); crop.SourceRectangle(r); return crop; };
+        s.unclip(0); s.plain();
+        constexpr auto nearest = WC::CanvasImageInterpolation::NearestNeighbor;
+        if (mode == 6) {
+            s.session.Blend(WC::CanvasBlend::Add); s.session.DrawImage(one(whole)); s.session.Blend(WC::CanvasBlend::SourceOver);
+        } else if (mode == 7) {
+            s.session.DrawImage(one(whole), whole.X, whole.Y, whole, 1.0f, nearest, WC::CanvasComposite::DestinationOut);
         } else {
-            t.Close();
-            std::swap(front, back);
-            t = front.CreateDrawingSession();
-            WCE::BlendEffect mixed; mixed.Background(back); mixed.Foreground(source);
-            mixed.Mode(blend == 1 ? WCE::BlendEffectMode::Multiply : blend == 2 ? WCE::BlendEffectMode::Screen
-                     : blend == 3 ? WCE::BlendEffectMode::Overlay : blend == 4 ? WCE::BlendEffectMode::Darken
-                     : WCE::BlendEffectMode::Lighten);
-            t.DrawImage(mixed, 0.0f, 0.0f, all, 1.0f, WC::CanvasImageInterpolation::NearestNeighbor,
-                        WC::CanvasComposite::Copy);
+            const auto r = shared(snapped(cut.GetBounds(s.session)), whole);
+            if (!(r.Width > 0) || !(r.Height > 0)) return;
+            const float k = dpi / 96;
+            const int x = int(std::lround(r.X * k)), y = int(std::lround(r.Y * k));
+            const int w = int(std::lround(r.Width * k)), h = int(std::lround(r.Height * k));
+            s.session.Close(); s.owned = false;
+            s.back.CopyPixelsFromBitmap(s.front, x, y, x, y, w, h);
+            s.session = s.front.CreateDrawingSession(); s.owned = true; s.is_placed = false;
+            using M = WCE::BlendEffectMode;
+            constexpr M modes[] = {M::Multiply, M::Multiply, M::Screen, M::Overlay, M::Darken, M::Lighten, M::Multiply, M::Multiply,
+                                   M::ColorDodge, M::ColorBurn, M::HardLight, M::SoftLight, M::Difference, M::Exclusion};
+            WCE::BlendEffect mixed; mixed.Background(s.back); mixed.Foreground(one(r)); mixed.Mode(modes[mode]);
+            s.session.DrawImage(mixed, r.X, r.Y, r, 1.0f, nearest, WC::CanvasComposite::BoundedCopy);
         }
-    };
-    // Draw one record, `draw`, under the transform `m`, the shadow and the blend mode.
-    auto emit = [&](std::function<void(WC::CanvasDrawingSession const&)> const& draw, WFN::float3x2 const& m) {
-        if (!shade.on && blend == 0) { ensure_layers(); t.Transform(m); draw(t); return; }
-        WC::CanvasCommandList shape(device);
-        { auto s = shape.CreateDrawingSession(); s.Transform(m); draw(s); s.Close(); }
-        if (shade.on) {
-            WCE::ShadowEffect cast; cast.Source(shape);
-            cast.BlurAmount((std::min)(shade.blur / 2 * scale, 250.0f));
-            cast.ShadowColor(shade.color);
-            compose(cast, {shade.dx * scale, shade.dy * scale});
-        }
-        if (blend == 0) { ensure_layers(); t.Transform(m); draw(t); }
-        else compose(shape, {0, 0});
-    };
+    }
 
-    std::vector<WFN::float2> stamps;
-    size_t stamp_count = 0, ti = 0;
-    auto text = [&]() { return ti < ops.texts.size() ? ops.texts[ti++] : std::string(); };
-    std::vector<WCB::CanvasGradientStop> stops;
-    float gx=0, gy=0, gz=0, gw=0; int gradient_kind = 0;
-    WCG::CanvasStrokeStyle style{nullptr};
-    std::vector<float> style_dash; float style_phase = 0;
-    int weight = 0; bool italic = false; std::string family;
-    // A kind-23 record: the region, in the bitmap's pixels, the next image record draws.
-    bool has_source = false; WF::Rect source{};
-    for (size_t i = 0; i + 8 < ops.nums.size(); i += 9) {
-        auto p = ops.nums.data() + i;
-        int k = int(p[0]); float a=float(p[1]), b=float(p[2]), c=float(p[3]), d=float(p[4]);
-        float e=float(p[5]), f=float(p[6]), g=float(p[7]); auto color = color_argb(static_cast<unsigned>(p[8]));
-        if (k == 20) { stamps.clear(); stamp_count = size_t(a); continue; }
-        if (k == 21) { for (int j=0; j<4 && stamps.size()<stamp_count; ++j) stamps.push_back({float(p[1+j*2]),float(p[2+j*2])}); continue; }
-        if (k == 8) { saved.push_back({cur, clips.size(), shade, blend}); continue; }
-        if (k == 9) {
-            if (!saved.empty()) {
-                auto const& was = saved.back();
-                while (layers.size() > was.clips) { layers.back().Close(); layers.pop_back(); }
-                if (clips.size() > was.clips) clips.erase(clips.begin() + was.clips, clips.end());
-                cur = was.transform; shade = was.shade; blend = was.blend; saved.pop_back();
+    /// Draw one record, once or at each place its stamp names, under the current state.
+    /// `draw` is given a session whose transform is the record's.
+    template <class F> void emit(CanvasRecord const& r, F const& draw) {
+        static const WFN::float2 here{};
+        const bool stamped = r.stamp >= 0;
+        const WFN::float2* at = stamped ? list.places.data() + list.stamps[r.stamp].first : &here;
+        const WFN::float2* end = at + (stamped ? (std::min)(list.stamps[r.stamp].count, list.places.size() - list.stamps[r.stamp].first) : 1);
+        auto moved = [&](WFN::float2 by) { return stamped ? WFN::make_float3x2_translation(by) * now.transform : now.transform; };
+        if (now.blend == 0) {
+            auto& s = surfaces.back();
+            // Every copy casts the same shadow, so one effect serves them all.
+            WC::ICanvasImage shadow{nullptr};
+            if (now.shade.on) shadow = cast(record([&](WC::CanvasDrawingSession const& to) { to.Transform(now.transform); draw(to); }));
+            for (; at != end; ++at) {
+                if (shadow) compose(shadow, WFN::transform_normal(*at, now.transform) + WFN::float2{now.shade.dx, now.shade.dy} * scale, 0);
+                s.clip(); s.place(moved(*at)); draw(s.session);
             }
-            continue;
+            return;
         }
-        if (k == 10) { cur = WFN::float3x2{a,b,c,d,e,f} * cur; continue; }
-        // Graphics state, like the clip: a transparent color is "no shadow", and a mode this
-        // decoder does not know draws as Normal.
-        if (k == 24) { shade = Shade{color, a, b, (std::max)(c, 0.0f), color.A != 0}; continue; }
-        if (k == 25) { blend = int(a); if (blend < 0 || blend > 7) blend = 0; continue; }
-        if (k == 19) { weight=int(a); italic=b!=0; family=text(); continue; }
-        if (k == 23) { source=WF::Rect{a,b,c,d}; has_source=true; continue; }
-        if (k == 18) {
-            style = WCG::CanvasStrokeStyle();
-            auto cap = int(a)==1 ? WCG::CanvasCapStyle::Round : int(a)==2 ? WCG::CanvasCapStyle::Square : WCG::CanvasCapStyle::Flat;
-            style.StartCap(cap); style.EndCap(cap); style.DashCap(cap);
-            style.LineJoin(int(b)==1 ? WCG::CanvasLineJoin::Round : int(b)==2 ? WCG::CanvasLineJoin::Bevel : WCG::CanvasLineJoin::Miter);
-            style.MiterLimit(c); style_phase = d;
-            auto payload = text(); std::vector<float> dash;
-            const char* at=payload.data(); const char* end=at+payload.size();
-            while (at<end) { if (*at==' ') { ++at; continue; } float v=0; auto parsed=std::from_chars(at,end,v); if(parsed.ec!=std::errc())break; dash.push_back(v); at=parsed.ptr; }
-            style_dash = std::move(dash);
-            continue;
+        for (; at != end; ++at) {
+            auto image = record([&](WC::CanvasDrawingSession const& to) { to.Transform(moved(*at)); draw(to); });
+            if (now.shade.on) compose(cast(image), WFN::float2{now.shade.dx, now.shade.dy} * scale, now.blend);
+            compose(image, {0, 0}, now.blend);
         }
-        if (k == 14) {
-            gx=a; gy=b; gz=c; gw=d; gradient_kind=int(f); stops.clear();
-            auto payload=text(); const char* at=payload.data(); const char* end=at+payload.size();
-            while(at<end) {
-                if (*at==' ') { ++at; continue; }
-                float offset=0; unsigned bits=0;
-                auto x=std::from_chars(at,end,offset); if(x.ec!=std::errc() || x.ptr==end)break;
-                auto y=std::from_chars(x.ptr+1,end,bits,16); if(y.ec!=std::errc())break;
-                stops.push_back({offset,color_argb(bits)}); at=y.ptr;
-            }
-            std::stable_sort(stops.begin(),stops.end(),[](auto const& x,auto const& y){return x.Position<y.Position;});
-            continue;
-        }
-        const size_t payload_start=ti;
-        size_t repetitions=stamps.empty()?1:stamps.size();
-        for(size_t rep=0;rep<repetitions;++rep) {
-            ti=payload_start;
-            const WFN::float3x2 m=stamps.empty()?cur:WFN::make_float3x2_translation(stamps[rep])*cur;
-            WCG::CanvasGeometry geometry{nullptr};
-            bool stroke = k==1 || k==4 || k==5 || k==6 || k==12 || k==13 || k==16;
-            int shape = k;
-            if(k==17) shape = int(f)==0?0:int(f)==1?2:int(f)==2?3:int(f)==3?15:11;
-            if(shape==0 || shape==1) geometry=WCG::CanvasGeometry::CreateRectangle(device, a,b,c,d);
-            else if(shape==2 || shape==13) geometry=WCG::CanvasGeometry::CreateRoundedRectangle(device, a,b,c,d,e,e);
-            else if(shape==3 || shape==4) geometry=WCG::CanvasGeometry::CreateEllipse(device,a+c/2,b+d/2,c/2,d/2);
-            else if(shape==11 || shape==12) geometry=canvas_path(device,canvas_polygon(text()));
-            else if(shape==15 || shape==16) geometry=canvas_path(device,parse_path_data(text(),int(k==17?e:f)));
-            else if(shape==5 || shape==6) {
-                WCG::CanvasPathBuilder path(device);
-                if(shape==6) { path.BeginFigure({a,b}); path.AddLine({c,d}); }
-                else {
-                    constexpr float radians=3.14159265358979323846f/180;
-                    // Center/radii arc API handles full revolutions and either sweep direction.
-                    path.BeginFigure({a+c/2+c/2*std::cos(e*radians),b+d/2+d/2*std::sin(e*radians)});
-                    path.AddArc({a+c/2,b+d/2},c/2,d/2,e*radians,f*radians);
-                }
-                path.EndFigure(WCG::CanvasFigureLoop::Open); geometry=WCG::CanvasGeometry::CreatePath(path);
-            }
-            if(k==17) { if(geometry) clips.push_back({geometry,m}); continue; }
-            if(geometry) {
-                if(stroke && !(g>0)) continue;
-                WCB::ICanvasBrush brush=WCB::CanvasSolidColorBrush(device,color);
-                const auto bounds=geometry.ComputeBounds();
-                const bool conic=stops.size()>=2 && gradient_kind==2;
-                if(stops.size()>=2 && !conic) {
-                    if(gradient_kind==1) {
-                        WCB::CanvasRadialGradientBrush gradient(device,stops);
-                        gradient.Center({bounds.X+gx*bounds.Width,bounds.Y+gy*bounds.Height});
-                        gradient.RadiusX(gz*bounds.Width); gradient.RadiusY(gz*bounds.Height); brush=gradient;
-                    } else {
-                        WCB::CanvasLinearGradientBrush gradient(device,stops);
-                        gradient.StartPoint({bounds.X+gx*bounds.Width,bounds.Y+gy*bounds.Height});
-                        gradient.EndPoint({bounds.X+gz*bounds.Width,bounds.Y+gw*bounds.Height}); brush=gradient;
-                    }
-                }
-                WCG::CanvasStrokeStyle actual{nullptr};
-                if(stroke) {
-                    actual=style;
-                    if(!actual) { actual=WCG::CanvasStrokeStyle(); if(k==5 || k==6) { actual.StartCap(WCG::CanvasCapStyle::Round); actual.EndCap(WCG::CanvasCapStyle::Round); } }
-                    // Day dashes are absolute lengths; Direct2D's are multiples of stroke width.
-                    if(style) { auto dash=style_dash; for(auto& value:dash)value/=g; actual.CustomDashStyle(dash); actual.DashOffset(style_phase/g); }
-                }
-                emit([&](WC::CanvasDrawingSession const& s) {
-                    // A conic stroke fills the stroke's own outline, dashes and caps included.
-                    if(conic) canvas_conic(s,stroke?geometry.Stroke(g,actual):geometry,bounds,gx,gy,gz,stops);
-                    else if(stroke) s.DrawGeometry(geometry,brush,g,actual);
-                    else s.FillGeometry(geometry,brush);
-                },m);
-            } else if(k==7) {
-                auto value=text(); if(!(e>0) || !std::isfinite(e))continue;
-                auto layout=canvas_text(device,value,e,weight,italic,family);
-                auto bounds=layout.LayoutBoundsIncludingTrailingWhitespace(); auto lines=layout.LineMetrics();
-                int horizontal=int(f)/4, vertical=int(f)%4;
-                float x=a-(horizontal==1?bounds.Width/2:horizontal==2?bounds.Width:0);
-                float y=b-(vertical==1?bounds.Height/2:vertical==2?(lines.empty()?0:lines[0].Baseline):vertical==3?bounds.Height:0);
-                emit([&](WC::CanvasDrawingSession const& s) { s.DrawTextLayout(layout,{x,y},color); },m);
-            } else if(k==22 && c>0 && d>0) {
-                if(auto bitmap=canvas_image(device,static_cast<uint64_t>(p[5]))) {
-                    // The bitmap is created at 96 DPI, so its bounds are its pixels: the space
-                    // a region names. The region is clamped to the bitmap with its mapping into
-                    // the rect kept (day_spec::clamp_image_source); an empty intersection
-                    // draws nothing.
-                    auto bounds=bitmap.Bounds(); WF::Rect dest{a,b,c,d}; WF::Rect src=bounds; bool draw=true;
-                    if(has_source) {
-                        float x0=(std::max)(0.0f,source.X), y0=(std::max)(0.0f,source.Y);
-                        float x1=(std::min)(bounds.Width,source.X+source.Width), y1=(std::min)(bounds.Height,source.Y+source.Height);
-                        draw=source.Width>0 && source.Height>0 && x1>x0 && y1>y0;
-                        if(draw) {
-                            float kx=c/source.Width, ky=d/source.Height;
-                            dest=WF::Rect{a+(x0-source.X)*kx,b+(y0-source.Y)*ky,(x1-x0)*kx,(y1-y0)*ky};
-                            src=WF::Rect{x0,y0,x1-x0,y1-y0};
-                        }
-                    }
-                    if(draw) emit([&](WC::CanvasDrawingSession const& s) { s.DrawImage(bitmap,dest,src,std::clamp(f,0.0f,1.0f)); },m);
-                }
-            }
-        }
-        stamps.clear(); stops.clear(); style=nullptr; weight=0; italic=false; family.clear(); has_source=false;
     }
-    drop_layers();
-    if (offscreen) {
-        t.Close();
-        ds.Transform(identity);
-        ds.DrawImage(front);
+
+    /// The outline of a shape, for what no direct call draws.
+    WCG::CanvasGeometry outline(CanvasRecord const& r) {
+        const float* v = r.v;
+        switch (r.shape) {
+        case CanvasShape::Rect: return WCG::CanvasGeometry::CreateRectangle(device, v[0], v[1], v[2], v[3]);
+        case CanvasShape::RoundRect: return WCG::CanvasGeometry::CreateRoundedRectangle(device, v[0], v[1], v[2], v[3], v[4], v[4]);
+        case CanvasShape::Ellipse: {
+            const WFN::float2 middle{v[0] + v[2] / 2, v[1] + v[3] / 2};
+            if (!r.dashed) return WCG::CanvasGeometry::CreateEllipse(device, middle, v[2] / 2, v[3] / 2);
+            // Direct2D starts an ellipse on the left. Every other toolkit's starts on the right,
+            // which is where the first dash then is.
+            WCG::CanvasPathBuilder path(device);
+            path.BeginFigure({v[0] + v[2], middle.y});
+            path.AddArc(middle, v[2] / 2, v[3] / 2, 0, 2 * 3.14159265358979323846f);
+            path.EndFigure(WCG::CanvasFigureLoop::Closed);
+            return WCG::CanvasGeometry::CreatePath(path);
+        }
+        case CanvasShape::Line: {
+            WCG::CanvasPathBuilder path(device);
+            path.BeginFigure({v[0], v[1]}); path.AddLine({v[2], v[3]}); path.EndFigure(WCG::CanvasFigureLoop::Open);
+            return WCG::CanvasGeometry::CreatePath(path);
+        }
+        default: break;
+        }
+        auto& figure = list.figures[r.item];
+        if (figure.geometry) return figure.geometry;
+        if (r.shape == CanvasShape::Arc) {
+            constexpr float radians = 3.14159265358979323846f / 180;
+            const WFN::float2 middle{v[0] + v[2] / 2, v[1] + v[3] / 2};
+            // The center and radii form of the arc handles full turns and either direction.
+            WCG::CanvasPathBuilder path(device);
+            path.BeginFigure({middle.x + v[2] / 2 * std::cos(v[4] * radians), middle.y + v[3] / 2 * std::sin(v[4] * radians)});
+            path.AddArc(middle, v[2] / 2, v[3] / 2, v[4] * radians, v[5] * radians);
+            path.EndFigure(WCG::CanvasFigureLoop::Open);
+            return figure.geometry = WCG::CanvasGeometry::CreatePath(path);
+        }
+        auto& kept = canvas_shared(device).figures;
+        if (figure.key) figure.geometry = kept.get(figure.key);
+        if (!figure.geometry) {
+            figure.geometry = canvas_figure(device, figure, list.points.data() + figure.at);
+            if (figure.key) kept.put(figure.key, figure.geometry, figure.count + 32);
+        }
+        return figure.geometry;
     }
+    /// The box a gradient's unit points measure: the shape's own, without the stroke's width.
+    WF::Rect box(CanvasRecord const& r) const {
+        const float* v = r.v;
+        if (r.shape == CanvasShape::Line)
+            return {(std::min)(v[0], v[2]), (std::min)(v[1], v[3]), std::abs(v[2] - v[0]), std::abs(v[3] - v[1])};
+        if (r.shape == CanvasShape::Figure) return list.figures[r.item].box;
+        return {v[0], v[1], v[2], v[3]};
+    }
+    /// What a record paints with. Drawings repeat a few ramps over many shapes, and a brush's
+    /// ramp is what costs, so brushes are shared by ramp and moved to each shape as it is drawn.
+    WCB::ICanvasBrush brush(CanvasRecord const& r) {
+        if (r.gradient < 0) { ink.Color(r.color); return ink; }
+        auto& g = list.gradients[r.gradient];
+        auto& kept = canvas_shared(device).gradients;
+        if (!g.brush) g.brush = kept.get(g.key);
+        const auto in = box(r);
+        if (g.kind == 1) {
+            if (!g.brush) { g.brush = WCB::CanvasRadialGradientBrush(device, g.stops); kept.put(g.key, g.brush, 1); }
+            auto radial = g.brush.as<WCB::CanvasRadialGradientBrush>();
+            radial.Center({in.X + g.v[0] * in.Width, in.Y + g.v[1] * in.Height});
+            radial.RadiusX(g.v[2] * in.Width); radial.RadiusY(g.v[2] * in.Height);
+        } else {
+            if (!g.brush) { g.brush = WCB::CanvasLinearGradientBrush(device, g.stops); kept.put(g.key, g.brush, 1); }
+            auto linear = g.brush.as<WCB::CanvasLinearGradientBrush>();
+            linear.StartPoint({in.X + g.v[0] * in.Width, in.Y + g.v[1] * in.Height});
+            linear.EndPoint({in.X + g.v[2] * in.Width, in.Y + g.v[3] * in.Height});
+        }
+        return g.brush;
+    }
+
+    void shape(CanvasRecord const& r) {
+        const float* v = r.v;
+        const bool stroke = r.op == CanvasOp::Stroke;
+        auto const& pen = r.pen < 0 ? plain_pen : list.pens[r.pen];
+        if (r.gradient >= 0 && list.gradients[r.gradient].kind == 2) {
+            // A conic stroke fills the stroke's own outline, dashes and caps included.
+            auto const& g = list.gradients[r.gradient];
+            const auto region = stroke ? outline(r).Stroke(r.width, pen) : outline(r);
+            const auto in = box(r);
+            emit(r, [&](WC::CanvasDrawingSession const& s) { canvas_conic(s, region, in, g.v[0], g.v[1], g.v[2], g.stops); });
+            return;
+        }
+        const auto with = brush(r);
+        const WF::Rect rect{v[0], v[1], v[2], v[3]};
+        const WFN::float2 middle{v[0] + v[2] / 2, v[1] + v[3] / 2};
+        switch (r.shape) {
+        case CanvasShape::Rect:
+            if (stroke) emit(r, [&](WC::CanvasDrawingSession const& s) { s.DrawRectangle(rect, with, r.width, pen); });
+            else emit(r, [&](WC::CanvasDrawingSession const& s) { s.FillRectangle(rect, with); });
+            break;
+        case CanvasShape::RoundRect:
+            if (stroke) emit(r, [&](WC::CanvasDrawingSession const& s) { s.DrawRoundedRectangle(rect, v[4], v[4], with, r.width, pen); });
+            else emit(r, [&](WC::CanvasDrawingSession const& s) { s.FillRoundedRectangle(rect, v[4], v[4], with); });
+            break;
+        case CanvasShape::Ellipse:
+            if (stroke && r.dashed) {
+                const auto round = outline(r);
+                emit(r, [&](WC::CanvasDrawingSession const& s) { s.DrawGeometry(round, with, r.width, pen); });
+            } else if (stroke) emit(r, [&](WC::CanvasDrawingSession const& s) { s.DrawEllipse(middle, v[2] / 2, v[3] / 2, with, r.width, pen); });
+            else emit(r, [&](WC::CanvasDrawingSession const& s) { s.FillEllipse(middle, v[2] / 2, v[3] / 2, with); });
+            break;
+        case CanvasShape::Line:
+            emit(r, [&](WC::CanvasDrawingSession const& s) { s.DrawLine(v[0], v[1], v[2], v[3], with, r.width, pen); });
+            break;
+        default: {
+            const auto geometry = outline(r);
+            if (stroke) emit(r, [&](WC::CanvasDrawingSession const& s) { s.DrawGeometry(geometry, with, r.width, pen); });
+            else emit(r, [&](WC::CanvasDrawingSession const& s) { s.FillGeometry(geometry, with); });
+        }
+        }
+    }
+
+    void text(CanvasRecord const& r) {
+        auto& run = list.runs[r.item];
+        if (!run.line) {
+            auto& kept = canvas_shared(device).lines;
+            std::string key(reinterpret_cast<const char*>(&r.width), sizeof r.width);
+            key += std::to_string(run.weight) + (run.italic ? "i" : "r") + run.family + '\x1f' + run.text;
+            run.line = kept.get(key);
+            if (!run.line) {
+                auto line = std::make_shared<CanvasLine>();
+                line->layout = canvas_text(device, run.text, r.width, run.weight, run.italic, run.family);
+                const auto bounds = line->layout.LayoutBoundsIncludingTrailingWhitespace();
+                const auto lines = line->layout.LineMetrics();
+                line->width = bounds.Width; line->height = bounds.Height; line->baseline = lines.empty() ? 0 : lines[0].Baseline;
+                run.line = line;
+                kept.put(key, line, 1);
+            }
+        }
+        auto const& line = *run.line;
+        const int across = r.mode / 4, down = r.mode % 4;
+        const float x = r.v[0] - (across == 1 ? line.width / 2 : across == 2 ? line.width : 0);
+        const float y = r.v[1] - (down == 1 ? line.height / 2 : down == 2 ? line.baseline : down == 3 ? line.height : 0);
+        emit(r, [&](WC::CanvasDrawingSession const& s) { s.DrawTextLayout(line.layout, x, y, r.color); });
+    }
+
+    void image(CanvasRecord const& r) {
+        const auto bitmap = canvas_image(device, r.bitmap);
+        if (!bitmap) return;
+        // The bitmap is created at 96 DPI, so its bounds are its pixels: the space a region names.
+        const auto bounds = bitmap.Bounds();
+        WF::Rect to{r.v[0], r.v[1], r.v[2], r.v[3]};
+        if (r.op == CanvasOp::Tile) {
+            if (!(bounds.Width > 0) || !(bounds.Height > 0)) return;
+            WCB::CanvasImageBrush tiles(device, bitmap);
+            tiles.ExtendX(WC::CanvasEdgeBehavior::Wrap); tiles.ExtendY(WC::CanvasEdgeBehavior::Wrap);
+            tiles.Transform(WFN::make_float3x2_scale(r.v[4] / bounds.Width, r.v[5] / bounds.Height) * WFN::make_float3x2_translation(to.X, to.Y));
+            emit(r, [&](WC::CanvasDrawingSession const& s) { s.FillRectangle(to, tiles); });
+            return;
+        }
+        WF::Rect from = bounds;
+        if (r.item >= 0) {
+            // The region is clamped to the bitmap with its mapping into the rectangle kept
+            // (day_spec::clamp_image_source); an empty intersection draws nothing.
+            auto const& source = list.regions[r.item];
+            from = shared(bounds, source);
+            if (!(source.Width > 0) || !(source.Height > 0) || !(from.Width > 0) || !(from.Height > 0)) return;
+            const float kx = to.Width / source.Width, ky = to.Height / source.Height;
+            to = {to.X + (from.X - source.X) * kx, to.Y + (from.Y - source.Y) * ky, from.Width * kx, from.Height * ky};
+        }
+        const float opacity = std::clamp(r.v[4], 0.0f, 1.0f);
+        emit(r, [&](WC::CanvasDrawingSession const& s) { s.DrawImage(bitmap, to, from, opacity); });
+    }
+
+    void clip(CanvasRecord const& r) {
+        Clip c; c.transform = now.transform;
+        c.rect = {r.v[0], r.v[1], r.v[2], r.v[3]};
+        // An upright rectangle is a scissor; anything else is a mask in the shape of its outline.
+        if (r.shape != CanvasShape::Rect || now.transform.m12 != 0 || now.transform.m21 != 0) c.geometry = outline(r);
+        surfaces.back().clips.push_back(std::move(c));
+    }
+
+    void begin_layer(int index) {
+        auto const& style = list.layers[index];
+        auto const& under = surfaces.back();
+        // What of the canvas the finished layer can show in, and how far off something in the
+        // layer can be and still show there: three deviations of its blur, and of its shadow's.
+        WF::Rect area = under.area;
+        for (auto const& c : under.clips) area = shared(area, c.geometry ? c.geometry.ComputeBounds(c.transform) : canvas_through(c.rect, c.transform));
+        float reach = style.blur * 1.5f;
+        if (now.shade.on) reach += now.shade.blur * 1.5f + (std::max)(std::abs(now.shade.dx), std::abs(now.shade.dy));
+        reach *= scale;
+        Surface layer;
+        layer.area = snapped({area.X - reach, area.Y - reach, (std::max)(area.Width + 2 * reach, 1.0f), (std::max)(area.Height + 2 * reach, 1.0f)});
+        if (!style.reads_back || !offscreen(layer)) {
+            layer.list = WC::CanvasCommandList(device);
+            layer.session = layer.list.CreateDrawingSession(); layer.owned = true;
+        }
+        // A matrix that gives alpha to what is empty needs something there to give it to.
+        if (style.adds_alpha) { layer.plain(); layer.session.FillRectangle(layer.area.X + layer.shift.x, layer.area.Y + layer.shift.y, layer.area.Width, layer.area.Height, color_argb(0)); }
+        surfaces.push_back(std::move(layer));
+        now.shade = {}; now.blend = 0;
+    }
+
+    /// Close the current layer and take its picture, its filters applied.
+    WC::ICanvasImage finish_layer(CanvasLayerStyle const& style) {
+        auto& layer = surfaces.back();
+        layer.unclip(0); layer.session.Close(); layer.owned = false;
+        const auto area = layer.area;
+        WC::ICanvasImage image = layer.list;
+        if (layer.front) image = record([&](WC::CanvasDrawingSession const& s) { s.DrawImage(layer.front, area.X, area.Y); });
+        surfaces.pop_back();
+        if (style.recolors) {
+            // The default alpha mode: colors are divided by their alpha for the matrix and
+            // multiplied by the new one afterwards.
+            WCE::ColorMatrixEffect effect; effect.Source(image); effect.ColorMatrix(style.matrix); effect.ClampOutput(true); image = effect;
+        }
+        if (style.blur > 0) {
+            WCE::GaussianBlurEffect effect; effect.Source(image); effect.BlurAmount((std::min)(style.blur / 2 * scale, 250.0f)); image = effect;
+        }
+        if (style.opacity < 1) { WCE::OpacityEffect effect; effect.Source(image); effect.Opacity(style.opacity); image = effect; }
+        // An effect whatever the style, or Direct2D would play the list into what is under it and
+        // the modes used in the layer would blend with that.
+        WCE::CropEffect whole; whole.Source(image); whole.SourceRectangle(area);
+        return whole;
+    }
+
+    void restore() {
+        if (saved.empty()) return;
+        const auto was = saved.back(); saved.pop_back();
+        if (was.layer < 0) {
+            auto& s = surfaces.back();
+            s.unclip((std::min)(s.open.size(), was.clips));
+            s.clips.erase(s.clips.begin() + std::ptrdiff_t(was.clips), s.clips.end());
+            now = was.state;
+            return;
+        }
+        auto const& style = list.layers[was.layer];
+        const auto image = finish_layer(style);
+        now = was.state;
+        if (style.mask) {
+            // What stays is what the mask covers: erase by everything the mask is not.
+            const auto area = surfaces.back().area;
+            compose(record([&](WC::CanvasDrawingSession const& s) {
+                s.FillRectangle(area, color_argb(0xFF000000u));
+                s.DrawImage(image, area.X, area.Y, area, 1.0f, WC::CanvasImageInterpolation::NearestNeighbor, WC::CanvasComposite::DestinationOut);
+            }), {0, 0}, 7);
+            return;
+        }
+        if (now.shade.on) compose(cast(image), WFN::float2{now.shade.dx, now.shade.dy} * scale, now.blend);
+        compose(image, {0, 0}, now.blend);
+    }
+
+    void run() {
+        for (auto const& r : list.records) {
+            switch (r.op) {
+            case CanvasOp::Fill: case CanvasOp::Stroke: shape(r); break;
+            case CanvasOp::Text: text(r); break;
+            case CanvasOp::Image: case CanvasOp::Tile: image(r); break;
+            case CanvasOp::Save: saved.push_back({now, surfaces.back().clips.size(), -1}); break;
+            case CanvasOp::Layer: saved.push_back({now, 0, r.item}); begin_layer(r.item); break;
+            case CanvasOp::Restore: restore(); break;
+            case CanvasOp::Concat: now.transform = WFN::float3x2{r.v[0], r.v[1], r.v[2], r.v[3], r.v[4], r.v[5]} * now.transform; break;
+            case CanvasOp::Clip: clip(r); break;
+            case CanvasOp::Shadow: now.shade = {r.color, r.v[0], r.v[1], r.v[2], r.color.A != 0}; break;
+            case CanvasOp::Blend: now.blend = r.mode; break;
+            }
+        }
+        // A layer the drawing left open still shows.
+        while (!saved.empty()) restore();
+        auto& last = surfaces.back();
+        last.unclip(0);
+        if (surfaces.size() > 1) {
+            last.session.Close(); last.owned = false;
+            auto& root = surfaces.front();
+            root.plain(); root.session.DrawImage(last.front);
+        }
+    }
+};
+
+static void paint_canvas(WC::CanvasDrawingSession const& ds, CanvasDisplayList& ops, WF::Size size, float scale, CanvasScratch& scratch) {
+    ops.prepare(ds.Device());
+    CanvasPainter painter(ds, ops, scratch, size, scale);
+    painter.run();
 }
 
 struct CanvasState {
@@ -751,7 +1272,7 @@ void* day_xaml_canvas_new(unsigned long long id, int (*handles)(unsigned long lo
     state->control.UseSharedDevice(true);
     std::weak_ptr<CanvasState> weak=state;
     state->draw=state->control.Draw([weak](WCX::CanvasControl const& sender,WCX::CanvasDrawEventArgs const& args){
-        if(auto state=weak.lock()) paint_canvas(args.DrawingSession(),state->ops,sender.Size(),1,&state->scratch);
+        if(auto state=weak.lock()) paint_canvas(args.DrawingSession(),state->ops,sender.Size(),1,state->scratch);
     });
     // No background: the canvas takes no pointer input until a recognizer or anything else that
     // needs it is attached (`day_hit_on`), so a decorative canvas over a control lets it click.
@@ -766,18 +1287,19 @@ void* day_xaml_canvas_new(unsigned long long id, int (*handles)(unsigned long lo
     canvas_states.emplace(h,state); return h;
 }
 
-void day_xaml_canvas_set_ops(void* h,const double* nums,int n,const char* texts) try {
+void day_xaml_canvas_set_ops(void* h,const double* nums,int n,const char* texts,const double* geometry,int points) try {
     auto it=canvas_states.find(h); if(it==canvas_states.end())return;
-    it->second->ops.assign(nums,n,texts); it->second->control.Invalidate();
+    it->second->ops.assign(nums,n,texts,geometry,points); it->second->control.Invalidate();
 } catch(winrt::hresult_error const& e) { std::fprintf(stderr,"day-toolkit-winui: canvas update failed: %ls\n",e.message().c_str()); }
 
 int day_xaml_canvas_bitmap(unsigned long long id,const double* nums,int n,const char* texts,
-                           int width,int height,double scale) try {
+                           const double* geometry,int points,int width,int height,double scale) try {
     auto device=canvas_device();
     WC::CanvasRenderTarget target(device,float(width),float(height),96);
-    CanvasDisplayList ops; ops.assign(nums,n,texts);
+    CanvasDisplayList ops; ops.assign(nums,n,texts,geometry,points);
+    CanvasScratch scratch;
     auto ds=target.CreateDrawingSession(); ds.Clear(color_argb(0));
-    paint_canvas(ds,ops,WF::Size{float(width),float(height)},float(scale)); ds.Close();
+    paint_canvas(ds,ops,WF::Size{float(width),float(height)},float(scale),scratch); ds.Close();
     auto pixels=target.GetPixelBytes();
     auto size=target.SizeInPixels();
     if(size.Width!=unsigned(width)||size.Height!=unsigned(height))return 2;

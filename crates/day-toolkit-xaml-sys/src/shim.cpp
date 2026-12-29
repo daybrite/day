@@ -52,6 +52,8 @@
 #include <cmath>
 #include <vector>
 #include <map>
+#include <string_view>
+#include <unordered_map> // the canvas's caches
 #include <mutex>  // day_xaml_post's queue for posts that arrive before the window exists
 #include <set>
 #include <functional> // OEM menu-accelerator dispatch (see add_accel)
@@ -2151,68 +2153,6 @@ static void relayout_sec_chrome(SecWindow* sw) {
                       static_cast<int>(std::lround(h / s)));
 }
 
-/// Decoded Day path segments, consumed by the Win2D path builder.
-struct GeoSeg {
-    char op; // 'L' (x y), 'Q' (cx cy x y) or 'C' (ax ay bx by x y)
-    float v[6];
-};
-struct GeoFigure {
-    float x = 0.0f, y = 0.0f;
-    bool closed = false;
-    std::vector<GeoSeg> segs;
-};
-struct GeoData {
-    int rule = -1; // 1 even-odd, 0 nonzero, -1 left at XAML's default (a polygon names none)
-    std::vector<GeoFigure> figs;
-};
-
-/// Parse "M x y L x y Q .. C .. Z" (day_spec::encode_path).
-static GeoData parse_path_data(const std::string &spec, int rule) {
-    GeoData out;
-    out.rule = rule == 1 ? 1 : 0;
-    std::vector<std::string> tok;
-    size_t pos = 0;
-    while (pos < spec.size()) {
-        size_t sp = spec.find(' ', pos);
-        std::string s = spec.substr(pos, sp == std::string::npos ? std::string::npos : sp - pos);
-        if (!s.empty()) tok.push_back(s);
-        if (sp == std::string::npos) break;
-        pos = sp + 1;
-    }
-    size_t i = 0;
-    auto num = [&]() -> float {
-        if (i >= tok.size()) return 0.0f;
-        float v = 0.0f;
-        std::from_chars(tok[i].data(), tok[i].data() + tok[i].size(), v);
-        ++i;
-        return v;
-    };
-    GeoFigure *fig = nullptr;
-    auto seg = [&](char op, int count) {
-        GeoSeg s{ op, {} };
-        for (int q = 0; q < count; ++q) s.v[q] = num();
-        fig->segs.push_back(s);
-    };
-    while (i < tok.size()) {
-        std::string op = tok[i++];
-        if (op == "M") {
-            out.figs.emplace_back();
-            fig = &out.figs.back();
-            fig->x = num();
-            fig->y = num();
-        } else if (op == "L" && fig) {
-            seg('L', 2);
-        } else if (op == "Q" && fig) {
-            seg('Q', 4);
-        } else if (op == "C" && fig) {
-            seg('C', 6);
-        } else if (op == "Z" && fig) {
-            fig->closed = true;
-        }
-    }
-    return out;
-}
-
 static LRESULT CALLBACK SecWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto it = g_sec_windows.find(hwnd);
     SecWindow* sw = it == g_sec_windows.end() ? nullptr : it->second;
@@ -3048,7 +2988,7 @@ void* day_xaml_canvas_new(unsigned long long, int (*)(unsigned long long),
     std::fprintf(stderr, "day-toolkit-winui: canvas is unsupported on deprecated windows-xaml\n");
     return day_xaml_container_new();
 }
-void day_xaml_canvas_set_ops(void*, const double*, int, const char*) {}
+void day_xaml_canvas_set_ops(void*, const double*, int, const char*, const double*, int) {}
 #endif
 
 // Recycling-list host: a real ScrollViewer whose Content is a Canvas that holds the row cells

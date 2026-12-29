@@ -39,6 +39,7 @@ log = { workspace = true }
 day-spec = { workspace = true }
 # The realized tree, events and window policy. The ext module (docs/tweaks.md) reads the tree
 # to hand a tweak the native widget; the backend needs no widget builders for that.
+day-canvas-apple = { workspace = true }
 day-core = { workspace = true }
 # Localize the AppKit-built menu chrome (default menu + standard App menu About/Quit).
 day-localization = { workspace = true }

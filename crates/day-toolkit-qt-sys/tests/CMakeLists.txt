@@ -66,6 +66,13 @@ target_compile_options(qt-export PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-
 add_test(NAME qt-export COMMAND qt-export)
 set_tests_properties(qt-export PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(qt-frames frames.cpp ../src/shim.cpp)
+target_compile_features(qt-frames PRIVATE cxx_std_17)
+target_link_libraries(qt-frames PRIVATE Qt6::Widgets Qt6::Svg)
+target_compile_options(qt-frames PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+add_test(NAME qt-frames COMMAND qt-frames)
+set_tests_properties(qt-frames PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(qt-keys keys.cpp ../src/shim.cpp)
 target_compile_features(qt-keys PRIVATE cxx_std_17)
 target_link_libraries(qt-keys PRIVATE Qt6::Widgets Qt6::Svg)

@@ -110,16 +110,20 @@ day_core::tls_group! {
     /// of a tint or a glyph color (`restyle_dynamic_buttons`).
     static BUTTON_STYLE: day_spec::sidetable::SideTable<(gtk4::glib::WeakRef<gtk4::Button>, day_spec::props::ButtonStyleSpec)> = day_spec::sidetable::SideTable::new();
     static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
-    /// Canvas ptr → its display list, ALREADY ENCODED (`replay` writes, the draw func reads). A
-    /// [`SideTable`]: the release sweep drops a dead canvas's list, so a recycled address can't
-    /// briefly draw the previous canvas's ops.
-    ///
-    /// Encoded once per replay rather than once per draw. GTK raises a draw for reasons that have
-    /// nothing to do with the content — a resize, an occlusion change, a window damage event —
-    /// and re-encoding there meant formatting every path segment into a string again for a
-    /// drawing that had not moved, in-process, with no boundary to cross.
     static CONTAINER_KEYS: day_spec::sidetable::SideTable<bool> = day_spec::sidetable::SideTable::new();
-    static OPS: SideTable<(Vec<f64>, Vec<String>)> = SideTable::new();
+    /// Canvas ptr → its drawing (`replay` writes, the draw func reads). A [`SideTable`]: the
+    /// release sweep drops a dead canvas's list, so a recycled address can't briefly draw the
+    /// previous canvas's ops.
+    static OPS: SideTable<Rc<CanvasOps>> = SideTable::new();
+    /// Lines of canvas text laid out lately ([`canvas_layout`]).
+    static CANVAS_LINES: RefCell<CanvasLines> = RefCell::new(CanvasLines {
+        ui_font: None,
+        lines: Generations::new(2048),
+    });
+    /// Images scaled lately to the size a canvas draws them at ([`scaled_copy`]), 32 MB to a
+    /// generation.
+    static CANVAS_COPIES: RefCell<Generations<CopyKey, gtk4::cairo::ImageSurface>> =
+        RefCell::new(Generations::new(32 << 20));
     static TINT_PROVIDERS: RefCell<std::collections::HashSet<String>> =
         RefCell::new(std::collections::HashSet::new());
 
@@ -565,16 +569,6 @@ fn restyle_dynamic_buttons() {
     }
 }
 
-fn cairo_set_color(cr: &gtk4::cairo::Context, bits: f64) {
-    let v = bits as u32;
-    cr.set_source_rgba(
-        f64::from((v >> 16) & 0xff) / 255.0,
-        f64::from((v >> 8) & 0xff) / 255.0,
-        f64::from(v & 0xff) / 255.0,
-        f64::from((v >> 24) & 0xff) / 255.0,
-    );
-}
-
 /// A wire color (`0xAARRGGBB`) as cairo's four unit channels, red first.
 fn cairo_rgba(bits: u32) -> (f64, f64, f64, f64) {
     (
@@ -585,65 +579,75 @@ fn cairo_rgba(bits: u32) -> (f64, f64, f64, f64) {
     )
 }
 
-/// A decoded kind-14 record (set-gradient), waiting for its shape record. Unit geometry
-/// resolves against the shape's bounding box; stops are (offset, 0xAARRGGBB).
-struct PendingGradient {
-    /// Encoded gradient type: 0 = linear (a,b→c,d unit points), 1 = radial (a,b center, c
-    /// radius), 2 = conic (a,b center, c start angle in canvas degrees).
-    kind: u8,
-    a: f64,
-    b: f64,
-    c: f64,
-    d: f64,
-    stops: Vec<(f64, u32)>,
-}
-
-impl PendingGradient {
-    /// Install the gradient as the cairo source, resolved against the shape's bbox. `reach` is
-    /// how far past the bbox the drawing can extend (a stroke's half width times its miter
-    /// limit; `0` for a fill): a conic gradient is a finite fan and has to cover that too.
-    fn set_source(&self, cr: &gtk4::cairo::Context, bbox: (f64, f64, f64, f64), reach: f64) {
-        let (x, y, w, h) = bbox;
-        let stops = |g: &gtk4::cairo::Gradient| {
-            for (o, bits) in &self.stops {
-                let (r, gr, b, a) = cairo_rgba(*bits);
-                g.add_color_stop_rgba(*o, r, gr, b, a);
-            }
-        };
-        match self.kind {
-            1 => {
-                // Radial, elliptical-to-bounds: a circular gradient in the unit space of the
-                // bounds, mapped by the PATTERN matrix (user → pattern space, so the inverse
-                // of the unit→bounds map).
-                let rg =
-                    gtk4::cairo::RadialGradient::new(self.a, self.b, 0.0, self.a, self.b, self.c);
-                stops(rg.as_ref());
-                let m = gtk4::cairo::Matrix::new(1.0 / w, 0.0, 0.0, 1.0 / h, -x / w, -y / h);
-                rg.set_matrix(m);
-                let _ = cr.set_source(&rg);
-            }
-            2 => {
-                let (cx, cy) = (x + self.a * w, y + self.b * h);
-                // Far enough to reach the farthest corner of the bounds from the center.
-                let far = [(x, y), (x + w, y), (x, y + h), (x + w, y + h)]
-                    .iter()
-                    .map(|(px, py)| (px - cx).hypot(py - cy))
-                    .fold(0.0, f64::max);
-                let radius = far + reach.max(0.0) + 2.0;
-                set_conic_source(cr, cx, cy, radius, self.c, &self.stops);
-            }
-            _ => {
-                let lg = gtk4::cairo::LinearGradient::new(
-                    x + self.a * w,
-                    y + self.b * h,
-                    x + self.c * w,
-                    y + self.d * h,
-                );
-                stops(lg.as_ref());
-                let _ = cr.set_source(&lg);
-            }
+/// Install `paint` as the cairo source for a shape whose gradient box is `bounds`. `reach` is
+/// how far past that box the drawing can extend (a stroke's half width times its miter limit;
+/// `0` for a fill): a conic gradient is a finite fan and has to cover that too.
+fn set_paint(cr: &gtk4::cairo::Context, paint: &day_spec::Paint, bounds: Rect, reach: f64) {
+    use day_spec::Paint;
+    let (x, y, w, h) = (
+        bounds.origin.x,
+        bounds.origin.y,
+        bounds.size.width,
+        bounds.size.height,
+    );
+    let ramp = |g: &gtk4::cairo::Gradient, stops: &[(f64, day_spec::Ink)]| {
+        for (at, ink) in stops {
+            let c = ink.resolved();
+            g.add_color_stop_rgba(*at, c.r, c.g, c.b, c.a);
+        }
+    };
+    match paint {
+        Paint::Solid(ink) => set_color(cr, ink.resolved()),
+        Paint::Linear(g) => {
+            let lg = gtk4::cairo::LinearGradient::new(
+                x + g.start.x * w,
+                y + g.start.y * h,
+                x + g.end.x * w,
+                y + g.end.y * h,
+            );
+            ramp(lg.as_ref(), &g.stops);
+            let _ = cr.set_source(&lg);
+        }
+        // Elliptical to the bounds: a circular gradient in their unit space, mapped by the
+        // PATTERN matrix, which runs from user space to the pattern's.
+        Paint::Radial(g) if w > 0.0 && h > 0.0 => {
+            let (cx, cy) = (g.center.x, g.center.y);
+            let rg = gtk4::cairo::RadialGradient::new(cx, cy, 0.0, cx, cy, g.radius);
+            ramp(rg.as_ref(), &g.stops);
+            rg.set_matrix(gtk4::cairo::Matrix::new(
+                1.0 / w,
+                0.0,
+                0.0,
+                1.0 / h,
+                -x / w,
+                -y / h,
+            ));
+            let _ = cr.set_source(&rg);
+        }
+        // A box with no area has only the ramp's end to show.
+        Paint::Radial(g) => {
+            let last = g.stops.last();
+            set_color(cr, last.map_or(day_spec::Color::CLEAR, |s| s.1.resolved()));
+        }
+        Paint::Conic(g) => {
+            let (cx, cy) = (x + g.center.x * w, y + g.center.y * h);
+            // Far enough to reach the farthest corner of the bounds from the center.
+            let far = [(x, y), (x + w, y), (x, y + h), (x + w, y + h)]
+                .iter()
+                .map(|(px, py)| (px - cx).hypot(py - cy))
+                .fold(0.0, f64::max);
+            let radius = far + reach.max(0.0) + 2.0;
+            set_conic_source(cr, cx, cy, radius, g.start.degrees(), &conic_stops(g));
         }
     }
+}
+
+/// A conic gradient's stops with their inks resolved for the appearance drawn now.
+fn conic_stops(g: &day_spec::ConicGradient) -> Vec<(f64, u32)> {
+    g.stops
+        .iter()
+        .map(|(at, ink)| (*at, color_bits(ink.resolved())))
+        .collect()
 }
 
 /// One wedge of a conic gradient: from `from` to `to` (canvas degrees, clockwise), running from
@@ -922,141 +926,145 @@ fn color_bits(c: day_spec::Color) -> u32 {
 /// canvas paints one ([`set_conic_source`]): what a Day container draws itself where GSK's
 /// cairo renderer would not draw the CSS gradient ([`SurfaceStyle::draws_conic`]).
 fn paint_conic_fill(cr: &gtk4::cairo::Context, w: f64, h: f64, g: &day_spec::ConicGradient) {
-    let stops: Vec<(f64, u32)> = g
-        .stops
-        .iter()
-        .map(|(offset, ink)| (*offset, color_bits(ink.resolved())))
-        .collect();
     let (cx, cy) = (g.center.x * w, g.center.y * h);
     let far = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
         .iter()
         .map(|(px, py)| (px - cx).hypot(py - cy))
         .fold(0.0, f64::max);
     cr.new_path();
-    set_conic_source(cr, cx, cy, far + 2.0, g.start.degrees(), &stops);
+    set_conic_source(cr, cx, cy, far + 2.0, g.start.degrees(), &conic_stops(g));
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 }
 
-/// Trace an encoded path ("M x y L x y Q .. C .. Z", see `day_spec::encode_path`) into the
-/// cairo context, returning its bounding box for gradient resolution.
-///
-/// Tolerant by construction: a malformed token is skipped rather than aborting the page, because
-/// this data crosses an encode/decode boundary and a half-drawn frame beats a blank one.
-fn cairo_trace_path(cr: &gtk4::cairo::Context, spec: &str) -> (f64, f64, f64, f64) {
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    let mut it = spec.split_whitespace();
-    let num = |it: &mut std::str::SplitWhitespace| it.next().and_then(|s| s.parse::<f64>().ok());
-    // cairo has no quadratic primitive, so quads are elevated to cubics exactly.
-    let mut cur = (0.0f64, 0.0f64);
-    while let Some(tok) = it.next() {
-        match tok {
-            "M" => {
-                if let (Some(x), Some(y)) = (num(&mut it), num(&mut it)) {
-                    cr.move_to(x, y);
-                    cur = (x, y);
-                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+/// Trace `shape` into the cairo context as the current path.
+fn trace_shape(cr: &gtk4::cairo::Context, shape: &day_spec::Shape) {
+    use day_spec::Shape;
+    match shape {
+        Shape::Rect(r) => cr.rectangle(r.origin.x, r.origin.y, r.size.width, r.size.height),
+        Shape::RoundedRect(r, radius) => cairo_rounded_rect(
+            cr,
+            r.origin.x,
+            r.origin.y,
+            r.size.width,
+            r.size.height,
+            *radius,
+        ),
+        // Four cubics rather than a unit circle under a scale: a box with no width has no
+        // inverse to scale by, and cairo refuses everything drawn after such a matrix.
+        Shape::Ellipse(r) => {
+            const K: f64 = 0.552_284_749_830_793_6;
+            let (rx, ry) = (r.size.width / 2.0, r.size.height / 2.0);
+            let (cx, cy) = (r.origin.x + rx, r.origin.y + ry);
+            let (kx, ky) = (K * rx, K * ry);
+            cr.move_to(cx + rx, cy);
+            cr.curve_to(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry);
+            cr.curve_to(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy);
+            cr.curve_to(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry);
+            cr.curve_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy);
+            cr.close_path();
+        }
+        Shape::Line(a, b) => {
+            cr.move_to(a.x, a.y);
+            cr.line_to(b.x, b.y);
+        }
+        Shape::Polygon(pts) => {
+            for (i, p) in pts.iter().enumerate() {
+                if i == 0 {
+                    cr.move_to(p.x, p.y);
+                } else {
+                    cr.line_to(p.x, p.y);
                 }
             }
-            "L" => {
-                if let (Some(x), Some(y)) = (num(&mut it), num(&mut it)) {
-                    cr.line_to(x, y);
-                    cur = (x, y);
-                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-                }
+            if !pts.is_empty() {
+                cr.close_path();
             }
-            "Q" => {
-                if let (Some(cx), Some(cy), Some(x), Some(y)) =
-                    (num(&mut it), num(&mut it), num(&mut it), num(&mut it))
-                {
-                    let c1 = (
-                        cur.0 + 2.0 / 3.0 * (cx - cur.0),
-                        cur.1 + 2.0 / 3.0 * (cy - cur.1),
-                    );
-                    let c2 = (x + 2.0 / 3.0 * (cx - x), y + 2.0 / 3.0 * (cy - y));
-                    cr.curve_to(c1.0, c1.1, c2.0, c2.1, x, y);
-                    cur = (x, y);
-                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-                }
+        }
+        Shape::Arc { .. } => trace_path(cr, &shape.to_path()),
+        Shape::Path(path) => trace_path(cr, path),
+    }
+}
+
+/// Trace a path's segments. cairo has no quadratic, so quads are elevated to cubics exactly.
+fn trace_path(cr: &gtk4::cairo::Context, path: &day_spec::Path) {
+    use day_spec::PathSeg;
+    let mut at = day_spec::Point::ZERO;
+    for seg in &path.segs {
+        match *seg {
+            PathSeg::Move(p) => {
+                cr.move_to(p.x, p.y);
+                at = p;
             }
-            "C" => {
-                if let (Some(ax), Some(ay), Some(bx), Some(by), Some(x), Some(y)) = (
-                    num(&mut it),
-                    num(&mut it),
-                    num(&mut it),
-                    num(&mut it),
-                    num(&mut it),
-                    num(&mut it),
-                ) {
-                    cr.curve_to(ax, ay, bx, by, x, y);
-                    cur = (x, y);
-                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-                }
+            PathSeg::Line(p) => {
+                cr.line_to(p.x, p.y);
+                at = p;
             }
-            "Z" => cr.close_path(),
-            _ => {}
+            PathSeg::Quad(c, p) => {
+                cr.curve_to(
+                    at.x + 2.0 / 3.0 * (c.x - at.x),
+                    at.y + 2.0 / 3.0 * (c.y - at.y),
+                    p.x + 2.0 / 3.0 * (c.x - p.x),
+                    p.y + 2.0 / 3.0 * (c.y - p.y),
+                    p.x,
+                    p.y,
+                );
+                at = p;
+            }
+            PathSeg::Cubic(a, b, p) => {
+                cr.curve_to(a.x, a.y, b.x, b.y, p.x, p.y);
+                at = p;
+            }
+            PathSeg::Close => cr.close_path(),
         }
     }
-    if x0 > x1 {
-        return (0.0, 0.0, 0.0, 0.0);
-    }
-    (x0, y0, x1 - x0, y1 - y0)
 }
 
-/// The dash/cap/join a kind-18 record carries, waiting for the stroke it applies to.
-#[derive(Default)]
-struct PendingStroke {
-    cap: f64,
-    join: f64,
-    miter: f64,
-    phase: f64,
-    dashes: Vec<f64>,
-}
-
-impl PendingStroke {
-    fn apply(&self, cr: &gtk4::cairo::Context) {
-        use gtk4::cairo::{LineCap, LineJoin};
-        cr.set_line_cap(match self.cap as i32 {
-            1 => LineCap::Round,
-            2 => LineCap::Square,
-            _ => LineCap::Butt,
-        });
-        cr.set_line_join(match self.join as i32 {
-            1 => LineJoin::Round,
-            2 => LineJoin::Bevel,
-            _ => LineJoin::Miter,
-        });
-        cr.set_miter_limit(self.miter);
-        cr.set_dash(&self.dashes, self.phase);
+/// How `shape` fills: a path brings its own rule, everything else has no overlap to rule on.
+fn fill_rule(shape: &day_spec::Shape) -> gtk4::cairo::FillRule {
+    match shape {
+        day_spec::Shape::Path(p) if p.rule == day_spec::FillRule::EvenOdd => {
+            gtk4::cairo::FillRule::EvenOdd
+        }
+        _ => gtk4::cairo::FillRule::Winding,
     }
 }
 
-/// The family/weight/slant a kind-19 record carries, waiting for the text it applies to.
-#[derive(Default)]
-struct PendingFont {
-    weight: f64,
-    italic: bool,
-    family: String,
+/// Set the whole of a stroke's state, so nothing carries over from the stroke before.
+fn set_stroke(cr: &gtk4::cairo::Context, style: &day_spec::StrokeStyle) {
+    use gtk4::cairo::{LineCap, LineJoin};
+    cr.set_line_width(style.width);
+    cr.set_line_cap(match style.cap {
+        day_spec::LineCap::Butt => LineCap::Butt,
+        day_spec::LineCap::Round => LineCap::Round,
+        day_spec::LineCap::Square => LineCap::Square,
+    });
+    cr.set_line_join(match style.join {
+        day_spec::LineJoin::Miter => LineJoin::Miter,
+        day_spec::LineJoin::Round => LineJoin::Round,
+        day_spec::LineJoin::Bevel => LineJoin::Bevel,
+    });
+    cr.set_miter_limit(style.miter_limit);
+    // A pattern cairo rejects (a negative run, or nothing but zeros) would put the context in
+    // an error state, where it draws nothing more at all: such a line is solid instead.
+    let runs = style.dash.iter().all(|v| *v >= 0.0) && style.dash.iter().sum::<f64>() > 0.0;
+    cr.set_dash(if runs { &style.dash } else { &[] }, style.dash_phase);
 }
 
 /// The Pango description canvas text draws and measures with (docs/fonts.md): the requested
 /// family or, for the default, the family of GTK's own UI font, so canvas text matches labels;
 /// an ABSOLUTE size, so a point stays a cairo user unit whatever the Xft DPI says.
-fn canvas_font_desc(size: f64, font: &PendingFont) -> gtk4::pango::FontDescription {
+fn canvas_font_desc(size: f64, font: &day_spec::CanvasFont) -> gtk4::pango::FontDescription {
     use gtk4::pango;
-    let mut desc = if font.family.is_empty() {
+    let mut desc = if font.family_str().is_empty() {
         default_ui_font_desc()
     } else {
         let mut d = pango::FontDescription::new();
-        d.set_family(&font.family);
+        d.set_family(font.family_str());
         d
     };
-    let weight = if font.weight > 0.0 {
-        day_spec::FontWeight::from_css(font.weight as u16)
-    } else {
-        day_spec::FontWeight::Regular
-    };
-    desc.set_weight(pango_weight(weight));
+    desc.set_weight(pango_weight(
+        font.weight.unwrap_or(day_spec::FontWeight::Regular),
+    ));
     desc.set_style(if font.italic {
         pango::Style::Italic
     } else {
@@ -1085,52 +1093,26 @@ fn day_weight(w: gtk4::pango::Weight) -> day_spec::FontWeight {
     day_spec::FontWeight::from_css(w.into_glib().clamp(100, 900) as u16)
 }
 
-/// Put the stroke state back to Day's defaults, so a styled stroke never leaks into the next one.
-fn reset_stroke(cr: &gtk4::cairo::Context) {
-    cr.set_line_cap(gtk4::cairo::LineCap::Butt);
-    cr.set_line_join(gtk4::cairo::LineJoin::Miter);
-    cr.set_miter_limit(10.0);
-    cr.set_dash(&[], 0.0);
-}
-
-/// The shadow a kind-24 record sets (docs/canvas.md "Shadows"): graphics state, cast by every
-/// drawing record until it is replaced or the save it was set under is restored. cairo has no
-/// shadow state of its own, so `cairo_draw` keeps this beside cairo's save stack.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct CanvasShadow {
-    /// The offset, in points of the canvas as a whole: the current transform does not move it.
-    dx: f64,
-    dy: f64,
-    /// The CSS blur radius in points, twice the Gaussian's standard deviation.
-    blur: f64,
-    /// `0xAARRGGBB`.
-    color: u32,
-}
-
-/// The prefix records waiting for the drawing record they apply to: the gradient (kind 14),
-/// the stroke style (18), the font (19) and the image source region (23).
-#[derive(Default)]
-struct CanvasPrefix {
-    gradient: Option<PendingGradient>,
-    stroke: Option<PendingStroke>,
-    font: Option<PendingFont>,
-    source: Option<day_spec::Rect>,
-}
-
-/// The cairo operator for a kind-25 record's mode number ([`day_spec::BlendMode::wire`]). The
-/// separable modes are cairo's own; `Add` is its Porter-Duff "plus" and `Erase` its
-/// destination-out. A number this decoder does not know draws normally.
-fn blend_operator(mode: i32) -> gtk4::cairo::Operator {
+/// The cairo operator for a blend mode. The separable modes are cairo's own; `Add` is its
+/// Porter-Duff "plus" and `Erase` its destination-out.
+fn blend_operator(mode: day_spec::BlendMode) -> gtk4::cairo::Operator {
+    use day_spec::BlendMode;
     use gtk4::cairo::Operator;
     match mode {
-        1 => Operator::Multiply,
-        2 => Operator::Screen,
-        3 => Operator::Overlay,
-        4 => Operator::Darken,
-        5 => Operator::Lighten,
-        6 => Operator::Add,
-        7 => Operator::DestOut,
-        _ => Operator::Over,
+        BlendMode::Normal => Operator::Over,
+        BlendMode::Multiply => Operator::Multiply,
+        BlendMode::Screen => Operator::Screen,
+        BlendMode::Overlay => Operator::Overlay,
+        BlendMode::Darken => Operator::Darken,
+        BlendMode::Lighten => Operator::Lighten,
+        BlendMode::Add => Operator::Add,
+        BlendMode::Erase => Operator::DestOut,
+        BlendMode::ColorDodge => Operator::ColorDodge,
+        BlendMode::ColorBurn => Operator::ColorBurn,
+        BlendMode::HardLight => Operator::HardLight,
+        BlendMode::SoftLight => Operator::SoftLight,
+        BlendMode::Difference => Operator::Difference,
+        BlendMode::Exclusion => Operator::Exclusion,
     }
 }
 
@@ -1196,46 +1178,78 @@ fn blur_alpha(data: &mut [u8], width: usize, height: usize, stride: usize, sigma
         }
         return;
     }
-    for (left, right) in box_blur_passes(sigma) {
-        if left + right == 0 {
+    let mut sums = vec![0u32; width];
+    let mut before = Vec::new();
+    for reach in box_blur_passes(sigma) {
+        if reach == (0, 0) {
             continue;
         }
-        for y in 0..height {
-            box_blur_line(data, y * stride, 1, width, (left, right), &mut scratch);
+        for row in data.chunks_mut(stride).take(height) {
+            box_blur_row(&mut row[..width], reach, &mut scratch);
         }
-        for x in 0..width {
-            box_blur_line(data, x, stride, height, (left, right), &mut scratch);
+        box_blur_columns(data, stride, reach, &mut sums, &mut before);
+    }
+}
+
+/// The mean of `sum` over `window` bytes, rounded, for one `window`: a multiplication, which a
+/// compiler does several of at once. A sum is at most 255 windows, so 32 bits hold the product.
+fn box_mean(window: usize) -> impl Fn(u32) -> u8 {
+    let share = (1u32 << 24) / window as u32;
+    move |sum| ((sum * share + (1 << 23)) >> 24) as u8
+}
+
+/// One box-blur pass along a row: each byte becomes the mean of the window reaching `left`
+/// before it and `right` after it. A running sum, so the cost does not grow with the window.
+fn box_blur_row(row: &mut [u8], (left, right): (usize, usize), scratch: &mut [u8]) {
+    let n = row.len();
+    let before = &mut scratch[..n];
+    before.copy_from_slice(row);
+    let mean = box_mean(left + right + 1);
+    let mut sum: u32 = before.iter().take(right + 1).map(|v| u32::from(*v)).sum();
+    for i in 0..n {
+        row[i] = mean(sum);
+        if let Some(v) = before.get(i + right + 1) {
+            sum += u32::from(*v);
+        }
+        if i >= left {
+            sum -= u32::from(before[i - left]);
         }
     }
 }
 
-/// One box-blur pass over the `n` bytes at `start`, `start + step`, …: each becomes the mean
-/// of the window reaching `reach.0` before it and `reach.1` after it. A running sum, so the
-/// cost does not grow with the window.
-fn box_blur_line(
+/// The same pass down every column at once: one running sum to a column, worked through row by
+/// row, which is the order the memory is in. `before` is somewhere to keep the bytes as they
+/// were.
+fn box_blur_columns(
     data: &mut [u8],
-    start: usize,
-    step: usize,
-    n: usize,
-    reach: (usize, usize),
-    scratch: &mut [u8],
+    stride: usize,
+    (left, right): (usize, usize),
+    sums: &mut [u32],
+    before: &mut Vec<u8>,
 ) {
-    let (left, right) = reach;
-    for (i, s) in scratch.iter_mut().enumerate().take(n) {
-        *s = data[start + i * step];
-    }
-    let window = (left + right + 1) as u32;
-    let mut sum: u32 = scratch[..n.min(right + 1)]
-        .iter()
-        .map(|v| u32::from(*v))
-        .sum();
-    for i in 0..n {
-        data[start + i * step] = ((sum + window / 2) / window).min(255) as u8;
-        if i + right + 1 < n {
-            sum += u32::from(scratch[i + right + 1]);
+    before.clear();
+    before.extend_from_slice(data);
+    let mean = box_mean(left + right + 1);
+    let was = |y: usize| before.chunks(stride).nth(y);
+    sums.fill(0);
+    for row in before.chunks(stride).take(right + 1) {
+        for (sum, v) in sums.iter_mut().zip(row) {
+            *sum += u32::from(*v);
         }
-        if i >= left {
-            sum -= u32::from(scratch[i - left]);
+    }
+    for (y, row) in data.chunks_mut(stride).enumerate() {
+        for (v, sum) in row.iter_mut().zip(sums.iter()) {
+            *v = mean(*sum);
+        }
+        if let Some(next) = was(y + right + 1) {
+            for (sum, v) in sums.iter_mut().zip(next) {
+                *sum += u32::from(*v);
+            }
+        }
+        if let Some(gone) = y.checked_sub(left).and_then(was) {
+            for (sum, v) in sums.iter_mut().zip(gone) {
+                *sum -= u32::from(*v);
+            }
         }
     }
 }
@@ -1266,93 +1280,936 @@ fn convolve_line(
     }
 }
 
-/// The most pixels one shadow's mask may hold: a full 16,384-pixel export side squared would
-/// be a quarter of a gigabyte per shadow, so past this the shadow is skipped, not the drawing.
-const SHADOW_MASK_LIMIT: i64 = 64 << 20;
+/// An axis-aligned box by its edges, empty when an edge has passed its opposite.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Extent {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
 
-/// Draw the shadow of what `draw` paints (docs/canvas.md "Shadows"). cairo has neither a
-/// shadow nor a blur, so this is the emulation: `draw` runs once into a recording surface at
-/// device resolution, the recording's coverage is copied into an 8-bit mask around its ink
-/// extents, the mask is blurred, and the shadow color is painted through it at the offset.
-///
-/// `base` is the transform the canvas started with and `density` the device pixels per unit
-/// of cairo's device space: the offset and the blur are in points of the canvas as a whole,
-/// so they take `base` (an export's scale) and never the current transform. The mask is
-/// painted with the context's operator and under its clip, as the shape itself is.
-fn cast_shadow(
-    cr: &gtk4::cairo::Context,
-    shadow: &CanvasShadow,
-    base: &gtk4::cairo::Matrix,
+impl Extent {
+    const EMPTY: Extent = Extent {
+        x0: f64::INFINITY,
+        y0: f64::INFINITY,
+        x1: f64::NEG_INFINITY,
+        y1: f64::NEG_INFINITY,
+    };
+    const ALL: Extent = Extent {
+        x0: f64::NEG_INFINITY,
+        y0: f64::NEG_INFINITY,
+        x1: f64::INFINITY,
+        y1: f64::INFINITY,
+    };
+
+    fn of(r: Rect) -> Self {
+        // A negative size draws the same rectangle from its other corner.
+        let (x, y) = (r.origin.x + r.size.width, r.origin.y + r.size.height);
+        Extent {
+            x0: r.origin.x.min(x),
+            y0: r.origin.y.min(y),
+            x1: r.origin.x.max(x),
+            y1: r.origin.y.max(y),
+        }
+    }
+    fn is_empty(self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+    fn grown(self, by: f64) -> Self {
+        Extent {
+            x0: self.x0 - by,
+            y0: self.y0 - by,
+            x1: self.x1 + by,
+            y1: self.y1 + by,
+        }
+    }
+    fn moved(self, dx: f64, dy: f64) -> Self {
+        Extent {
+            x0: self.x0 + dx,
+            y0: self.y0 + dy,
+            x1: self.x1 + dx,
+            y1: self.y1 + dy,
+        }
+    }
+    fn union(self, o: Extent) -> Self {
+        Extent {
+            x0: self.x0.min(o.x0),
+            y0: self.y0.min(o.y0),
+            x1: self.x1.max(o.x1),
+            y1: self.y1.max(o.y1),
+        }
+    }
+    fn meet(self, o: Extent) -> Self {
+        Extent {
+            x0: self.x0.max(o.x0),
+            y0: self.y0.max(o.y0),
+            x1: self.x1.min(o.x1),
+            y1: self.y1.min(o.y1),
+        }
+    }
+    /// The box round this one after `map` has moved its corners.
+    fn mapped(self, map: impl Fn(f64, f64) -> (f64, f64)) -> Self {
+        if self.is_empty() {
+            return Extent::EMPTY;
+        }
+        [
+            (self.x0, self.y0),
+            (self.x1, self.y0),
+            (self.x0, self.y1),
+            (self.x1, self.y1),
+        ]
+        .into_iter()
+        .map(|(x, y)| map(x, y))
+        .fold(Extent::EMPTY, |e, (x, y)| Extent {
+            x0: e.x0.min(x),
+            y0: e.y0.min(y),
+            x1: e.x1.max(x),
+            y1: e.y1.max(y),
+        })
+    }
+    /// Out to whole pixels: the corner, and the size as cairo's surfaces take it. `None` when
+    /// there is nothing in it, or more than one offscreen picture may hold.
+    fn pixels(self) -> Option<(f64, f64, i32, i32)> {
+        let (x, y) = (self.x0.floor(), self.y0.floor());
+        let (w, h) = (self.x1.ceil() - x, self.y1.ceil() - y);
+        (w >= 1.0 && h >= 1.0 && w * h <= OFFSCREEN_LIMIT).then_some((x, y, w as i32, h as i32))
+    }
+}
+
+/// The most pixels one offscreen picture may hold (a layer, or a shadow's mask): a full
+/// 16,384-pixel export side squared would be a gigabyte. Past this a shadow is left out and a
+/// layer is drawn without one, never the drawing.
+const OFFSCREEN_LIMIT: f64 = (64 << 20) as f64;
+
+/// A canvas's drawing as its painter takes it: the operations themselves, so nothing is
+/// formatted and parsed on the way, and what a layer needs to know before it is drawn.
+struct CanvasOps {
+    ops: Vec<DrawOp>,
+    /// Every layer, in the order of their [`DrawOp::Layer`]s.
+    layers: Vec<LayerSpan>,
+    /// The whole drawing as a layer of its own, where it has to be composed apart from what is
+    /// behind the canvas: blend modes and masks work on what THIS canvas has drawn, and an
+    /// erased part must come out clear (docs/canvas.md "Blend modes").
+    apart: Option<LayerSpan>,
+}
+
+/// What a layer holds, found once when the drawing arrives.
+#[derive(Clone, Debug)]
+struct LayerSpan {
+    /// Its operations, without the `Layer` and the `Restore` round them.
+    ops: std::ops::Range<usize>,
+    /// Where they can leave a mark, in points of the canvas: an offscreen picture this big
+    /// holds all of it.
+    ink: Extent,
+    /// Whether they need pixels to work on even in a document: PDF has the separable blend
+    /// modes, and neither `Add`, `Erase` nor a mask.
+    pixels: bool,
+}
+
+/// What decides where a mark shows, while [`CanvasOps::new`] walks a drawing.
+#[derive(Clone, Copy)]
+struct Reach {
+    ctm: day_spec::Affine,
+    clip: Extent,
+    shadow: Option<day_spec::Shadow>,
+}
+
+impl Reach {
+    /// Where a mark filling `e` (in points of the canvas) shows, its shadow included.
+    fn shows(&self, e: Extent) -> Extent {
+        let e = match self.shadow {
+            Some(s) => e.union(e.moved(s.dx, s.dy).grown(s.blur * 1.5 + 1.0)),
+            None => e,
+        };
+        e.meet(self.clip)
+    }
+}
+
+impl CanvasOps {
+    fn new(ops: &[DrawOp]) -> Self {
+        use day_spec::BlendMode;
+        let mut out = CanvasOps {
+            ops: ops.to_vec(),
+            layers: Vec::new(),
+            apart: None,
+        };
+        let composes = |op: &DrawOp| match op {
+            DrawOp::Layer(_) => true,
+            DrawOp::Blend(mode) => *mode != BlendMode::Normal,
+            _ => false,
+        };
+        if !ops.iter().any(composes) {
+            return out;
+        }
+        let whole = LayerSpan {
+            ops: 0..ops.len(),
+            ink: Extent::EMPTY,
+            pixels: false,
+        };
+        let mut now = Reach {
+            ctm: day_spec::Affine::IDENTITY,
+            clip: Extent::ALL,
+            shadow: None,
+        };
+        // The layers open here, innermost last, by their place in `layers`; the whole drawing is
+        // round them all. A plain save leaves `None` beside its state.
+        let (mut root, mut isolate) = (whole, false);
+        let mut saved: Vec<(Reach, Option<usize>)> = Vec::new();
+        for (i, op) in ops.iter().enumerate() {
+            let inner = saved.iter().rev().find_map(|(_, layer)| *layer);
+            let mut mark = None;
+            let mut needs_pixels = false;
+            match op {
+                DrawOp::Save => saved.push((now, None)),
+                DrawOp::Layer(style) => {
+                    needs_pixels = style.mask;
+                    isolate |= style.mask && inner.is_none();
+                    saved.push((now, Some(out.layers.len())));
+                    now.shadow = None;
+                    out.layers.push(LayerSpan {
+                        ops: i + 1..ops.len(),
+                        ink: Extent::EMPTY,
+                        pixels: false,
+                    });
+                }
+                DrawOp::Restore => {
+                    let Some((was, layer)) = saved.pop() else {
+                        continue;
+                    };
+                    now = was;
+                    if let Some(at) = layer
+                        && let Some(DrawOp::Layer(style)) =
+                            ops.get(out.layers[at].ops.start.wrapping_sub(1))
+                    {
+                        out.layers[at].ops.end = i;
+                        // A mask only takes away.
+                        if !style.mask {
+                            let ink = out.layers[at].ink.grown(style.blur * 1.5);
+                            mark = Some(now.shows(ink));
+                        }
+                    }
+                }
+                DrawOp::Concat(m) => now.ctm = m.then(now.ctm),
+                DrawOp::Clip(shape) => {
+                    let ctm = now.ctm;
+                    let clip = Extent::of(shape.bounds()).mapped(|x, y| through(&ctm, x, y));
+                    now.clip = now.clip.meet(clip);
+                }
+                DrawOp::Shadow(s) => now.shadow = s.filter(|s| s.color.resolved().a > 0.0),
+                DrawOp::Blend(mode) => {
+                    needs_pixels = matches!(mode, BlendMode::Add | BlendMode::Erase);
+                    isolate |= *mode != BlendMode::Normal && inner.is_none();
+                }
+                _ => {
+                    let ctm = now.ctm;
+                    // A pixel round it for antialiasing.
+                    let ink = op_ink(op).mapped(|x, y| through(&ctm, x, y)).grown(1.0);
+                    mark = Some(now.shows(ink));
+                }
+            }
+            // The layer a mark belongs to is the one still open after a `Restore` took its own.
+            let inner = match op {
+                DrawOp::Restore => saved.iter().rev().find_map(|(_, layer)| *layer),
+                _ => inner,
+            };
+            let span = match inner {
+                Some(at) => &mut out.layers[at],
+                None => &mut root,
+            };
+            span.pixels |= needs_pixels;
+            if let Some(e) = mark {
+                span.ink = span.ink.union(e);
+            }
+        }
+        out.apart = isolate.then_some(root);
+        out
+    }
+
+    /// The layer the `DrawOp::Layer` at `at` begins.
+    fn layer(&self, at: usize) -> Option<&LayerSpan> {
+        self.layers
+            .binary_search_by_key(&(at + 1), |span| span.ops.start)
+            .ok()
+            .and_then(|i| self.layers.get(i))
+    }
+}
+
+/// A point through a Day transform.
+fn through(m: &day_spec::Affine, x: f64, y: f64) -> (f64, f64) {
+    let p = m.apply(day_spec::Point::new(x, y));
+    (p.x, p.y)
+}
+
+/// Where one drawing operation can put ink, in the coordinates it is given in.
+fn op_ink(op: &DrawOp) -> Extent {
+    // Half the width, or the longest miter or square cap that can stand out from the line.
+    let pen = |style: &day_spec::StrokeStyle| {
+        let miter = if style.join == day_spec::LineJoin::Miter {
+            style.miter_limit.max(1.0)
+        } else {
+            1.0
+        };
+        style.width.max(0.0) / 2.0 * miter.max(std::f64::consts::SQRT_2)
+    };
+    match op {
+        DrawOp::Fill(shape, _) => Extent::of(shape.bounds()),
+        DrawOp::Stroke(shape, _, style) => Extent::of(shape.bounds()).grown(pen(style)),
+        DrawOp::Text {
+            text,
+            at,
+            size,
+            anchor,
+            font,
+            ..
+        } => {
+            let layout = canvas_layout(text, *size, font);
+            let (ink, _) = layout.extents();
+            let (x, y) = text_origin(&layout, *at, *anchor);
+            let px = |v: i32| f64::from(v) / f64::from(gtk4::pango::SCALE);
+            Extent::of(Rect::new(
+                x + px(ink.x()),
+                y + px(ink.y()),
+                px(ink.width()),
+                px(ink.height()),
+            ))
+        }
+        DrawOp::Image { rect, .. } => Extent::of(*rect),
+        DrawOp::Tile(tile) => Extent::of(tile.rect),
+        DrawOp::Stamp(stamp) => {
+            let one =
+                Extent::of(stamp.shape.bounds()).grown(stamp.stroke.as_ref().map_or(0.0, pen));
+            stamp
+                .at
+                .iter()
+                .fold(Extent::EMPTY, |e, p| e.union(one.moved(p.x, p.y)))
+        }
+        DrawOp::Clip(_)
+        | DrawOp::Shadow(_)
+        | DrawOp::Blend(_)
+        | DrawOp::Layer(_)
+        | DrawOp::Save
+        | DrawOp::Restore
+        | DrawOp::Concat(_) => Extent::EMPTY,
+    }
+}
+
+/// Something a canvas draws onto.
+struct CanvasTarget {
+    cr: gtk4::cairo::Context,
+    /// The transform the canvas started with. The offset and the blur of a shadow, and a
+    /// layer's blur, are in points of the canvas as a whole, so they take this and never the
+    /// current transform.
+    base: gtk4::cairo::Matrix,
+    /// How many device pixels one unit of the context's device space covers: the widget's scale
+    /// factor on screen, where GTK hands over a recording that it rasterizes later; `1` for an
+    /// image. Everything made of pixels is made this fine.
     density: f64,
-    draw: &dyn Fn(&gtk4::cairo::Context),
-) -> Option<()> {
+    /// The picture under `cr` where it is one this painter owns, which is what lets the blend
+    /// modes work on its pixels directly ([`blend_group`]).
+    image: Option<gtk4::cairo::ImageSurface>,
+    /// A document page, where shapes, text and whole images stay what they are.
+    vector: bool,
+}
+
+/// The part of the graphics state cairo does not keep beside its own save stack.
+#[derive(Clone, Copy)]
+struct CanvasState {
+    shadow: Option<day_spec::Shadow>,
+    blend: day_spec::BlendMode,
+    /// Under a transform that flattens everything, which cairo refuses (its context would draw
+    /// nothing more, ever): nothing drawn under it can be seen.
+    flat: bool,
+}
+
+impl CanvasState {
+    const NEW: CanvasState = CanvasState {
+        shadow: None,
+        blend: day_spec::BlendMode::Normal,
+        flat: false,
+    };
+}
+
+impl CanvasTarget {
+    /// Pixels per point of the canvas.
+    fn scale(&self) -> f64 {
+        let b = &self.base;
+        (b.xx() * b.yy() - b.xy() * b.yx()).abs().sqrt() * self.density
+    }
+
+    /// `e`, in the context's current user space, as pixels.
+    fn to_pixels(&self, e: Extent) -> Extent {
+        let (m, k) = (self.cr.matrix(), self.density);
+        e.mapped(|x, y| {
+            let (x, y) = m.transform_point(x, y);
+            (x * k, y * k)
+        })
+    }
+
+    /// The box round the clip in force, in pixels.
+    fn clip_pixels(&self) -> Extent {
+        self.cr
+            .clip_extents()
+            .map_or(Extent::EMPTY, |(x0, y0, x1, y1)| {
+                self.to_pixels(Extent { x0, y0, x1, y1 })
+            })
+    }
+
+    /// An empty picture covering the pixels of `e`, and a target drawing onto it with this
+    /// one's transform. The picture's corner comes back in pixels of this target.
+    fn offscreen(
+        &self,
+        e: Extent,
+    ) -> Option<(gtk4::cairo::ImageSurface, CanvasTarget, (f64, f64))> {
+        use gtk4::cairo::{Context, Format, ImageSurface, Matrix};
+        let (x, y, w, h) = e.pixels()?;
+        let picture = ImageSurface::create(Format::ARgb32, w, h).ok()?;
+        let cr = Context::new(&picture).ok()?;
+        let k = self.density;
+        let place = Matrix::new(k, 0.0, 0.0, k, -x, -y);
+        cr.set_matrix(Matrix::multiply(&self.cr.matrix(), &place));
+        let target = CanvasTarget {
+            cr,
+            base: Matrix::multiply(&self.base, &place),
+            density: 1.0,
+            image: Some(picture.clone()),
+            vector: false,
+        };
+        Some((picture, target, (x, y)))
+    }
+}
+
+/// Draw a canvas on `cr`, on screen and for the PDF export alike (docs/canvas.md). `density` is
+/// [`CanvasTarget::density`].
+fn paint_canvas(cr: &gtk4::cairo::Context, list: &CanvasOps, density: f64) {
+    use gtk4::cairo::SurfaceType;
+    let target = CanvasTarget {
+        cr: cr.clone(),
+        base: cr.matrix(),
+        density,
+        image: None,
+        vector: matches!(
+            cr.target().type_(),
+            SurfaceType::Pdf | SurfaceType::Ps | SurfaceType::Svg
+        ),
+    };
+    match &list.apart {
+        Some(whole) => paint_layer(
+            &target,
+            list,
+            &day_spec::LayerStyle::default(),
+            whole,
+            &CanvasState::NEW,
+        ),
+        None => paint_ops(&target, list, 0..list.ops.len()),
+    }
+}
+
+/// Draw a canvas onto a clear picture of its own at `scale` pixels per point. Nothing is behind
+/// it, so nothing has to be composed apart.
+fn paint_picture(
+    picture: &gtk4::cairo::ImageSurface,
+    list: &CanvasOps,
+    scale: f64,
+) -> Result<(), gtk4::cairo::Error> {
+    let cr = gtk4::cairo::Context::new(picture)?;
+    cr.scale(scale, scale);
+    let target = CanvasTarget {
+        base: cr.matrix(),
+        cr,
+        density: 1.0,
+        image: Some(picture.clone()),
+        vector: false,
+    };
+    paint_ops(&target, list, 0..list.ops.len());
+    target.cr.status()
+}
+
+/// Draw a run of a list's operations, starting with no shadow and in the normal mode, and leave
+/// the context's state as it was found but for a clip or transform set outside any save.
+fn paint_ops(target: &CanvasTarget, list: &CanvasOps, run: std::ops::Range<usize>) {
+    use day_spec::BlendMode;
+    let cr = &target.cr;
+    let mut now = CanvasState::NEW;
+    let mut saved: Vec<CanvasState> = Vec::new();
+    let mut i = run.start;
+    while i < run.end {
+        let Some(op) = list.ops.get(i) else { break };
+        i += 1;
+        match op {
+            DrawOp::Save => {
+                let _ = cr.save();
+                saved.push(now);
+            }
+            // A restore with no save to match is dropped: it would otherwise unwind the
+            // caller's own state.
+            DrawOp::Restore => {
+                if let Some(was) = saved.pop() {
+                    let _ = cr.restore();
+                    now = was;
+                }
+            }
+            DrawOp::Concat(m) => {
+                let det = m.a * m.d - m.b * m.c;
+                now.flat |= !det.is_normal();
+                if !now.flat {
+                    cr.transform(gtk4::cairo::Matrix::new(m.a, m.b, m.c, m.d, m.tx, m.ty));
+                }
+            }
+            DrawOp::Shadow(s) => now.shadow = s.filter(|s| s.color.resolved().a > 0.0),
+            DrawOp::Blend(mode) => {
+                now.blend = *mode;
+                // On a picture these are blended by hand, from groups drawn normally.
+                let by_hand = target.image.is_some() && blends_pixels(*mode);
+                cr.set_operator(blend_operator(if by_hand {
+                    BlendMode::Normal
+                } else {
+                    *mode
+                }));
+            }
+            DrawOp::Layer(style) => {
+                let Some(span) = list.layer(i - 1) else {
+                    continue;
+                };
+                if !now.flat {
+                    paint_layer(target, list, style, span, &now);
+                }
+                i = span.ops.end + 1;
+            }
+            _ if now.flat => {}
+            DrawOp::Clip(shape) => {
+                cr.new_path();
+                trace_shape(cr, &shape.as_clip());
+                cr.set_fill_rule(fill_rule(shape));
+                cr.clip();
+            }
+            DrawOp::Stamp(stamp) => paint_stamp(target, stamp, &now),
+            _ => paint_mark(
+                target,
+                &now,
+                &|| target.to_pixels(op_ink(op)),
+                &|cr, density| draw_op(cr, op, density, target.vector),
+            ),
+        }
+    }
+    for _ in saved {
+        let _ = cr.restore();
+    }
+}
+
+/// Draw a layer (docs/canvas.md "Layers"): what it holds goes onto a clear picture just big
+/// enough, which is recolored, blurred, faded and drawn as one, or multiplied into what is
+/// already there for a mask.
+fn paint_layer(
+    target: &CanvasTarget,
+    list: &CanvasOps,
+    style: &day_spec::LayerStyle,
+    span: &LayerSpan,
+    state: &CanvasState,
+) {
+    use gtk4::cairo::Operator;
+    let cr = &target.cr;
+    let opacity = style.opacity.clamp(0.0, 1.0);
+    // The layer as a cairo group: a document keeps it as one, its content still vector.
+    let group = || {
+        cr.push_group();
+        cr.set_operator(Operator::Over);
+        let inside = CanvasTarget {
+            cr: cr.clone(),
+            image: None,
+            ..*target
+        };
+        paint_ops(&inside, list, span.ops.clone());
+        if cr.pop_group_to_source().is_ok() {
+            let _ = cr.paint_with_alpha(opacity);
+        }
+    };
+    if target.vector && !(span.pixels || style.mask || style.filters() || state.shadow.is_some()) {
+        group();
+        return;
+    }
+    let sigma = style.blur.max(0.0) / 2.0 * target.scale();
+    let spread = (sigma * 3.0).ceil();
+    // What can be seen of the finished layer: the part inside the clip, and the part whose
+    // shadow falls inside it. The content that blurs into that part is wanted too.
+    let (base, k) = (target.base, target.density);
+    let clip = target.clip_pixels();
+    let seen = match &state.shadow {
+        Some(s) if !style.mask => {
+            let (dx, dy) = target.base.transform_distance(s.dx * k, s.dy * k);
+            let blur = s.blur * 1.5 * target.scale() + 1.0;
+            clip.union(clip.moved(-dx, -dy).grown(blur))
+        }
+        _ => clip,
+    };
+    // A matrix that adds alpha of its own colors what the content leaves empty as well.
+    let ink = if style.colors.is_some_and(|m| m.0[19] > 0.0) {
+        seen
+    } else {
+        span.ink.mapped(|x, y| {
+            let (x, y) = base.transform_point(x, y);
+            (x * k, y * k)
+        })
+    };
+    let area = ink.grown(spread + 1.0).meet(seen.grown(spread + 1.0));
+    if area.is_empty() {
+        if style.mask {
+            let _ = cr.save();
+            cr.set_operator(Operator::Clear);
+            let _ = cr.paint();
+            let _ = cr.restore();
+        }
+        return;
+    }
+    let Some((mut picture, inner, (x, y))) = target.offscreen(area) else {
+        // More pixels than a picture may hold: the content as it is, unfiltered.
+        if !style.mask {
+            group();
+        }
+        return;
+    };
+    paint_ops(&inner, list, span.ops.clone());
+    // The picture's pixels are reachable once nothing draws on it.
+    drop(inner);
+    if style.filters() {
+        let (w, h, stride) = (picture.width(), picture.height(), picture.stride());
+        if let Ok(mut data) = picture.data() {
+            if let Some(colors) = &style.colors {
+                colors.apply_premultiplied(&mut data, ARGB32_ORDER);
+            }
+            day_spec::blur_premultiplied(&mut data, w as usize, h as usize, stride as usize, sigma);
+        }
+    }
+    // Laid down pixel on pixel, whatever the current transform.
+    let draw = |cr: &gtk4::cairo::Context, density: f64| {
+        let unit = 1.0 / density;
+        let _ = cr.save();
+        cr.set_matrix(gtk4::cairo::Matrix::new(unit, 0.0, 0.0, unit, 0.0, 0.0));
+        if cr.set_source_surface(&picture, x, y).is_ok() {
+            let _ = cr.paint_with_alpha(opacity);
+        }
+        let _ = cr.restore();
+    };
+    if style.mask {
+        let _ = cr.save();
+        cr.set_operator(Operator::DestIn);
+        draw(cr, target.density);
+        let _ = cr.restore();
+    } else {
+        paint_mark(target, state, &|| area, &draw);
+    }
+}
+
+/// Paint one mark (a shape, a line of text, an image, a finished layer) with the shadow and the
+/// blend mode in force. `ink` says which pixels it can touch, asked only where that matters, and
+/// `draw` paints it on whatever context it is given, of that many device pixels to the unit,
+/// reading nothing from it but its transform, clip and operator.
+fn paint_mark(
+    target: &CanvasTarget,
+    state: &CanvasState,
+    ink: &dyn Fn() -> Extent,
+    draw: &dyn Fn(&gtk4::cairo::Context, f64),
+) {
+    if let Some(shadow) = &state.shadow
+        && let Some((mask, x, y)) = shadow_mask(target, shadow, draw)
+    {
+        let (w, h) = (f64::from(mask.width()), f64::from(mask.height()));
+        let area = Extent {
+            x0: x,
+            y0: y,
+            x1: x + w,
+            y1: y + h,
+        };
+        paint_blended(target, state.blend, &|| area, &|cr, density| {
+            let unit = 1.0 / density;
+            let _ = cr.save();
+            cr.set_matrix(gtk4::cairo::Matrix::new(unit, 0.0, 0.0, unit, 0.0, 0.0));
+            set_color(cr, shadow.color.resolved());
+            let _ = cr.mask_surface(&mask, x, y);
+            let _ = cr.restore();
+        });
+    }
+    paint_blended(target, state.blend, ink, draw);
+}
+
+/// Paint `draw` in `mode`: with the operator already set, or on a picture through its pixels
+/// where the mode is one of those cairo is slow at ([`blends_pixels`]).
+///
+/// cairo hands the pixels of a shape to its image library a run at a time, and for these modes
+/// each run goes through a general routine that sets itself up anew and then works pixel by
+/// pixel: eighty large discs took 60 ms a frame. Here the mark is drawn once, normally, into a
+/// group no bigger than it is, and the group is blended whole rows at a time.
+fn paint_blended(
+    target: &CanvasTarget,
+    mode: day_spec::BlendMode,
+    ink: &dyn Fn() -> Extent,
+    draw: &dyn Fn(&gtk4::cairo::Context, f64),
+) {
+    let cr = &target.cr;
+    let Some(image) = target.image.as_ref().filter(|_| blends_pixels(mode)) else {
+        draw(cr, target.density);
+        return;
+    };
+    let area = ink().grown(1.0).meet(target.clip_pixels());
+    let Some((x, y, w, h)) = area.pixels() else {
+        return;
+    };
+    let matrix = cr.matrix();
+    let _ = cr.save();
+    cr.new_path();
+    cr.identity_matrix();
+    cr.rectangle(x, y, f64::from(w), f64::from(h));
+    cr.clip();
+    cr.set_matrix(matrix);
+    // The group keeps the clip, so what comes out of it has the clip's soft edge already.
+    cr.push_group();
+    draw(cr, target.density);
+    let group = cr.pop_group();
+    let _ = cr.restore();
+    if let Ok(group) = group
+        && let Ok(group) = gtk4::cairo::SurfacePattern::try_from(group)
+        && let Ok(group) = group.surface()
+        && let Ok(group) = gtk4::cairo::ImageSurface::try_from(group)
+    {
+        blend_group(image, &group, mode);
+    }
+}
+
+/// Blend a group onto the picture it was pushed from, by the W3C formulas.
+fn blend_group(
+    image: &gtk4::cairo::ImageSurface,
+    group: &gtk4::cairo::ImageSurface,
+    mode: day_spec::BlendMode,
+) {
+    use gtk4::cairo::ffi;
+    let (left, top) = group.device_offset();
+    // Where the group's first pixel is on the picture.
+    let (left, top) = (-left.round() as i64, -top.round() as i64);
+    let (width, height) = (i64::from(image.width()), i64::from(image.height()));
+    let (x0, y0) = (left.max(0), top.max(0));
+    let x1 = (left + i64::from(group.width())).min(width);
+    let y1 = (top + i64::from(group.height())).min(height);
+    let (Ok(stride), Ok(under)) = (
+        usize::try_from(image.stride()),
+        usize::try_from(group.stride()),
+    ) else {
+        return;
+    };
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    image.flush();
+    // SAFETY: `image` is a live image surface, flushed so its pixels are current; the call only
+    // reads the pointer to them.
+    let pixels = unsafe { ffi::cairo_image_surface_get_data(image.to_raw_none()) };
+    if pixels.is_null() {
+        return;
+    }
+    // SAFETY: an image surface's pixels are `height` rows of `stride` bytes, alive while the
+    // surface is. Nothing else touches them here: the context drawing on the surface is idle
+    // until this returns, all of it on this thread, and is told of the change below.
+    let to = unsafe { std::slice::from_raw_parts_mut(pixels, stride * height as usize) };
+    let _ = group.with_data(|from| {
+        for y in y0..y1 {
+            let run = (x1 - x0) as usize * 4;
+            let s = (y - top) as usize * under + (x0 - left) as usize * 4;
+            let d = y as usize * stride + x0 as usize * 4;
+            if let (Some(s), Some(d)) = (from.get(s..s + run), to.get_mut(d..d + run)) {
+                blend_row(d, s, mode);
+            }
+        }
+    });
+    image.mark_dirty();
+}
+
+/// The modes [`blend_group`] does. `Normal`, `Add` and `Erase` are cairo's own, and fast.
+fn blends_pixels(mode: day_spec::BlendMode) -> bool {
+    use day_spec::BlendMode;
+    !matches!(mode, BlendMode::Normal | BlendMode::Add | BlendMode::Erase)
+}
+
+/// `a * b / 255`, rounded, for two bytes.
+const fn scaled(a: u16, b: u16) -> u16 {
+    let v = (a * b).wrapping_add(128);
+    (v.wrapping_add(v >> 8)) >> 8
+}
+
+/// Blend a row of premultiplied `ARGB32` pixels, `s` onto `d`.
+fn blend_row(d: &mut [u8], s: &[u8], mode: day_spec::BlendMode) {
+    use day_spec::BlendMode;
+    // Each formula gives the mode's part of a channel from the two premultiplied channels and
+    // the two alphas: `B(backdrop, source)` times both alphas, in 0..=255.
+    let hard = |s: u16, d: u16, sa: u16, da: u16| {
+        if 2 * s <= sa {
+            2 * scaled(s, d)
+        } else {
+            scaled(sa, da).saturating_sub(2 * scaled(da.saturating_sub(d), sa.saturating_sub(s)))
+        }
+    };
+    match mode {
+        BlendMode::Multiply => blend_with(d, s, |s, d, _, _| scaled(s, d)),
+        BlendMode::Screen => blend_with(d, s, |s, d, sa, da| {
+            (scaled(s, da) + scaled(d, sa)).saturating_sub(scaled(s, d))
+        }),
+        BlendMode::Overlay => blend_with(d, s, |s, d, sa, da| hard(d, s, da, sa)),
+        BlendMode::HardLight => blend_with(d, s, hard),
+        BlendMode::Darken => blend_with(d, s, |s, d, sa, da| scaled(s, da).min(scaled(d, sa))),
+        BlendMode::Lighten => blend_with(d, s, |s, d, sa, da| scaled(s, da).max(scaled(d, sa))),
+        BlendMode::Difference => {
+            blend_with(d, s, |s, d, sa, da| scaled(s, da).abs_diff(scaled(d, sa)));
+        }
+        BlendMode::Exclusion => blend_with(d, s, |s, d, sa, da| {
+            (scaled(s, da) + scaled(d, sa)).saturating_sub(2 * scaled(s, d))
+        }),
+        BlendMode::ColorDodge => blend_exactly(d, s, |b, s| {
+            if b <= 0.0 {
+                0.0
+            } else {
+                (b / (1.0 - s).max(1e-6)).min(1.0)
+            }
+        }),
+        BlendMode::ColorBurn => blend_exactly(d, s, |b, s| {
+            if b >= 1.0 {
+                1.0
+            } else {
+                1.0 - ((1.0 - b) / s.max(1e-6)).min(1.0)
+            }
+        }),
+        BlendMode::SoftLight => blend_exactly(d, s, |b, s| {
+            if s <= 0.5 {
+                b - (1.0 - 2.0 * s) * b * (1.0 - b)
+            } else {
+                let lit = if b <= 0.25 {
+                    ((16.0 * b - 12.0) * b + 4.0) * b
+                } else {
+                    b.sqrt()
+                };
+                b + (2.0 * s - 1.0) * (lit - b)
+            }
+        }),
+        BlendMode::Normal | BlendMode::Add | BlendMode::Erase => {}
+    }
+}
+
+/// The offsets of red, green, blue and alpha in an `ARGB32` pixel, a native-endian word.
+const ARGB32_ORDER: [usize; 4] = if cfg!(target_endian = "little") {
+    [2, 1, 0, 3]
+} else {
+    [1, 2, 3, 0]
+};
+
+/// Blend a row in whole numbers, eight pixels at a time: the shape a compiler turns into vector
+/// instructions, which is where the speed is.
+fn blend_with(d: &mut [u8], s: &[u8], mode: impl Fn(u16, u16, u16, u16) -> u16) {
+    const RUN: usize = 32;
+    const A: usize = ARGB32_ORDER[3];
+    let blend = |d: &mut [u8; RUN], s: &[u8; RUN]| {
+        let (mut sa, mut da) = ([0u16; RUN], [0u16; RUN]);
+        for i in 0..RUN {
+            sa[i] = u16::from(s[i / 4 * 4 + A]);
+            da[i] = u16::from(d[i / 4 * 4 + A]);
+        }
+        let mut out = [0u8; RUN];
+        for i in 0..RUN {
+            let (sc, dc) = (u16::from(s[i]), u16::from(d[i]));
+            let over = scaled(sc, 255 - da[i]) + scaled(dc, 255 - sa[i]);
+            out[i] = (over + mode(sc, dc, sa[i], da[i])).min(255) as u8;
+        }
+        for i in (A..RUN).step_by(4) {
+            out[i] = (sa[i] + da[i] - scaled(sa[i], da[i])) as u8;
+        }
+        *d = out;
+    };
+    let (d_runs, d_rest) = d.as_chunks_mut::<RUN>();
+    let (s_runs, s_rest) = s.as_chunks::<RUN>();
+    for (d, s) in d_runs.iter_mut().zip(s_runs) {
+        blend(d, s);
+    }
+    let n = d_rest.len().min(s_rest.len());
+    if n > 0 {
+        let (mut d, mut s) = ([0u8; RUN], [0u8; RUN]);
+        d[..n].copy_from_slice(&d_rest[..n]);
+        s[..n].copy_from_slice(&s_rest[..n]);
+        blend(&mut d, &s);
+        d_rest[..n].copy_from_slice(&d[..n]);
+    }
+}
+
+/// Blend a row in floating point, for the modes that divide or take a root. `mode` is
+/// `B(backdrop, source)` of straight colors in `0.0..=1.0`.
+fn blend_exactly(d: &mut [u8], s: &[u8], mode: impl Fn(f32, f32) -> f32) {
+    let [r, g, b, a] = ARGB32_ORDER;
+    let (d_px, _) = d.as_chunks_mut::<4>();
+    let (s_px, _) = s.as_chunks::<4>();
+    for (d, s) in d_px.iter_mut().zip(s_px) {
+        if s[a] == 0 {
+            continue;
+        }
+        let (sa, da) = (f32::from(s[a]) / 255.0, f32::from(d[a]) / 255.0);
+        for i in [r, g, b] {
+            let (sc, dc) = (f32::from(s[i]) / 255.0, f32::from(d[i]) / 255.0);
+            let both = if d[a] == 0 {
+                0.0
+            } else {
+                mode((dc / da).min(1.0), (sc / sa).min(1.0)) * sa * da
+            };
+            let out = both + sc * (1.0 - da) + dc * (1.0 - sa);
+            d[i] = (out.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+        d[a] = ((sa + da - sa * da) * 255.0 + 0.5) as u8;
+    }
+}
+
+/// The blurred silhouette of what `draw` paints, and where it lies in pixels of `target` once
+/// moved by the shadow's offset (docs/canvas.md "Shadows"). cairo has neither a shadow nor a
+/// blur, so this is the emulation: `draw` runs once into a recording at device resolution, the
+/// recording's coverage is copied into an 8-bit mask around its ink, and the mask is blurred.
+fn shadow_mask(
+    target: &CanvasTarget,
+    shadow: &day_spec::Shadow,
+    draw: &dyn Fn(&gtk4::cairo::Context, f64),
+) -> Option<(gtk4::cairo::ImageSurface, f64, f64)> {
     use gtk4::cairo::{Content, Context, Format, ImageSurface, Matrix, RecordingSurface};
-    // User space → the mask's pixels: the current transform, then the device's density.
-    let to_pixels = Matrix::multiply(
-        &cr.matrix(),
-        &Matrix::new(density, 0.0, 0.0, density, 0.0, 0.0),
-    );
+    let k = target.density;
     let recording = RecordingSurface::create(Content::ColorAlpha, None).ok()?;
     {
         let rc = Context::new(&recording).ok()?;
-        rc.set_matrix(to_pixels);
-        draw(&rc);
+        // User space → the mask's pixels: the current transform, then the device's density.
+        rc.set_matrix(Matrix::multiply(
+            &target.cr.matrix(),
+            &Matrix::new(k, 0.0, 0.0, k, 0.0, 0.0),
+        ));
+        draw(&rc, 1.0);
     }
-    let (ink_x, ink_y, ink_w, ink_h) = recording.ink_extents();
-    if ink_w <= 0.0 || ink_h <= 0.0 {
+    let (x, y, w, h) = recording.ink_extents();
+    if w <= 0.0 || h <= 0.0 {
         return None;
     }
-    let points_to_pixels = (base.xx() * base.yy() - base.xy() * base.yx()).abs().sqrt() * density;
-    let sigma = shadow.blur / 2.0 * points_to_pixels;
+    let ink = Extent {
+        x0: x,
+        y0: y,
+        x1: x + w,
+        y1: y + h,
+    };
+    let sigma = shadow.blur.max(0.0) / 2.0 * target.scale();
     let reach = blur_reach(sigma) as f64 + 1.0;
-    let (off_x, off_y) = base.transform_distance(shadow.dx, shadow.dy);
-    let (off_x, off_y) = (off_x * density, off_y * density);
-    // Only the silhouette that can land inside the clip matters: the clip's box in pixels,
-    // moved back by the offset and widened by the blur, bounds the mask on a large drawing.
-    let (mut x0, mut y0, mut x1, mut y1) = (ink_x, ink_y, ink_x + ink_w, ink_y + ink_h);
-    if let Ok((cx0, cy0, cx1, cy1)) = cr.clip_extents() {
-        let corners = [(cx0, cy0), (cx1, cy0), (cx0, cy1), (cx1, cy1)]
-            .map(|(x, y)| to_pixels.transform_point(x, y));
-        let min = |f: fn(&(f64, f64)) -> f64| corners.iter().map(f).fold(f64::MAX, f64::min);
-        let max = |f: fn(&(f64, f64)) -> f64| corners.iter().map(f).fold(f64::MIN, f64::max);
-        x0 = x0.max(min(|p| p.0) - off_x - reach);
-        y0 = y0.max(min(|p| p.1) - off_y - reach);
-        x1 = x1.min(max(|p| p.0) - off_x + reach);
-        y1 = y1.min(max(|p| p.1) - off_y + reach);
-    }
-    let (x0, y0) = ((x0 - reach).floor(), (y0 - reach).floor());
-    let (width, height) = ((x1 + reach).ceil() - x0, (y1 + reach).ceil() - y0);
-    if !(width >= 1.0 && height >= 1.0) || width * height > SHADOW_MASK_LIMIT as f64 {
-        return None;
-    }
-    let (width, height) = (width as i32, height as i32);
-    let mut mask = ImageSurface::create(Format::A8, width, height).ok()?;
+    let (dx, dy) = target.base.transform_distance(shadow.dx * k, shadow.dy * k);
+    // Only the silhouette that can land inside the clip matters: the clip's box moved back by
+    // the offset and widened by the blur bounds the mask on a large drawing.
+    let seen = target.clip_pixels().moved(-dx, -dy).grown(reach);
+    let (x, y, w, h) = ink.meet(seen).grown(reach).pixels()?;
+    let mut mask = ImageSurface::create(Format::A8, w, h).ok()?;
     {
         let mc = Context::new(&mask).ok()?;
-        mc.set_source_surface(&recording, -x0, -y0).ok()?;
+        mc.set_source_surface(&recording, -x, -y).ok()?;
         mc.paint().ok()?;
     }
-    mask.flush();
     let stride = usize::try_from(mask.stride()).ok()?;
     {
         let mut data = mask.data().ok()?;
-        blur_alpha(&mut data, width as usize, height as usize, stride, sigma);
+        blur_alpha(&mut data, w as usize, h as usize, stride, sigma);
     }
-    cr.save().ok()?;
-    // Pixel space for the composite: one mask pixel per device pixel, whatever the transform.
-    cr.set_matrix(Matrix::new(
-        1.0 / density,
-        0.0,
-        0.0,
-        1.0 / density,
-        0.0,
-        0.0,
-    ));
-    let (r, g, b, a) = cairo_rgba(shadow.color);
-    cr.set_source_rgba(r, g, b, a);
-    let painted = cr.mask_surface(&mask, x0 + off_x, y0 + off_y);
-    cr.restore().ok()?;
-    painted.ok()
+    Some((mask, x + dx, y + dy))
 }
 
 /// Trace a rounded rectangle (radius clamped to half the short side): cairo has no primitive,
@@ -1368,415 +2225,450 @@ fn cairo_rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64,
     cr.close_path();
 }
 
-/// Trace a polygon's "x,y x,y …" payload as one closed sub-path, answering its bounding box,
-/// or `None` when no point parsed.
-fn cairo_trace_polygon(cr: &gtk4::cairo::Context, pts: &str) -> Option<(f64, f64, f64, f64)> {
-    let mut first = true;
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for pair in pts.split(' ') {
-        if let Some((x, y)) = pair.split_once(',')
-            && let (Ok(x), Ok(y)) = (x.parse::<f64>(), y.parse::<f64>())
-        {
-            (x0, y0) = (x0.min(x), y0.min(y));
-            (x1, y1) = (x1.max(x), y1.max(y));
-            if first {
-                cr.move_to(x, y);
-                first = false;
-            } else {
-                cr.line_to(x, y);
-            }
-        }
-    }
-    if first {
-        return None;
-    }
-    cr.close_path();
-    Some((x0, y0, x1 - x0, y1 - y0))
-}
-
-/// Whether a record kind draws (a fill, a stroke, text or an image) rather than setting state.
-fn is_drawing_kind(k: i32) -> bool {
-    matches!(k, 0..=7 | 11..=13 | 15 | 16 | 22)
-}
-
-/// Paint one drawing record (`[kind, a..g, color]`) on `cr`, with the texts-channel `payload`
-/// it carries, if any, and the prefix records that apply to it.
-///
-/// Everything the record needs is set here and nothing is read from the context but its
-/// transform, clip and operator, so the same call paints the shape on the canvas and, into a
-/// recording surface, the silhouette its shadow is made from ([`cast_shadow`]).
-fn cairo_draw_record(
-    cr: &gtk4::cairo::Context,
-    rec: &[f64; 9],
-    payload: &str,
-    prefix: &CanvasPrefix,
-) {
-    let &[k, a, b, c, d, e, f, g, col] = rec;
-    let k = k as i32;
-    cairo_set_color(cr, col);
-    // Stroke kinds, in encode_ops order: rect, ellipse, arc, line, polygon, rrect, path.
-    let is_stroke = matches!(k, 1 | 4 | 5 | 6 | 12 | 13 | 16);
-    if is_stroke {
-        match &prefix.stroke {
-            Some(style) => style.apply(cr),
-            None => reset_stroke(cr),
-        }
-        cr.set_line_width(g);
-    }
-    // Fill or stroke the traced path, in the gradient when one is pending. A gradient
-    // resolves against the bounding box of the shape, stroked or filled.
-    let paint = |bbox: (f64, f64, f64, f64)| {
-        if let Some(gradient) = &prefix.gradient {
-            let reach = if is_stroke {
-                g / 2.0 * cr.miter_limit().max(1.0)
-            } else {
-                0.0
-            };
-            gradient.set_source(cr, bbox, reach);
-        }
-        let _ = if is_stroke { cr.stroke() } else { cr.fill() };
+/// Paint a batch (docs/canvas.md "Stamping"): the template once at each position, each copy a
+/// mark of its own. Joining copies into one path is no faster with cairo, even for an ink that
+/// would allow it.
+fn paint_stamp(target: &CanvasTarget, stamp: &day_spec::Stamp, state: &CanvasState) {
+    use gtk4::cairo::Matrix;
+    let cr = &target.cr;
+    let here = cr.matrix();
+    let single = match &stamp.stroke {
+        Some(style) => DrawOp::Stroke(stamp.shape.clone(), stamp.paint.clone(), style.clone()),
+        None => DrawOp::Fill(stamp.shape.clone(), stamp.paint.clone()),
     };
-    match k {
-        0 | 1 => {
-            cr.rectangle(a, b, c, d);
-            paint((a, b, c, d));
+    let ink = op_ink(&single);
+    // A flat color on its own needs setting once for the whole batch.
+    let plain = matches!(stamp.paint, day_spec::Paint::Solid(_))
+        && state.shadow.is_none()
+        && !(target.image.is_some() && blends_pixels(state.blend));
+    if plain {
+        set_paint(cr, &stamp.paint, Rect::default(), 0.0);
+        if let Some(style) = &stamp.stroke {
+            set_stroke(cr, style);
         }
-        // Rounded rect (2 fill / 13 stroke).
-        2 | 13 => {
-            cairo_rounded_rect(cr, a, b, c, d, e);
-            paint((a, b, c, d));
+        cr.set_fill_rule(fill_rule(&stamp.shape));
+    }
+    for p in &stamp.at {
+        cr.set_matrix(Matrix::multiply(
+            &Matrix::new(1.0, 0.0, 0.0, 1.0, p.x, p.y),
+            &here,
+        ));
+        if plain {
+            cr.new_path();
+            trace_shape(cr, &stamp.shape);
+            let _ = if stamp.stroke.is_some() {
+                cr.stroke()
+            } else {
+                cr.fill()
+            };
+        } else {
+            paint_mark(target, state, &|| target.to_pixels(ink), &|cr, density| {
+                draw_op(cr, &single, density, target.vector);
+            });
         }
-        3 | 4 => {
-            cr.save().ok();
-            cr.translate(a + c / 2.0, b + d / 2.0);
-            cr.scale(c / 2.0, d / 2.0);
-            cr.arc(0.0, 0.0, 1.0, 0.0, std::f64::consts::TAU);
-            cr.restore().ok();
-            paint((a, b, c, d));
+    }
+    cr.set_matrix(here);
+}
+
+/// Paint one drawing operation on `cr`, whose device space has `density` pixels to the unit.
+/// Everything the operation needs is set here.
+fn draw_op(cr: &gtk4::cairo::Context, op: &DrawOp, density: f64, vector: bool) {
+    match op {
+        DrawOp::Fill(shape, paint) => {
+            cr.new_path();
+            trace_shape(cr, shape);
+            cr.set_fill_rule(fill_rule(shape));
+            set_paint(cr, paint, paint_bounds(shape, paint), 0.0);
+            let _ = cr.fill();
         }
-        5 => {
-            cr.set_line_cap(gtk4::cairo::LineCap::Round);
-            cr.arc(
-                a + c / 2.0,
-                b + d / 2.0,
-                c.min(d) / 2.0,
-                e.to_radians(),
-                (e + f).to_radians(),
-            );
-            paint((a, b, c, d));
+        DrawOp::Stroke(shape, paint, style) => {
+            cr.new_path();
+            trace_shape(cr, shape);
+            set_stroke(cr, style);
+            let reach = style.width / 2.0 * style.miter_limit.max(1.0);
+            set_paint(cr, paint, paint_bounds(shape, paint), reach);
+            let _ = cr.stroke();
         }
-        6 => {
-            cr.move_to(a, b);
-            cr.line_to(c, d);
-            paint((a.min(c), b.min(d), (c - a).abs(), (d - b).abs()));
-        }
-        // Text (7): a Pango layout, drawn from its top-left — which IS the `LEADING`
-        // anchor — offset by whatever the packed anchor asks for, using the layout's own
-        // logical extents and baseline. The layout picks up the cairo CTM, so it rotates and
-        // scales with the drawing.
-        7 => {
-            let default_font = PendingFont::default();
-            let font = prefix.font.as_ref().unwrap_or(&default_font);
-            let layout = pangocairo::functions::create_layout(cr);
-            layout.set_font_description(Some(&canvas_font_desc(e, font)));
-            layout.set_single_paragraph_mode(true);
-            layout.set_text(payload);
-            let anchor = day_spec::TextAnchor::unpack(f);
-            let (mut x, mut y) = (a, b);
-            if anchor != day_spec::TextAnchor::LEADING {
-                let (_, logical) = layout.extents();
-                let scale = f64::from(gtk4::pango::SCALE);
-                let (dx, dy) = anchor.offset(
-                    f64::from(logical.width()) / scale,
-                    f64::from(logical.height()) / scale,
-                    f64::from(layout.baseline()) / scale,
-                );
-                x += dx;
-                y += dy;
+        DrawOp::Text {
+            text,
+            at,
+            size,
+            color,
+            anchor,
+            font,
+        } => {
+            let layout = canvas_layout(text, *size, font);
+            // The layout picks up the current transform, so it rotates and scales with the
+            // drawing.
+            pangocairo::functions::update_layout(cr, &layout);
+            let (x, y) = text_origin(&layout, *at, *anchor);
+            // cairo leaves an emoji's own colors opaque whatever the source's alpha is, so faded
+            // text that may hold one is drawn opaque and faded as a picture.
+            let faded = color.a < 1.0 && day_spec::may_hold_emoji(text);
+            if faded {
+                cr.push_group();
             }
+            set_color(cr, if faded { color.with_alpha(1.0) } else { *color });
             cr.move_to(x, y);
             pangocairo::functions::show_layout(cr, &layout);
-            // The layout leaves cairo's current point where the text ended; the next
-            // arc/ellipse would draw a line from there to its start. Clear it.
+            if faded && cr.pop_group_to_source().is_ok() {
+                let _ = cr.paint_with_alpha(color.a);
+            }
+            // The layout leaves cairo's current point where the text ended.
             cr.new_path();
         }
-        // Polygon (11 fill / 12 stroke): points ride the texts channel as "x,y x,y …".
-        11 | 12 => {
-            if let Some(bbox) = cairo_trace_polygon(cr, payload) {
-                paint(bbox);
-            }
-        }
-        // Path (15 fill / 16 stroke): segments ride the texts channel; slot f is the fill
-        // rule (0 non-zero, 1 even-odd) and slot g the stroke width.
-        15 | 16 => {
-            let bbox = cairo_trace_path(cr, payload);
-            if k == 15 && f > 0.5 {
-                cr.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
-            }
-            paint(bbox);
-            cr.set_fill_rule(gtk4::cairo::FillRule::Winding);
-        }
-        // Image (22): a,b origin · c,d size · e the BitmapId · f opacity (docs/images.md).
-        // A released bitmap draws nothing rather than a placeholder: a canvas re-records
-        // on every tracked read, so a handle can be dropped between record and replay.
-        22 => {
-            let pixbuf =
-                BITMAPS.with(|m| m.borrow().get(&(e as u64)).and_then(|b| b.pixbuf.clone()));
-            let Some(pixbuf) = pixbuf else {
-                return;
-            };
-            let (pw, ph) = (f64::from(pixbuf.width()), f64::from(pixbuf.height()));
-            // A pending region (kind 23, in the pixbuf's pixels) is drawn by clipping to the
-            // rect and scaling the whole pixbuf so the region lands in it: cairo has no
-            // sub-rect paint, and the clip is exact. The shared clamp decides only whether
-            // anything is inside the bitmap at all.
-            let region = match prefix.source {
-                None => Some((day_spec::Rect::new(0.0, 0.0, pw, ph), false)),
-                Some(src) => day_spec::clamp_image_source(
-                    src,
-                    day_spec::Rect::new(a, b, c, d),
-                    Size::new(pw, ph),
-                )
-                .map(|_| (src, true)),
-            };
-            if let Some((src, clip)) = region
-                && pw > 0.0
-                && ph > 0.0
-                && c > 0.0
-                && d > 0.0
-            {
-                use gtk4::gdk::prelude::GdkCairoContextExt as _;
-                cr.save().ok();
-                if clip {
-                    cr.rectangle(a, b, c, d);
-                    cr.clip();
-                }
-                cr.translate(a, b);
-                cr.scale(c / src.size.width, d / src.size.height);
-                cr.set_source_pixbuf(&pixbuf, -src.origin.x, -src.origin.y);
-                let _ = cr.paint_with_alpha(f.clamp(0.0, 1.0));
-                cr.restore().ok();
-            }
-        }
-        _ => {}
+        DrawOp::Image {
+            image,
+            rect,
+            opacity,
+            source,
+        } => draw_image(cr, *image, *rect, *opacity, *source, density, vector),
+        DrawOp::Tile(tile) => draw_tile(cr, tile, density, vector),
+        DrawOp::Stamp(_)
+        | DrawOp::Clip(_)
+        | DrawOp::Shadow(_)
+        | DrawOp::Blend(_)
+        | DrawOp::Layer(_)
+        | DrawOp::Save
+        | DrawOp::Restore
+        | DrawOp::Concat(_) => {}
     }
 }
 
-/// The device pixels per point an on-screen canvas is rasterized at, for [`cairo_draw`]: GTK
+/// The box a gradient on `shape` runs over; a flat color has no use for it.
+fn paint_bounds(shape: &day_spec::Shape, paint: &day_spec::Paint) -> Rect {
+    match paint {
+        day_spec::Paint::Solid(_) => Rect::default(),
+        _ => shape.bounds(),
+    }
+}
+
+/// Set a flat color as the cairo source.
+fn set_color(cr: &gtk4::cairo::Context, c: day_spec::Color) {
+    cr.set_source_rgba(c.r, c.g, c.b, c.a);
+}
+
+/// A cache that forgets what has not been asked for lately. Entries live in two generations: a
+/// look-up moves an entry to the young one, and when that has grown to `limit` it becomes the
+/// old one, taking the place of everything not used since the last time.
+struct Generations<K, V> {
+    young: HashMap<K, V>,
+    old: HashMap<K, V>,
+    /// What the young generation holds, in whatever unit `limit` is in.
+    size: usize,
+    limit: usize,
+}
+
+impl<K: std::hash::Hash + Eq, V: Clone> Generations<K, V> {
+    fn new(limit: usize) -> Self {
+        Generations {
+            young: HashMap::new(),
+            old: HashMap::new(),
+            size: 0,
+            limit,
+        }
+    }
+    /// The entry for `key`, or the one `make` gives. `cost` is an entry's share of the limit.
+    fn get_or<E>(
+        &mut self,
+        key: K,
+        cost: impl Fn(&V) -> usize,
+        make: impl FnOnce() -> Result<V, E>,
+    ) -> Result<V, E> {
+        if let Some(v) = self.young.get(&key) {
+            return Ok(v.clone());
+        }
+        let v = match self.old.remove(&key) {
+            Some(v) => v,
+            None => make()?,
+        };
+        if self.size >= self.limit {
+            self.old = std::mem::take(&mut self.young);
+            self.size = 0;
+        }
+        self.size += cost(&v);
+        self.young.insert(key, v.clone());
+        Ok(v)
+    }
+    /// Drop the entries whose key says they are of no more use.
+    fn forget(&mut self, gone: impl Fn(&K) -> bool) {
+        self.young.retain(|k, _| !gone(k));
+        self.old.retain(|k, _| !gone(k));
+    }
+}
+
+/// What a laid-out line of canvas text depends on: the text, its size's bits, and the family,
+/// weight and slant.
+type LineKey = (String, u64, (String, u16, bool));
+
+/// The lines of canvas text laid out lately, with the UI font they were laid out for: choosing
+/// fonts and shaping a line costs several times what drawing it does, and a label that moves is
+/// the same line.
+struct CanvasLines {
+    ui_font: Option<gtk4::glib::GString>,
+    lines: Generations<LineKey, gtk4::pango::Layout>,
+}
+
+/// `text` laid out as one line on the font map canvas text is measured with.
+fn canvas_layout(text: &str, size: f64, font: &day_spec::CanvasFont) -> gtk4::pango::Layout {
+    let make = || {
+        let context = pangocairo::FontMap::default().create_context();
+        let layout = gtk4::pango::Layout::new(&context);
+        layout.set_font_description(Some(&canvas_font_desc(size, font)));
+        layout.set_single_paragraph_mode(true);
+        layout.set_text(text);
+        Ok::<_, std::convert::Infallible>(layout)
+    };
+    let family = font.family_str().to_owned();
+    let key = (
+        text.to_owned(),
+        size.to_bits(),
+        (family, font.css_weight(), font.italic),
+    );
+    let Ok(layout) = CANVAS_LINES.with(|c| c.borrow_mut().lines.get_or(key, |_| 1, make));
+    layout
+}
+
+/// Forget the lines laid out for another UI font than the one in force; once per canvas drawn.
+fn refresh_canvas_font() {
+    if !gtk4::is_initialized_main_thread() {
+        return;
+    }
+    let now = gtk4::Settings::default().and_then(|s| s.gtk_font_name());
+    CANVAS_LINES.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.ui_font != now {
+            c.ui_font = now;
+            c.lines = Generations::new(c.lines.limit);
+        }
+    });
+}
+
+/// The top left corner of a line hung on `at`, from its own logical extents and baseline.
+fn text_origin(
+    layout: &gtk4::pango::Layout,
+    at: day_spec::Point,
+    anchor: day_spec::TextAnchor,
+) -> (f64, f64) {
+    // The corner IS the leading anchor.
+    if anchor == day_spec::TextAnchor::LEADING {
+        return (at.x, at.y);
+    }
+    let (_, logical) = layout.extents();
+    let px = |v: i32| f64::from(v) / f64::from(gtk4::pango::SCALE);
+    let (dx, dy) = anchor.offset(
+        px(logical.width()),
+        px(logical.height()),
+        px(layout.baseline()),
+    );
+    (at.x + dx, at.y + dy)
+}
+
+/// A copy of part of a bitmap at one size in pixels: the bitmap, the bits of the part's `x`,
+/// `y`, width and height, and the size.
+type CopyKey = (u64, [u64; 4], (i32, i32));
+
+/// The most pixels an image is copied at to be drawn from the copy. Something bigger is drawn
+/// straight from the bitmap.
+const COPY_LIMIT: f64 = (1 << 22) as f64;
+
+/// A decoded bitmap's pixels as cairo draws them.
+fn bitmap_surface(id: day_spec::BitmapId) -> Option<gtk4::cairo::ImageSurface> {
+    BITMAPS.with(|m| m.borrow().get(&id.0).and_then(GtkBitmap::surface))
+}
+
+/// The part `src` of a bitmap scaled to `w` by `h` pixels, kept for the next time.
+///
+/// Scaling down well means averaging, which cairo would do again for every pixel of every
+/// draw. A sprite drawn a hundred times, or on every frame, is averaged once and then laid down
+/// pixel for pixel.
+fn scaled_copy(
+    id: day_spec::BitmapId,
+    from: &gtk4::cairo::ImageSurface,
+    src: Rect,
+    (w, h): (i32, i32),
+) -> Option<gtk4::cairo::ImageSurface> {
+    use gtk4::cairo::{Context, Error, Extend, Filter, Format, ImageSurface};
+    let part = [src.origin.x, src.origin.y, src.size.width, src.size.height].map(f64::to_bits);
+    let make = || {
+        // The part alone first: averaging near its edge must not take in its neighbors.
+        let (x0, y0) = (src.origin.x.floor(), src.origin.y.floor());
+        let (pw, ph) = (src.max_x().ceil() - x0, src.max_y().ceil() - y0);
+        let part = ImageSurface::create(Format::ARgb32, pw as i32, ph as i32)?;
+        let cr = Context::new(&part)?;
+        cr.set_source_surface(from, -x0, -y0)?;
+        cr.paint()?;
+        let copy = ImageSurface::create(Format::ARgb32, w, h)?;
+        let cr = Context::new(&copy)?;
+        cr.scale(
+            f64::from(w) / src.size.width,
+            f64::from(h) / src.size.height,
+        );
+        cr.set_source_surface(&part, x0 - src.origin.x, y0 - src.origin.y)?;
+        cr.source().set_filter(Filter::Good);
+        cr.source().set_extend(Extend::Pad);
+        cr.paint()?;
+        Ok::<_, Error>(copy)
+    };
+    let bytes = |s: &ImageSurface| s.stride() as usize * s.height() as usize;
+    CANVAS_COPIES.with(|c| {
+        c.borrow_mut()
+            .get_or((id.0, part, (w, h)), bytes, make)
+            .ok()
+    })
+}
+
+/// How many pixels a unit along each of the context's axes comes to.
+fn axis_scale(cr: &gtk4::cairo::Context, density: f64) -> (f64, f64) {
+    let m = cr.matrix();
+    (
+        m.xx().hypot(m.yx()) * density,
+        m.xy().hypot(m.yy()) * density,
+    )
+}
+
+/// `size` units of the context in whole pixels, when a copy of an image that big is worth
+/// keeping.
+fn copy_size(cr: &gtk4::cairo::Context, size: Size, density: f64) -> Option<(i32, i32)> {
+    let (sx, sy) = axis_scale(cr, density);
+    let (w, h) = (
+        (size.width * sx).round().max(1.0),
+        (size.height * sy).round().max(1.0),
+    );
+    (w * h <= COPY_LIMIT).then_some((w as i32, h as i32))
+}
+
+/// Draw an image, or a part of it, into `rect` (docs/images.md). A released bitmap draws
+/// nothing rather than a placeholder: a canvas re-records on every tracked read, so a handle
+/// can be dropped between record and replay.
+fn draw_image(
+    cr: &gtk4::cairo::Context,
+    id: day_spec::BitmapId,
+    rect: Rect,
+    opacity: f64,
+    source: Option<Rect>,
+    density: f64,
+    vector: bool,
+) {
+    use gtk4::cairo::{Extend, Filter};
+    let Some(bitmap) = bitmap_surface(id) else {
+        return;
+    };
+    let pixels = Size::new(f64::from(bitmap.width()), f64::from(bitmap.height()));
+    let whole = Rect::from_size(pixels);
+    let Some((src, rect)) = day_spec::clamp_image_source(source.unwrap_or(whole), rect, pixels)
+    else {
+        return;
+    };
+    let size = rect.size;
+    if !(size.width > 0.0 && size.height > 0.0) {
+        return;
+    }
+    let opacity = opacity.clamp(0.0, 1.0);
+    let (sx, sy) = axis_scale(cr, density);
+    // Near enough its own size that blending four pixels into one loses nothing.
+    let near = |have: f64, want: f64| have * 0.75 <= want && want <= have;
+    let direct = src == whole
+        && near(src.size.width, size.width * sx)
+        && near(src.size.height, size.height * sy);
+    let copy = if vector {
+        // A page keeps every pixel of the image, and only the part shown.
+        let own = (src.size.width.ceil() as i32, src.size.height.ceil() as i32);
+        (src != whole).then(|| scaled_copy(id, &bitmap, src, own))
+    } else if direct {
+        None
+    } else {
+        copy_size(cr, size, density).map(|size| scaled_copy(id, &bitmap, src, size))
+    }
+    .flatten();
+    let _ = cr.save();
+    if copy.is_some() || direct || (vector && src == whole) {
+        let from = copy.as_ref().unwrap_or(&bitmap);
+        cr.translate(rect.origin.x, rect.origin.y);
+        cr.scale(
+            size.width / f64::from(from.width()),
+            size.height / f64::from(from.height()),
+        );
+        if cr.set_source_surface(from, 0.0, 0.0).is_ok() {
+            if !vector {
+                cr.source().set_filter(Filter::Bilinear);
+            }
+            let _ = cr.paint_with_alpha(opacity);
+        }
+    } else {
+        // Magnified past what is worth copying: from the bitmap, with its edge pixels carried
+        // on outward so that the picture ends where its rectangle does.
+        cr.new_path();
+        cr.rectangle(rect.origin.x, rect.origin.y, size.width, size.height);
+        cr.clip();
+        cr.translate(rect.origin.x, rect.origin.y);
+        cr.scale(size.width / src.size.width, size.height / src.size.height);
+        let (x, y) = (-src.origin.x, -src.origin.y);
+        if cr.set_source_surface(&bitmap, x, y).is_ok() {
+            cr.source().set_extend(Extend::Pad);
+            let _ = cr.paint_with_alpha(opacity);
+        }
+    }
+    let _ = cr.restore();
+}
+
+/// Cover a rectangle with copies of an image (docs/images.md "Tiling"): a repeating cairo
+/// pattern. On screen it repeats a copy of the image at the very size it is drawn, so each tile
+/// looks as the image does on its own, with nothing of one running into the next.
+fn draw_tile(cr: &gtk4::cairo::Context, tile: &day_spec::ImageTile, density: f64, vector: bool) {
+    use gtk4::cairo::{Extend, Filter, Matrix, SurfacePattern};
+    let Some(bitmap) = bitmap_surface(tile.image) else {
+        return;
+    };
+    let (rect, one) = (tile.rect, tile.tile);
+    if !(one.width > 0.0 && one.height > 0.0) || bitmap.width() == 0 || bitmap.height() == 0 {
+        return;
+    }
+    let whole = Rect::from_size(Size::new(
+        f64::from(bitmap.width()),
+        f64::from(bitmap.height()),
+    ));
+    let copy = copy_size(cr, one, density)
+        .filter(|_| !vector)
+        .and_then(|size| scaled_copy(tile.image, &bitmap, whole, size));
+    let from = copy.as_ref().unwrap_or(&bitmap);
+    let (kx, ky) = (
+        f64::from(from.width()) / one.width,
+        f64::from(from.height()) / one.height,
+    );
+    let pattern = SurfacePattern::create(from);
+    pattern.set_extend(Extend::Repeat);
+    if !vector {
+        pattern.set_filter(Filter::Bilinear);
+    }
+    // The pattern's matrix runs from user space to its own pixels.
+    pattern.set_matrix(Matrix::new(
+        kx,
+        0.0,
+        0.0,
+        ky,
+        -rect.origin.x * kx,
+        -rect.origin.y * ky,
+    ));
+    if cr.set_source(&pattern).is_ok() {
+        cr.new_path();
+        cr.rectangle(
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height,
+        );
+        let _ = cr.fill();
+    }
+}
+
+/// The device pixels per point an on-screen canvas is rasterized at, for [`paint_canvas`]: GTK
 /// records the drawing and rasterizes it later, at the surface's scale factor, or at a
 /// capture's stated scale when that is finer (`snapshot_widget`).
 fn canvas_density(scale_factor: i32) -> f64 {
     static CAPTURE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     let capture = *CAPTURE.get_or_init(|| day_spec::capture_scale().unwrap_or(1.0));
     f64::from(scale_factor.max(1)).max(capture)
-}
-
-/// Replay an encoded display list (`day_spec::encode_ops`) on `cr`: the canvas's painter, on
-/// screen and for the bitmap and PDF exports alike.
-///
-/// `density` is how many device pixels one unit of the context's device space covers (the
-/// widget's scale factor on screen, where GTK hands over a recording surface that it
-/// rasterizes later; `1` for an image surface). Only the shadow emulation reads it, to size
-/// its mask ([`cast_shadow`]).
-fn cairo_draw(cr: &gtk4::cairo::Context, nums: &[f64], texts: &[String], density: f64) {
-    let base = cr.matrix();
-    // Blend modes combine with what THIS canvas has drawn, and `Erase` must leave it clear
-    // (docs/canvas.md "Blend modes"). A list that blends is therefore painted into a group
-    // of its own and composited once, whatever surface the context turns out to draw on.
-    let (records, _) = nums.as_chunks::<9>();
-    let isolate = records
-        .iter()
-        .any(|rec| rec[0] as i32 == 25 && rec[1] as i32 != 0);
-    if isolate {
-        cr.push_group();
-    }
-    let mut ti = 0;
-    let mut prefix = CanvasPrefix::default();
-    // A decoded kind-20 record (stamp): the positions the next shape record is drawn at, once
-    // each. Empty means the ordinary one-shape-one-record case (docs/canvas.md "Stamping").
-    let mut stamp_at: Vec<(f64, f64)> = Vec::new();
-    let mut stamp_n = 0usize;
-    // The shadow in force, and the one to return to at each restore: cairo's own save stack
-    // carries the transform, the clip and the operator, but knows no shadow.
-    let mut shadow: Option<CanvasShadow> = None;
-    let mut saved_shadows: Vec<Option<CanvasShadow>> = Vec::new();
-    // The texts channel is positional: each payload-bearing record takes the next entry.
-    let mut next_text = || -> &str {
-        ti += 1;
-        texts.get(ti - 1).map_or("", String::as_str)
-    };
-    for rec in records {
-        let &[k, a, b, c, d, e, f, g, col] = rec;
-        let k = k as i32;
-        if k != 19 && k != 7 {
-            prefix.font = None;
-        }
-        if k != 23 && k != 22 {
-            prefix.source = None;
-        }
-        match k {
-            // Stamp prefix and its coordinate records: collected, never drawn on their own.
-            20 => {
-                stamp_at.clear();
-                stamp_n = a as usize;
-                stamp_at.reserve(stamp_n);
-                continue;
-            }
-            21 => {
-                // Four points per record; the last record of a run is padded with zeros, so
-                // the header's count is what says where the real ones stop.
-                for pair in [(a, b), (c, d), (e, f), (g, col)] {
-                    if stamp_at.len() < stamp_n {
-                        stamp_at.push(pair);
-                    }
-                }
-                continue;
-            }
-            _ if is_drawing_kind(k) => {
-                let payload = if matches!(k, 7 | 11 | 12 | 15 | 16) {
-                    next_text()
-                } else {
-                    ""
-                };
-                let draw = |cx: &gtk4::cairo::Context| cairo_draw_record(cx, rec, payload, &prefix);
-                let paint = || {
-                    if let Some(shadow) = &shadow {
-                        let _ = cast_shadow(cr, shadow, &base, density, &draw);
-                    }
-                    draw(cr);
-                };
-                if stamp_at.is_empty() {
-                    paint();
-                } else {
-                    // The template is painted once per position under a translated CTM.
-                    for (dx, dy) in &stamp_at {
-                        cr.save().ok();
-                        cr.translate(*dx, *dy);
-                        paint();
-                        cr.restore().ok();
-                    }
-                }
-                prefix.gradient = None;
-                if matches!(k, 1 | 4 | 5 | 6 | 12 | 13 | 16) {
-                    prefix.stroke = None;
-                }
-            }
-            8 => {
-                cr.save().ok();
-                saved_shadows.push(shadow);
-            }
-            // A restore with no save to match is dropped: it would otherwise unwind the
-            // caller's own state (and the blend group above).
-            9 => {
-                if let Some(saved) = saved_shadows.pop() {
-                    cr.restore().ok();
-                    shadow = saved;
-                }
-            }
-            10 => {
-                // Packed affine (a,b,c,d,tx,ty); cairo Matrix is (xx,yx,xy,yy,x0,y0) with the
-                // same row-vector meaning as day_geometry::Affine.
-                cr.transform(gtk4::cairo::Matrix::new(a, b, c, d, e, f));
-            }
-            // Set-gradient (f = type: 0 linear a,b→c,d; 1 radial a,b center + c radius; 2
-            // conic a,b center + c start degrees); "offset,aarrggbb …" stops ride the texts
-            // channel. Applies to the next shape record (encode_ops contract).
-            14 => {
-                let stops = next_text()
-                    .split(' ')
-                    .filter_map(|s| {
-                        let (o, c) = s.split_once(',')?;
-                        Some((o.parse::<f64>().ok()?, u32::from_str_radix(c, 16).ok()?))
-                    })
-                    .collect();
-                prefix.gradient = Some(PendingGradient {
-                    kind: f as u8,
-                    a,
-                    b,
-                    c,
-                    d,
-                    stops,
-                });
-            }
-            // Clip (17): slot f names the shape (0 rect, 1 rounded rect, 2 ellipse, 3 path,
-            // 4 polygon); geometry in a..d, corner radius or fill rule in e.
-            17 => {
-                match f as i32 {
-                    1 => cairo_rounded_rect(cr, a, b, c, d, e),
-                    2 => {
-                        cr.save().ok();
-                        cr.translate(a + c / 2.0, b + d / 2.0);
-                        cr.scale(c / 2.0, d / 2.0);
-                        cr.arc(0.0, 0.0, 1.0, 0.0, std::f64::consts::TAU);
-                        cr.restore().ok();
-                    }
-                    3 => {
-                        cairo_trace_path(cr, next_text());
-                        cr.set_fill_rule(if e > 0.5 {
-                            gtk4::cairo::FillRule::EvenOdd
-                        } else {
-                            gtk4::cairo::FillRule::Winding
-                        });
-                    }
-                    4 => {
-                        let _ = cairo_trace_polygon(cr, next_text());
-                    }
-                    _ => cr.rectangle(a, b, c, d),
-                }
-                cr.clip();
-                cr.set_fill_rule(gtk4::cairo::FillRule::Winding);
-            }
-            // Stroke style (18): applies to the next stroke record only.
-            18 => {
-                prefix.stroke = Some(PendingStroke {
-                    cap: a,
-                    join: b,
-                    miter: c,
-                    phase: d,
-                    dashes: next_text()
-                        .split(' ')
-                        .filter_map(|s| s.parse::<f64>().ok())
-                        .collect(),
-                });
-            }
-            // Font (19): applies to the next text record only.
-            19 => {
-                prefix.font = Some(PendingFont {
-                    weight: a,
-                    italic: b > 0.5,
-                    family: next_text().to_owned(),
-                });
-            }
-            // Image source (23): the region (a,b origin · c,d size, in the bitmap's pixels)
-            // the next image record draws.
-            23 => prefix.source = Some(day_spec::Rect::new(a, b, c, d)),
-            // Shadow (24): a,b offset · c blur · the color slot its color; a clear color is
-            // no shadow. State until the next one or the matching restore.
-            24 => {
-                let color = col as u32;
-                shadow = (color >> 24 != 0).then_some(CanvasShadow {
-                    dx: a,
-                    dy: b,
-                    blur: c.max(0.0),
-                    color,
-                });
-            }
-            // Blend (25): a = the mode number. cairo keeps the operator in the state its own
-            // save and restore carry.
-            25 => cr.set_operator(blend_operator(a as i32)),
-            _ => {}
-        }
-        stamp_at.clear();
-    }
-    if isolate {
-        // Unwind what the list left saved, so the group pops from the level it was pushed at.
-        for _ in saved_shadows.drain(..) {
-            cr.restore().ok();
-        }
-        if cr.pop_group_to_source().is_ok() {
-            let _ = cr.paint();
-        }
-    }
 }
 
 /// Emit an event into day-core's queue (public for external Day Piece renderers).
@@ -2921,14 +3813,36 @@ fn nav_menu_headers(row: &gtk4::ListBoxRow, listbox_key: usize) {
 /// both the image piece and the sidebar template icons use (docs/vectors.md "Tint").
 /// A decoded bitmap (docs/images.md), held until day-core drops its last handle.
 ///
-/// The pixbuf is kept BESIDE the texture deliberately: cairo draws from a pixbuf
-/// (`set_source_pixbuf` — there is no texture source), the pixbuf is what re-encodes to JPEG and
-/// BMP, and it is the only cheap place to ask whether the image carries alpha. Downloading the
-/// texture's pixels on every canvas redraw is precisely the cost this avoids.
+/// cairo draws neither a texture nor a pixbuf: either is converted to its own pixel format
+/// first, for every draw. So the first canvas to draw the image makes a cairo surface of it,
+/// once, and an image no canvas draws pays nothing.
 struct GtkBitmap {
     texture: gtk4::gdk::Texture,
-    pixbuf: Option<gtk4::gdk_pixbuf::Pixbuf>,
+    surface: std::cell::OnceCell<Option<gtk4::cairo::ImageSurface>>,
     info: day_spec::BitmapInfo,
+}
+
+impl GtkBitmap {
+    fn new(texture: gtk4::gdk::Texture, info: day_spec::BitmapInfo) -> Self {
+        GtkBitmap {
+            texture,
+            surface: std::cell::OnceCell::new(),
+            info,
+        }
+    }
+    /// The pixels as cairo draws them.
+    fn surface(&self) -> Option<gtk4::cairo::ImageSurface> {
+        let make = || {
+            let (w, h) = (self.texture.width(), self.texture.height());
+            let format = gtk4::cairo::Format::ARgb32;
+            let mut surface = gtk4::cairo::ImageSurface::create(format, w, h).ok()?;
+            let stride = usize::try_from(surface.stride()).ok()?;
+            // What a texture downloads as is `ARGB32`, by definition.
+            self.texture.download(&mut surface.data().ok()?, stride);
+            Some(surface)
+        };
+        self.surface.get_or_init(make).clone()
+    }
 }
 
 /// Point a `GtkPicture` at an [`day_spec::ImageSource`] (docs/images.md).
@@ -2987,16 +3901,9 @@ fn render_bitmap_to(
     let h = i32::try_from(ph).map_err(|e| e.to_string())?;
     let mut surface =
         cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).map_err(|e| e.to_string())?;
-    {
-        // A new image surface is cleared to transparent black, the export's background.
-        let cr = cairo::Context::new(&surface).map_err(|e| e.to_string())?;
-        cr.scale(scale, scale);
-        let (nums, texts) = day_spec::encode_ops(ops);
-        // An image surface: one device unit is one pixel, and the export's scale is in the
-        // transform, where the painter reads it.
-        cairo_draw(&cr, &nums, &texts, 1.0);
-        cr.status().map_err(|e| e.to_string())?;
-    }
+    refresh_canvas_font();
+    // A new image surface is cleared to transparent black, the export's background.
+    paint_picture(&surface, &CanvasOps::new(ops), scale).map_err(|e| e.to_string())?;
     surface.flush();
     let stride = usize::try_from(surface.stride()).map_err(|e| e.to_string())?;
     let bytes = surface.data().map_err(|e| e.to_string())?.to_vec();
@@ -3010,33 +3917,22 @@ fn render_bitmap_to(
     let texture: gtk4::gdk::Texture =
         gtk4::gdk::MemoryTexture::new(w, h, format, &gtk4::glib::Bytes::from_owned(bytes), stride)
             .upcast();
-    // The pixbuf twin is what `DrawOp::Image` paints and the JPEG/BMP encoders read, exactly as
-    // for a decoded bitmap.
-    let pixbuf = gtk4::gdk::pixbuf_get_from_texture(&texture);
     let info = day_spec::BitmapInfo {
         pixels: Size::new(f64::from(pw), f64::from(ph)),
         scale,
         format: None,
         has_alpha: true,
     };
-    BITMAPS.with(|m| {
-        m.borrow_mut().insert(
-            id.0,
-            GtkBitmap {
-                texture,
-                pixbuf,
-                info,
-            },
-        )
-    });
+    BITMAPS.with(|m| m.borrow_mut().insert(id.0, GtkBitmap::new(texture, info)));
     Ok(info)
 }
 
-/// Pixels per point a shadow's blurred mask is rendered at in a PDF (288 per inch). A PDF has no
-/// blur, so a canvas shadow is the one part of a page that is an image, not vector art.
-const PDF_SHADOW_DENSITY: f64 = 4.0;
+/// Pixels per point of what a PDF page can only hold as an image (288 per inch): a shadow, a
+/// blurred, recolored or masked layer, and a drawing that adds or erases. Everything else on a
+/// page is vector art.
+const PDF_DENSITY: f64 = 4.0;
 
-/// The body of `render_pdf`: every page through `cairo_draw` onto one `PdfSurface` writing into
+/// The body of `render_pdf`: every page through `paint_canvas` onto one `PdfSurface` writing into
 /// memory, with the title and author in the document's info dictionary.
 fn render_pdf_bytes(
     pages: &[day_spec::PdfPage],
@@ -3055,14 +3951,14 @@ fn render_pdf_bytes(
             .set_metadata(cairo::PdfMetadata::Author, author)
             .map_err(|e| e.to_string())?;
     }
+    refresh_canvas_font();
     for page in pages {
         // Takes effect for the page about to start: cairo reads the size at its first drawing.
         surface
             .set_size(page.size.width, page.size.height)
             .map_err(|e| e.to_string())?;
         let cr = cairo::Context::new(&surface).map_err(|e| e.to_string())?;
-        let (nums, texts) = day_spec::encode_ops(&page.ops);
-        cairo_draw(&cr, &nums, &texts, PDF_SHADOW_DENSITY);
+        paint_canvas(&cr, &CanvasOps::new(&page.ops), PDF_DENSITY);
         cr.show_page().map_err(|e| e.to_string())?;
     }
     // Finishing flushes the trailer and hands the Vec back; it can only panic on a second call
@@ -3085,12 +3981,8 @@ fn encode_bitmap(
     spec: &day_spec::EncodeSpec,
 ) -> Result<Vec<u8>, day_spec::ImageError> {
     use day_spec::ImageFormat as F;
-    let held = BITMAPS.with(|m| {
-        m.borrow()
-            .get(&id.0)
-            .map(|b| (b.texture.clone(), b.pixbuf.clone(), b.info))
-    });
-    let (texture, pixbuf, info) = held.ok_or(day_spec::ImageError::Gone)?;
+    let held = BITMAPS.with(|m| m.borrow().get(&id.0).map(|b| (b.texture.clone(), b.info)));
+    let (texture, info) = held.ok_or(day_spec::ImageError::Gone)?;
     if spec.fit.is_none() {
         match spec.format {
             F::Png => return Ok(texture.save_to_png_bytes().to_vec()),
@@ -3106,7 +3998,8 @@ fn encode_bitmap(
         // gdk-pixbuf ships no WebP, GIF or HEIF writer; `encode_formats` says so up front.
         _ => return Err(day_spec::ImageError::Encode),
     };
-    let pixbuf = pixbuf.ok_or(day_spec::ImageError::Encode)?;
+    let pixbuf =
+        gtk4::gdk::pixbuf_get_from_texture(&texture).ok_or(day_spec::ImageError::Encode)?;
     // `fit` scales the longest side down first. A box LARGER than the original is ignored:
     // upscaling on an export path inflates the bytes without adding any detail.
     let pixbuf = match spec.fit {
@@ -7468,7 +8361,7 @@ impl Toolkit for Gtk {
             // here: there is no metadata reader on this path, and answering an empty struct would
             // read as "this file records nothing" rather than "nobody looked".
             Cap::ImageDecode | Cap::ImageEncode => Support::Native,
-            // Canvas export (docs/canvas.md "Exporting"): `cairo_draw` paints a cairo image
+            // Canvas export (docs/canvas.md "Exporting"): `paint_picture` paints a cairo image
             // surface for a bitmap and a cairo PDF surface for a document. The PDF symbols live in
             // libcairo itself; Homebrew and Debian/Ubuntu both build that backend, so every GTK
             // target links and answers it.
@@ -8553,13 +9446,14 @@ impl Toolkit for Gtk {
                 // A Day canvas: pointer input only once something asks for it (input.rs).
                 let area = input::DayCanvas::new(id);
                 area.set_draw_func(|area, cr, _w, _h| {
-                    // Contained: the ops decode runs app-supplied data inside GTK's C draw
-                    // dispatch, where an unwound panic is an abort.
+                    // Contained: this runs app-supplied data inside GTK's C draw dispatch, where
+                    // an unwound panic is an abort.
                     ffi_guard::contain((), || {
                         let ptr = area.as_ptr() as usize;
-                        let (nums, texts) = OPS.with(|t| t.get(ptr)).unwrap_or_default();
-                        let density = canvas_density(area.scale_factor());
-                        cairo_draw(cr, &nums, &texts, density);
+                        if let Some(list) = OPS.with(|t| t.get(ptr)) {
+                            refresh_canvas_font();
+                            paint_canvas(cr, &list, canvas_density(area.scale_factor()));
+                        }
                     });
                 });
                 // Focus, and with it the keyboard (docs/menus.md). A DrawingArea is not
@@ -11573,7 +12467,7 @@ impl Toolkit for Gtk {
     }
 
     fn replay(&mut self, h: &Handle, ops: &[DrawOp], _size: Size) {
-        OPS.with(|t| t.insert(h.as_ptr() as usize, day_spec::encode_ops(ops)));
+        OPS.with(|t| t.insert(h.as_ptr() as usize, Rc::new(CanvasOps::new(ops))));
         h.queue_draw();
     }
 
@@ -11625,12 +12519,7 @@ impl Toolkit for Gtk {
     ) -> Option<day_spec::TextMetrics> {
         let context = pangocairo::FontMap::default().create_context();
         let layout = gtk4::pango::Layout::new(&context);
-        let pending = PendingFont {
-            weight: f64::from(font.css_weight()),
-            italic: font.italic,
-            family: font.family_str().to_string(),
-        };
-        layout.set_font_description(Some(&canvas_font_desc(size, &pending)));
+        layout.set_font_description(Some(&canvas_font_desc(size, font)));
         layout.set_single_paragraph_mode(true);
         layout.set_text(text);
         // Pango hands back both boxes from one layout; the ink one used to be discarded.
@@ -11678,16 +12567,7 @@ impl Toolkit for Gtk {
                         .as_ref()
                         .is_none_or(gtk4::gdk_pixbuf::Pixbuf::has_alpha),
                 };
-                BITMAPS.with(|m| {
-                    m.borrow_mut().insert(
-                        id.0,
-                        GtkBitmap {
-                            texture,
-                            pixbuf,
-                            info,
-                        },
-                    )
-                });
+                BITMAPS.with(|m| m.borrow_mut().insert(id.0, GtkBitmap::new(texture, info)));
                 Event::ImageDecoded {
                     req,
                     result: Ok(info),
@@ -11722,7 +12602,7 @@ impl Toolkit for Gtk {
         release_bitmap(id);
     }
 
-    /// Replay `ops` through `cairo_draw` — the canvas's own painter — into a cairo image surface,
+    /// Replay `ops` through `paint_picture` — the canvas's own painter — into a cairo image surface,
     /// then keep the pixels as a texture under `id`, beside the decoded bitmaps
     /// (docs/canvas.md "Exporting").
     fn render_bitmap(
@@ -11737,7 +12617,7 @@ impl Toolkit for Gtk {
         emit(day_spec::WINDOW_NODE, Event::BitmapRendered { req, result });
     }
 
-    /// One cairo PDF surface, resized before each page and painted by `cairo_draw`, so shapes
+    /// One cairo PDF surface, resized before each page and painted by `paint_canvas`, so shapes
     /// stay vector and Pango text is embedded as font subsets (docs/canvas.md "Exporting").
     fn render_pdf(&mut self, req: u64, pages: &[day_spec::PdfPage], info: &day_spec::PdfInfo) {
         let result = render_pdf_bytes(pages, info).map_err(day_spec::ExportError::Failed);
@@ -12577,6 +13457,10 @@ fn build_day_window(
         }
     });
     watch_window_state(window.upcast_ref(), target.unwrap_or(day_spec::WINDOW_NODE));
+    #[cfg(target_os = "macos")]
+    window.connect_realize(|w| {
+        ffi_guard::contain((), || snapshot_macos::show_in_srgb(w.upcast_ref()));
+    });
     (window, fixed, header)
 }
 
@@ -13225,6 +14109,7 @@ mod tests {
 // Keep normal releases strict about borrow conflicts, but tolerate a destroyed registry.
 fn release_bitmap(id: day_spec::BitmapId) {
     let _ = BITMAPS.try_with(|m| m.borrow_mut().remove(&id.0));
+    let _ = CANVAS_COPIES.try_with(|c| c.borrow_mut().forget(|key| key.0 == id.0));
 }
 
 #[cfg(test)]
@@ -13281,7 +14166,7 @@ mod bitmap_teardown_tests {
 #[cfg(test)]
 mod surface_canvas_tests {
     use super::*;
-    use day_spec::{BlendMode, Color, Paint, Rect, Shadow, Shape};
+    use day_spec::{BlendMode, Color, Paint, Point, Rect, Shadow, Shape};
 
     /// Paint `ops` through the canvas painter onto a clear image surface of `w` x `h` points
     /// at `scale`, answering its premultiplied `0xAARRGGBB` pixels and the pixel width.
@@ -13289,13 +14174,7 @@ mod surface_canvas_tests {
         use gtk4::cairo;
         let mut surface =
             cairo::ImageSurface::create(cairo::Format::ARgb32, w * scale, h * scale).unwrap();
-        {
-            let cr = cairo::Context::new(&surface).unwrap();
-            cr.scale(f64::from(scale), f64::from(scale));
-            let (nums, texts) = day_spec::encode_ops(ops);
-            cairo_draw(&cr, &nums, &texts, 1.0);
-            cr.status().unwrap();
-        }
+        paint_picture(&surface, &CanvasOps::new(ops), f64::from(scale)).unwrap();
         surface.flush();
         let stride = surface.stride() as usize;
         let width = (w * scale) as usize;
@@ -13584,6 +14463,212 @@ mod surface_canvas_tests {
         assert_eq!(px[10 * w + 50], 0xff00_00ff);
     }
 
+    /// The four channels of a pixel, straight, in `0.0..=1.0`.
+    fn straight(px: u32) -> [f64; 4] {
+        let [a, r, g, b] = px.to_be_bytes().map(f64::from);
+        let k = if a > 0.0 { 1.0 / a } else { 0.0 };
+        [r * k, g * k, b * k, a / 255.0]
+    }
+
+    #[test]
+    fn every_blend_mode_follows_its_formula() {
+        let hard = |b: f64, s: f64| {
+            if s <= 0.5 {
+                b * 2.0 * s
+            } else {
+                b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0)
+            }
+        };
+        let of = |mode, b: f64, s: f64| match mode {
+            BlendMode::Multiply => b * s,
+            BlendMode::Screen => b + s - b * s,
+            BlendMode::Overlay => hard(s, b),
+            BlendMode::Darken => b.min(s),
+            BlendMode::Lighten => b.max(s),
+            BlendMode::ColorDodge if b == 0.0 => 0.0,
+            BlendMode::ColorDodge => (b / (1.0 - s).max(1e-9)).min(1.0),
+            BlendMode::ColorBurn if b >= 1.0 => 1.0,
+            BlendMode::ColorBurn => 1.0 - ((1.0 - b) / s.max(1e-9)).min(1.0),
+            BlendMode::HardLight => hard(b, s),
+            BlendMode::SoftLight if s <= 0.5 => b - (1.0 - 2.0 * s) * b * (1.0 - b),
+            BlendMode::SoftLight if b <= 0.25 => {
+                b + (2.0 * s - 1.0) * (((16.0 * b - 12.0) * b + 4.0) * b - b)
+            }
+            BlendMode::SoftLight => b + (2.0 * s - 1.0) * (b.sqrt() - b),
+            BlendMode::Difference => (b - s).abs(),
+            BlendMode::Exclusion => b + s - 2.0 * b * s,
+            BlendMode::Normal | BlendMode::Add | BlendMode::Erase => s,
+        };
+        let modes = [
+            BlendMode::Normal,
+            BlendMode::Multiply,
+            BlendMode::Screen,
+            BlendMode::Overlay,
+            BlendMode::Darken,
+            BlendMode::Lighten,
+            BlendMode::ColorDodge,
+            BlendMode::ColorBurn,
+            BlendMode::HardLight,
+            BlendMode::SoftLight,
+            BlendMode::Difference,
+            BlendMode::Exclusion,
+        ];
+        let colors = [
+            (0x0000_0000, 1.0),
+            (0x00ff_ffff, 1.0),
+            (0x00e0_6020, 1.0),
+            (0x0030_90f0, 0.6),
+            (0x0080_4080, 0.3),
+        ];
+        // Wide enough for whole runs of pixels and some left over.
+        let area = Rect::new(0.0, 0.0, 11.0, 2.0);
+        let ink = |(color, a): (u32, f64)| {
+            DrawOp::Fill(
+                Shape::Rect(area),
+                Paint::Solid(Color::hex(color).with_alpha(a).into()),
+            )
+        };
+        for mode in modes {
+            for below in colors {
+                for above in colors {
+                    let ops = [ink(below), DrawOp::Blend(mode), ink(above)];
+                    let (px, w) = painted(&ops, 11, 2, 1);
+                    let (b, s) = (Color::hex(below.0), Color::hex(above.0));
+                    let (ab, as_) = (below.1, above.1);
+                    let alpha = ab + as_ - ab * as_;
+                    let want = [(b.r, s.r), (b.g, s.g), (b.b, s.b)].map(|(b, s)| {
+                        let mixed = (1.0 - ab) * s + ab * of(mode, b, s);
+                        ((1.0 - as_) * ab * b + as_ * mixed) / alpha
+                    });
+                    for at in [0, 8, 10, w + 10] {
+                        let got = straight(px[at]);
+                        let far = |a: f64, b: f64| (a - b).abs() > 0.03;
+                        assert!(
+                            !far(got[3], alpha) && !(0..3).any(|i| far(got[i], want[i])),
+                            "{mode:?} {above:x?} on {below:x?} at {at}: {got:?}, not {want:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_styled_stamp_keeps_its_places_and_its_ends() {
+        let style = day_spec::StrokeStyle {
+            width: 6.0,
+            cap: day_spec::LineCap::Round,
+            ..Default::default()
+        };
+        let line = Shape::Line(Point::new(0.0, 0.0), Point::new(10.0, 0.0));
+        let gradient = day_spec::LinearGradient::new(
+            day_spec::UnitPoint::LEADING,
+            day_spec::UnitPoint::TRAILING,
+            vec![
+                (0.0, Color::hex(0x00ff_0000)),
+                (1.0, Color::hex(0x0000_00ff)),
+            ],
+        );
+        for paint in [
+            Paint::Solid(Color::hex(0x00ff_0000).into()),
+            Paint::Linear(gradient),
+        ] {
+            let ops = [DrawOp::Stamp(Box::new(day_spec::Stamp {
+                shape: line.clone(),
+                paint,
+                stroke: Some(style.clone()),
+                at: vec![Point::new(10.0, 10.0), Point::new(40.0, 30.0)],
+            }))];
+            let (px, w) = painted(&ops, 60, 40, 1);
+            // Each copy, its round end two points out from the line's, and nothing at the origin.
+            for (x, y) in [(12, 10), (8, 10), (42, 30), (38, 30)] {
+                let [r, _, _, a] = straight(px[y * w + x]);
+                assert!(a > 0.9 && r > 0.7, "({x}, {y}): {r} {a}");
+            }
+            assert_eq!(px[w + 2], 0);
+        }
+    }
+
+    #[test]
+    fn an_arc_follows_the_ellipse_and_ends_square() {
+        let arc = Shape::Arc {
+            rect: Rect::new(10.0, 10.0, 80.0, 20.0),
+            start: day_spec::Angle::deg(0.0),
+            sweep: day_spec::Angle::deg(90.0),
+        };
+        let ops = [DrawOp::Stroke(
+            arc,
+            Paint::Solid(Color::BLACK.into()),
+            day_spec::StrokeStyle {
+                width: 6.0,
+                ..Default::default()
+            },
+        )];
+        let (px, w) = painted(&ops, 100, 40, 1);
+        let alpha = |x: usize, y: usize| px[y * w + x] >> 24;
+        // From the right end of the ellipse to its bottom.
+        assert_eq!(alpha(89, 22), 0xff);
+        assert_eq!(alpha(52, 29), 0xff);
+        // A round cap would show above the one and left of the other.
+        assert_eq!(alpha(89, 18), 0);
+        assert_eq!(alpha(47, 29), 0);
+    }
+
+    #[test]
+    fn a_layer_fades_recolors_masks_and_blurs_what_it_holds_as_one() {
+        let layer = |style: day_spec::LayerStyle| DrawOp::Layer(Box::new(style));
+        // Two overlapping reds at half strength are one half-strength red.
+        let ops = [
+            layer(day_spec::LayerStyle::opacity(0.5)),
+            fill(Rect::new(0.0, 0.0, 20.0, 20.0), 0x00ff_0000),
+            fill(Rect::new(10.0, 0.0, 20.0, 20.0), 0x00ff_0000),
+            DrawOp::Restore,
+        ];
+        let (px, w) = painted(&ops, 40, 20, 1);
+        assert_eq!(px[10 * w + 5], px[10 * w + 15]);
+        assert!((0x7e..=0x81).contains(&(px[10 * w + 15] >> 24)));
+        assert_eq!(px[10 * w + 35], 0);
+        // A gray one keeps its alpha and loses its hue.
+        let ops = [
+            layer(day_spec::LayerStyle::colors(
+                day_spec::ColorMatrix::grayscale(),
+            )),
+            fill(Rect::new(0.0, 0.0, 20.0, 20.0), 0x00ff_0000),
+            DrawOp::Restore,
+        ];
+        let [r, g, b, a] = straight(painted(&ops, 20, 20, 1).0[10 * 20 + 10]);
+        assert!(a > 0.99 && (r - g).abs() < 0.01 && (g - b).abs() < 0.01 && r < 0.4);
+        // A mask keeps the inside of the layer and clears the rest, but only out to the clip.
+        let ops = [
+            fill(Rect::new(0.0, 0.0, 40.0, 20.0), 0x0000_ff00),
+            DrawOp::Save,
+            DrawOp::Clip(Shape::Rect(Rect::new(0.0, 0.0, 30.0, 20.0))),
+            layer(day_spec::LayerStyle::mask()),
+            fill(Rect::new(0.0, 0.0, 20.0, 20.0), 0x0000_0000),
+            DrawOp::Restore,
+            DrawOp::Restore,
+        ];
+        let (px, w) = painted(&ops, 40, 20, 1);
+        assert_eq!(px[10 * w + 10], 0xff00_ff00);
+        assert_eq!(px[10 * w + 25], 0);
+        assert_eq!(px[10 * w + 35], 0xff00_ff00);
+        // A blur reaches past the shape by the same amount at any scale and under any transform.
+        for scale in [1, 2] {
+            let ops = [
+                DrawOp::Concat(day_spec::Affine::scale(4.0, 4.0)),
+                layer(day_spec::LayerStyle::blur(8.0)),
+                fill(Rect::new(5.0, 0.0, 10.0, 10.0), 0x00ff_0000),
+                DrawOp::Restore,
+            ];
+            let (px, w) = painted(&ops, 60, 40, scale);
+            let s = scale as usize;
+            let alpha = |x: usize| px[20 * s * w + x * s] >> 24;
+            assert!((0x70..=0x90).contains(&alpha(20)), "{}", alpha(20));
+            assert!((0x04..=0x18).contains(&alpha(12)), "{}", alpha(12));
+            assert!(alpha(40) > 0xf8 && alpha(5) == 0);
+        }
+    }
+
     #[test]
     fn erase_leaves_the_canvas_clear() {
         let ops = [
@@ -13598,7 +14683,6 @@ mod surface_canvas_tests {
         let (px, w) = painted(&ops, 40, 40, 1);
         assert_eq!(px[20 * w + 20], 0x0000_0000);
         assert_eq!(px[5 * w + 5], 0xffff_ffff);
-        assert_eq!(blend_operator(99), gtk4::cairo::Operator::Over);
     }
 
     #[test]
@@ -13619,6 +14703,12 @@ mod surface_canvas_tests {
             DrawOp::Shadow(Some(Shadow::new(Color::BLACK, 6.0).offset(2.0, 3.0))),
             DrawOp::Blend(BlendMode::Multiply),
             fill(Rect::new(50.0, 20.0, 40.0, 30.0), 0x0000_ff00),
+            DrawOp::Restore,
+            DrawOp::Layer(Box::new(day_spec::LayerStyle::blur(6.0))),
+            fill(Rect::new(10.0, 10.0, 20.0, 20.0), 0x0000_ff00),
+            DrawOp::Restore,
+            DrawOp::Layer(Box::new(day_spec::LayerStyle::mask())),
+            fill(Rect::new(0.0, 0.0, 100.0, 80.0), 0x0000_0000),
             DrawOp::Restore,
         ];
         let pdf = render_pdf_bytes(

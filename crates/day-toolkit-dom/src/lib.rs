@@ -705,6 +705,11 @@ thread_local! {
     static SURFACE_GRADIENTS: day_spec::sidetable::SideTable<(day_spec::LinearGradient, Size)> =
         day_spec::sidetable::SideTable::new();
 
+    /// The drawing each canvas shows, for painting it again when its size or the page's zoom
+    /// changes and the drawing does not (`day_dom_canvas_repaint`).
+    static DRAWINGS: day_spec::sidetable::SideTable<std::rc::Rc<Vec<DrawOp>>> =
+        day_spec::sidetable::SideTable::new();
+
     /// The realize-time role of each surface given one, which a `ContainerPatch::Surface`
     /// keeps (its own `role` is ignored).
     static SURFACE_ROLES: day_spec::sidetable::SideTable<day_spec::SurfaceRole> =
@@ -4587,20 +4592,12 @@ impl Toolkit for Dom {
     }
 
     fn replay(&mut self, h: &DomHandle, ops: &[DrawOp], size: Size) {
-        let (buf, strs) = encode_ops(ops);
-        // SAFETY: `buf` and `strs` are only read, by a synchronous paint (crate note "Unsafe
-        // calls").
-        unsafe {
-            day_dom_canvas_replay(
-                h.0,
-                buf.as_ptr(),
-                buf.len(),
-                strs.as_ptr(),
-                strs.len(),
-                size.width,
-                size.height,
-            );
-        };
+        paint_canvas(h.0, ops, size);
+    }
+
+    fn replay_shared(&mut self, h: &DomHandle, ops: &std::rc::Rc<Vec<DrawOp>>, size: Size) {
+        DRAWINGS.with(|t| t.insert(h.0 as usize, ops.clone()));
+        paint_canvas(h.0, ops, size);
     }
 
     /// The shim's list (docs/fonts.md): CSS generic families with synthesized faces (a browser
@@ -6360,6 +6357,23 @@ fn push_stroke_style(buf: &mut Vec<f64>, style: &day_spec::StrokeStyle) {
     buf.extend(style.dash.iter().copied());
 }
 
+/// Hand a canvas its drawing, `size` in points.
+fn paint_canvas(el: u32, ops: &[DrawOp], size: Size) {
+    let (buf, strs) = encode_ops(ops);
+    // SAFETY: `buf` and `strs` are only read, by a synchronous paint (crate note "Unsafe calls").
+    unsafe {
+        day_dom_canvas_replay(
+            el,
+            buf.as_ptr(),
+            buf.len(),
+            strs.as_ptr(),
+            strs.len(),
+            size.width,
+            size.height,
+        );
+    };
+}
+
 fn encode_ops(ops: &[DrawOp]) -> (Vec<f64>, Vec<u8>) {
     let mut buf = Vec::with_capacity(ops.len() * 8);
     let mut strs: Vec<u8> = Vec::new();
@@ -6402,9 +6416,12 @@ fn encode_ops(ops: &[DrawOp]) -> (Vec<f64>, Vec<u8>) {
                 push_paint(&mut buf, paint, shape.bounds());
                 push_shape(&mut buf, shape);
             }
+            // [6, x, y, w, h, shape]: the shape's bounds first, which a context cannot be asked
+            // for and a layer is sized by.
             DrawOp::Clip(shape) => {
-                buf.push(6.0);
-                push_shape(&mut buf, shape);
+                let r = shape.bounds();
+                buf.extend([6.0, r.origin.x, r.origin.y, r.size.width, r.size.height]);
+                push_shape(&mut buf, &shape.as_clip());
             }
             DrawOp::Text {
                 text,
@@ -6484,6 +6501,31 @@ fn encode_ops(ops: &[DrawOp]) -> (Vec<f64>, Vec<u8>) {
             }
             // [11, mode] (docs/canvas.md "Blend modes"), numbered as `BlendMode::wire`.
             DrawOp::Blend(mode) => buf.extend([11.0, f64::from(mode.wire())]),
+            // [12, id, x, y, w, h, tileW, tileH] (docs/images.md "Tiling").
+            DrawOp::Tile(t) => buf.extend([
+                12.0,
+                t.image.0 as f64,
+                t.rect.origin.x,
+                t.rect.origin.y,
+                t.rect.size.width,
+                t.rect.size.height,
+                t.tile.width,
+                t.tile.height,
+            ]),
+            // [13, opacity, blur, mask, matrixFlag, (20 numbers)?] (docs/canvas.md "Layers").
+            // Counts as a save: the 4 that matches it ends the layer.
+            DrawOp::Layer(style) => {
+                buf.extend([
+                    13.0,
+                    style.opacity.clamp(0.0, 1.0),
+                    style.blur.max(0.0),
+                    f64::from(u8::from(style.mask)),
+                    f64::from(u8::from(style.colors.is_some())),
+                ]);
+                if let Some(matrix) = &style.colors {
+                    buf.extend(matrix.0);
+                }
+            }
         }
     }
     (buf, strs)
@@ -7174,6 +7216,19 @@ pub extern "C" fn day_dom_edit(op: u32) {
             _ => day_spec::EditOp::SelectAll,
         };
         emit(day_spec::WINDOW_NODE, Event::Edit(op));
+    });
+}
+
+/// Paint a canvas's drawing again at `w` by `h` points. Its backing store has a fixed number of
+/// pixels, so a frame of another size, or a page zoomed or moved to another display, needs the
+/// same drawing at a new resolution, which no replay from day-core brings: that comes only with a
+/// drawing that changed.
+#[unsafe(no_mangle)]
+pub extern "C" fn day_dom_canvas_repaint(el: u32, w: f64, h: f64) {
+    day_spec::ffi_guard::contain((), || {
+        if let Some(ops) = DRAWINGS.with(|t| t.get(el as usize)) {
+            paint_canvas(el, &ops, Size::new(w, h));
+        }
     });
 }
 
