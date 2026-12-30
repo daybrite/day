@@ -9157,6 +9157,14 @@ existing ordinary-document behavior; inline/resource policies are unchanged.
 > two-way `refreshing: Signal<bool>` contract mirrors SwiftUI's `refreshable`; dayscript drives it
 > through the existing `toggle:` step (`Event::ToggleChanged` as synthetic begin/end).
 
+On UIKit the refresh host attaches the control to its direct scroll view and observes that
+view’s existing pan recognizer. If UIKit reports a refresh while the drag is active, Day
+delivers the request once on release. Cancelling the gesture dismisses the control without
+starting work. This lets a short request replace rows and end refreshing without interrupting
+the pull or leaving a navigation search bar over the content. Requests outside an active pan
+still begin immediately. A refreshable list can use a scrolling list header for content that
+should move with the rows.
+
 ### B.7 Date & time pickers (now core controls)
 
 > [!NOTE]
