@@ -14306,9 +14306,9 @@ mod imp {
             }
         }
 
-        fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        fn new(mtm: MainThreadMarker, renderer: day_spec::CanvasRenderer) -> Retained<Self> {
             let this = Self::alloc(mtm).set_ivars(CanvasIvars {
-                canvas: RefCell::new(day_canvas_apple::Canvas::new(&CanvasSource)),
+                canvas: RefCell::new(day_canvas_apple::Canvas::new(&CanvasSource, renderer)),
             });
             // SAFETY: `this` is a fresh DayCanvasView with ivars set; UIView's `init` takes no
             // arguments and returns the initialized view.
@@ -17628,7 +17628,10 @@ mod imp {
                     }
                 }
                 Some(Builtin::Canvas) => {
-                    let canvas = DayCanvasView::new(mtm);
+                    let renderer = props
+                        .downcast_ref::<CanvasProps>()
+                        .map_or_default(|p| p.renderer);
+                    let canvas = DayCanvasView::new(mtm, renderer);
                     KEY_NODES.with(|t| t.insert(Retained::as_ptr(&canvas) as usize, id));
                     view_of(&canvas)
                 }

@@ -3310,10 +3310,10 @@ impl DayCanvas {
         self.window().map_or(2.0, |w| w.backingScaleFactor())
     }
 
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, renderer: day_spec::CanvasRenderer) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(CanvasIvars {
             direct: Cell::new(None),
-            canvas: RefCell::new(day_canvas_apple::Canvas::new(&CanvasSource)),
+            canvas: RefCell::new(day_canvas_apple::Canvas::new(&CanvasSource, renderer)),
         });
         // SAFETY: NSView's `init` on a fresh DayCanvas allocation with its ivars set; returns it
         // +1.
@@ -10409,7 +10409,10 @@ impl Toolkit for AppKit {
                 view_of(&pi)
             }
             Some(Builtin::Canvas) => {
-                let canvas = DayCanvas::new(mtm);
+                let renderer = props
+                    .downcast_ref::<CanvasProps>()
+                    .map_or_default(|p| p.renderer);
+                let canvas = DayCanvas::new(mtm, renderer);
                 KEY_NODES.with(|t| t.insert(Retained::as_ptr(&canvas) as usize, id));
                 view_of(&canvas)
             }

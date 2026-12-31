@@ -94,7 +94,7 @@ Pieces marked *external* live in separate crates and are only present when you d
 | [`image`](https://docs.rs/day-pieces/latest/day_pieces/fn.image.html) | [`NSImageView`](https://developer.apple.com/documentation/appkit/nsimageview) |
 | [`vector`](https://docs.rs/day-pieces/latest/day_pieces/fn.vector.html) | [`NSImageView`](https://developer.apple.com/documentation/appkit/nsimageview) rendering the staged SVG ([`NSImage`](https://developer.apple.com/documentation/appkit/nsimage) draws SVG at display size on [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") 11+) |
 | [`cover()`](https://docs.rs/day-pieces/latest/day_pieces/fn.cover.html) | emulated: a window-sized view re-homed onto the window's content view (no transition, programmatic dismissal only) |
-| [`canvas`](https://docs.rs/day-pieces/latest/day_pieces/fn.canvas.html) | a custom [`NSView`](https://developer.apple.com/documentation/appkit/nsview) replaying the display list in `drawRect:` |
+| [`canvas`](https://docs.rs/day-pieces/latest/day_pieces/fn.canvas.html) | a custom [`NSView`](https://developer.apple.com/documentation/appkit/nsview) replaying the display list in `drawRect:`, or in a [SwiftUI `Canvas`](https://developer.apple.com/documentation/swiftui/canvas) on the GPU ([which one](/docs/reference/canvas#choosing-a-renderer)) |
 | dialogs / alerts / prompts | [`NSAlert`](https://developer.apple.com/documentation/appkit/nsalert) (window-modal sheet) |
 | file dialogs | [`NSOpenPanel`](https://developer.apple.com/documentation/appkit/nsopenpanel) / [`NSSavePanel`](https://developer.apple.com/documentation/appkit/nssavepanel) |
 | menu bar & context menus | [`NSMenu`](https://developer.apple.com/documentation/appkit/nsmenu) |

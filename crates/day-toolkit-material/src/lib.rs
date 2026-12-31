@@ -2465,7 +2465,7 @@ mod imp {
         static fn localeTags() -> JString,
         static fn setTouchTargetDp(size: jint),
         static fn makeButton(id: jlong, title: JString, kind: jint, icon_only: jboolean, destructive: jboolean) -> android.view.View,
-        static fn makeCanvas(id: jlong) -> android.view.View,
+        static fn makeCanvas(id: jlong, cpu: jboolean) -> android.view.View,
         static fn makeContainer() -> android.view.View,
         static fn makeCover(node: jlong, half: jboolean, outside: jboolean) -> android.view.View,
         static fn makeDivider(vertical: jboolean) -> android.view.View,
@@ -5644,11 +5644,16 @@ mod imp {
                         }))
                     })
                 }
-                Some(Builtin::Canvas) => with_env(|env| {
-                    AHandle(bridge_view(env, "makeCanvas", |env| {
-                        DayBridge::makeCanvas(env, idj)
-                    }))
-                }),
+                Some(Builtin::Canvas) => {
+                    let cpu = props
+                        .downcast_ref::<CanvasProps>()
+                        .is_some_and(|p| p.renderer == day_spec::CanvasRenderer::Cpu);
+                    with_env(|env| {
+                        AHandle(bridge_view(env, "makeCanvas", |env| {
+                            DayBridge::makeCanvas(env, idj, cpu)
+                        }))
+                    })
+                }
                 Some(Builtin::Image) => {
                     let Some(p) = day_spec::props_of::<ImageProps>(kind, "android", props) else {
                         return realize_placeholder(kind);

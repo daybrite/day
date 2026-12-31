@@ -6805,7 +6805,7 @@ public final class DayBridge extends DayRuntime {
         v.setEnabled(b);
     }
 
-    public static View makeCanvas(long id) { return new DayCanvasView(ctx, id); }
+    public static View makeCanvas(long id, boolean cpu) { return new DayCanvasView(ctx, id, cpu); }
     public static void setCanvasOps(View v, double[] nums, String textsJoined, double[] geometry) {
         ((DayCanvasView) v).setOps(nums, textsJoined, geometry);
     }

@@ -12,8 +12,8 @@ use day_core::*;
 use day_reactive::Signal;
 use day_spec::props::*;
 use day_spec::{
-    Angle, CornerRadii, DrawOp, Event, ExportError, FillRule, ImageTile, Ink, LayerStyle, Paint,
-    PathSeg, Point, Rect, Shape, Size, StrokeStyle, SystemColor, kinds,
+    Angle, CanvasRenderer, CornerRadii, DrawOp, Event, ExportError, FillRule, ImageTile, Ink,
+    LayerStyle, Paint, PathSeg, Point, Rect, Shape, Size, StrokeStyle, SystemColor, kinds,
 };
 
 use crate::*;
@@ -680,8 +680,22 @@ pub(crate) fn canvas_leaf(
     flex: Flex,
     draw: impl Fn(&mut Draw, Size) + 'static,
 ) -> RNode {
+    canvas_leaf_with(cx, flex, CanvasRenderer::Automatic, draw)
+}
+
+/// [`canvas_leaf`], drawn by `renderer`.
+fn canvas_leaf_with(
+    cx: &mut BuildCx,
+    flex: Flex,
+    renderer: CanvasRenderer,
+    draw: impl Fn(&mut Draw, Size) + 'static,
+) -> RNode {
     use day_reactive::{Trigger, bind};
-    let node = cx.leaf(kinds::CANVAS, &CanvasProps::default(), flex);
+    let props = CanvasProps {
+        renderer,
+        ..CanvasProps::default()
+    };
+    let node = cx.leaf(kinds::CANVAS, &props, flex);
     let trig = Trigger::new();
     cx.on(node, move |ev| {
         if matches!(ev, Event::FrameChanged(_)) {
@@ -709,8 +723,35 @@ pub(crate) fn canvas_leaf(
 
 /// The drawing closure is a binding: signal reads re-record; layout size changes re-record
 /// (via `FrameChanged`); replay is equality-gated by `DrawOp`'s `PartialEq` (§4.2).
-pub fn canvas(draw: impl Fn(&mut Draw, Size) + 'static) -> impl Piece {
-    piece_fn(move |cx| canvas_leaf(cx, Flex::default(), draw))
+pub fn canvas<F: Fn(&mut Draw, Size) + 'static>(draw: F) -> Canvas<F> {
+    Canvas {
+        draw,
+        renderer: CanvasRenderer::Automatic,
+    }
+}
+
+/// A drawing surface, from [`canvas`]. See docs/canvas.md.
+#[must_use]
+pub struct Canvas<F> {
+    draw: F,
+    renderer: CanvasRenderer,
+}
+
+#[day_macros::builder(CanvasBuilder)]
+impl<F: Fn(&mut Draw, Size) + 'static> Canvas<F> {
+    /// Ask for the CPU or the GPU instead of the toolkit's own choice (docs/canvas.md "Choosing a
+    /// renderer"). iOS and macOS follow either request, and Android follows
+    /// [`CanvasRenderer::Cpu`]; the other toolkits have no choice to make and ignore it.
+    pub fn renderer(mut self, renderer: CanvasRenderer) -> Self {
+        self.renderer = renderer;
+        self
+    }
+}
+
+impl<F: Fn(&mut Draw, Size) + 'static> Piece for Canvas<F> {
+    fn build(self, cx: &mut BuildCx) -> RNode {
+        canvas_leaf_with(cx, Flex::default(), self.renderer, self.draw)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1284,6 +1325,60 @@ pub(crate) mod conformance {
                     .await?;
                 d.sample_pixel("canvas_blend::painted", 0.84, 0.5, "#0000ff")
                     .await
+            })
+    }
+
+    /// The picture is the same whoever draws it. The last canvas is larger than a phone's screen,
+    /// more than Android draws on the CPU: it has to show all the same.
+    #[day_macros::test(day_core)]
+    fn canvas_renderers_draw_the_same() -> Case {
+        fn halves(d: &mut Draw, size: day_spec::Size) {
+            let half = size.width / 2.0;
+            d.fill(
+                Shape::Rect(day_spec::Rect::from_size(size)),
+                Color::hex(0x00ff_0000),
+            );
+            d.fill(
+                Shape::Rect(day_spec::Rect::new(half, 0.0, half, size.height)),
+                Color::hex(0x0000_00ff),
+            );
+        }
+        Case::new()
+            .proves(kinds::CANVAS)
+            .requires(Cap::Snapshot)
+            .page(|| {
+                column((
+                    canvas(halves)
+                        .renderer(day_spec::CanvasRenderer::Automatic)
+                        .frame(120.0, 40.0)
+                        .id(day_core::id!(canvas_renderers::automatic)),
+                    canvas(halves)
+                        .renderer(day_spec::CanvasRenderer::Gpu)
+                        .frame(120.0, 40.0)
+                        .id(day_core::id!(canvas_renderers::gpu)),
+                    canvas(halves)
+                        .renderer(day_spec::CanvasRenderer::Cpu)
+                        .frame(120.0, 40.0)
+                        .id(day_core::id!(canvas_renderers::cpu)),
+                    zstack((canvas(halves)
+                        .renderer(day_spec::CanvasRenderer::Cpu)
+                        .frame(200.0, 2400.0)
+                        .id(day_core::id!(canvas_renderers::tall)),))
+                    .frame(200.0, 40.0),
+                ))
+                .spacing(8.0)
+            })
+            .drive(|d: Drive| async move {
+                for id in [
+                    "canvas_renderers::automatic",
+                    "canvas_renderers::gpu",
+                    "canvas_renderers::cpu",
+                    "canvas_renderers::tall",
+                ] {
+                    let halves = vec![(0.25, 0.5, "#ff0000".into()), (0.75, 0.5, "#0000ff".into())];
+                    d.sample_pixels(id, halves, 64).await?;
+                }
+                Ok(())
             })
     }
 

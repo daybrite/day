@@ -1202,6 +1202,7 @@ Command::new(id, title, action).enabled(e)   // one value for button/menu/toolba
 
 // drawing (§11, docs/shapes.md)
 canvas(draw_fn)
+    .renderer(CanvasRenderer::Gpu)                // or Cpu; a request (docs/canvas.md "Choosing a renderer")
     d.text(s, at, TextStyle { size, color, anchor, font })   // one line, in a CanvasFont (docs/fonts.md)
 font_families()   measure_text(s, size, &font)    // the platform font list (Cap::FontList), text metrics
 Drawing::record(size, draw_fn)                    // the same draw fn, recorded once for export
@@ -3388,7 +3389,8 @@ Per-toolkit notes beyond pane's baseline (the day-new duties):
   NSAccessibility/UIA/AT-SPI on all three OSes — Qt is the strongest cross-OS a11y story of the
   portable toolkits). WinUI: UIA, mostly free. Web: ARIA attributes.
 - **canvas ([§11](#11-canvas)):** CGContext in `drawRect:`/`draw(_:)`, and a hosted SwiftUI
-  `Canvas` for drawings that animate or are large (`day-canvas-apple`); `android.graphics.Canvas` in `onDraw`
+  `Canvas` for drawings that are large, or that animate and are not small and simple, or that ask
+  for it (`day-canvas-apple`); `android.graphics.Canvas` in `onDraw`
   (display list crosses JNI once per redraw as a packed buffer); `GtkDrawingArea` + cairo;
   `QPainter` in `paintEvent`; Win2D or Direct2D via the shim; DOM `<canvas>` 2D.
 - **snapshot ([§14](#14-scripting-dayscript)):** `CALayer`/`NSView` bitmap render; `UIGraphicsImageRenderer`; `PixelCopy` /
@@ -4246,7 +4248,10 @@ made native nav containers possible without a scaffold migration.
 > (`day_spec::one_line`). The conformance cases `canvas-same-picture-everywhere` and
 > `canvas-layers-filters-and-modes` compare the result against fixed colors on screen and in
 > export. On Apple platforms both toolkits now draw through `day-canvas-apple`, which moves a
-> canvas to the GPU when it animates or holds 1,000 shapes.
+> canvas to the GPU when it holds 1,000 shapes, or animates and is not small and simple.
+> `CanvasProps::renderer` (`CanvasRenderer::{Automatic, Gpu, Cpu}`) asks for one or the other. It
+> is read at realize; the Apple toolkits follow both requests, Android follows `Cpu` with a
+> software layer, and the rest have one renderer and ignore it.
 
 ```rust
 pub fn gauge(value: Signal<f64>) -> impl Piece {

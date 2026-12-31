@@ -2162,6 +2162,9 @@ impl Toolkit for MockToolkit {
             w.field_icons = (p.leading_icon.clone(), p.trailing_icon.clone());
         } else if let Some(p) = props.downcast_ref::<CanvasProps>() {
             w.ops.clone_from(&p.ops);
+            if p.renderer != day_spec::CanvasRenderer::Automatic {
+                detail = format!(" renderer={:?}", p.renderer);
+            }
         } else if let Some(p) = props.downcast_ref::<ContainerProps>() {
             apply_surface(&mut w, p);
             w.surface_role = p.role;

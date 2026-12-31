@@ -13,7 +13,8 @@ use std::{
 };
 
 use day_spec::{
-    BitmapId, BlendMode, DrawOp, LayerStyle, Paint, PathSeg, Rect, Shape, Size, StrokeStyle,
+    BitmapId, BlendMode, CanvasRenderer, DrawOp, LayerStyle, Paint, PathSeg, Rect, Shape, Size,
+    StrokeStyle,
 };
 use objc2::{msg_send, rc::Allocated, rc::Retained, runtime::AnyClass, runtime::AnyObject};
 use objc2_core_foundation::CFRetained;
@@ -27,7 +28,13 @@ const MANY: usize = 1000;
 /// Replays in a row, each within [`SOON`] of the last, that make a drawing an animated one. A
 /// canvas replays two or three times while its first layout settles.
 const ANIMATED: u32 = 4;
-const SOON: Duration = Duration::from_millis(150);
+/// Long enough for the drawings that need the GPU most: Core Graphics takes 220 ms for 200 cards
+/// with shadows on an iPad mini 4.
+const SOON: Duration = Duration::from_millis(500);
+/// An animated drawing whose shapes would fill no more square points than this, if each covered
+/// the whole canvas, stays on Core Graphics. A hosted view costs the main thread 0.5 ms a frame on
+/// an iPad mini 4 whatever it draws, and a screen may hold dozens of gauges or sparklines.
+const LIGHT: f64 = 40_000.0;
 /// The longest side in pixels every GPU Day runs on accepts for a texture.
 const LONGEST: f64 = 8192.0;
 
@@ -45,6 +52,7 @@ pub enum Next {
 /// The state behind one canvas view: its display list, and the hosted view that draws the list
 /// on the GPU once there is one.
 pub struct Canvas {
+    renderer: CanvasRenderer,
     shared: Rc<Shared>,
     host: Option<Host>,
     streak: u32,
@@ -60,8 +68,9 @@ struct Shared {
 
 impl Canvas {
     #[must_use]
-    pub fn new(source: &'static dyn Source) -> Self {
+    pub fn new(source: &'static dyn Source, renderer: CanvasRenderer) -> Self {
         Canvas {
+            renderer: forced().unwrap_or(renderer),
             shared: Rc::new(Shared {
                 ops: RefCell::default(),
                 source,
@@ -121,10 +130,12 @@ impl Canvas {
             self.host = None;
             return Next::Redraw;
         }
-        let wanted = match setting() {
-            Setting::Auto => self.heavy || self.streak >= ANIMATED,
-            Setting::Always => true,
-            Setting::Never => false,
+        let wanted = match self.renderer {
+            CanvasRenderer::Automatic => {
+                self.heavy || self.streak >= ANIMATED && !light(&self.shared.ops.borrow(), size)
+            }
+            CanvasRenderer::Gpu => true,
+            CanvasRenderer::Cpu => false,
         };
         if !(fits && wanted) {
             return Next::Nothing;
@@ -169,20 +180,13 @@ impl Canvas {
     }
 }
 
-/// `DAY_CANVAS_GPU`: `always` and `never` pin the painter, for comparing the two.
-#[derive(Clone, Copy)]
-enum Setting {
-    Auto,
-    Always,
-    Never,
-}
-
-fn setting() -> Setting {
-    static SETTING: OnceLock<Setting> = OnceLock::new();
-    *SETTING.get_or_init(|| match std::env::var("DAY_CANVAS_GPU").as_deref() {
-        Ok("always") => Setting::Always,
-        Ok("never") => Setting::Never,
-        _ => Setting::Auto,
+/// `DAY_CANVAS_GPU`: `always` and `never` choose for every canvas, for comparing the two.
+fn forced() -> Option<CanvasRenderer> {
+    static FORCED: OnceLock<Option<CanvasRenderer>> = OnceLock::new();
+    *FORCED.get_or_init(|| match std::env::var("DAY_CANVAS_GPU").as_deref() {
+        Ok("always") => Some(CanvasRenderer::Gpu),
+        Ok("never") => Some(CanvasRenderer::Cpu),
+        _ => None,
     })
 }
 
@@ -202,6 +206,11 @@ fn weight(ops: &[DrawOp]) -> usize {
         }
     }
     n
+}
+
+/// Whether Core Graphics draws this list sooner than a hosted view draws anything at all.
+fn light(ops: &[DrawOp], size: Size) -> bool {
+    weight(ops) as f64 * size.width * size.height <= LIGHT
 }
 
 /// The hosted SwiftUI view, a subview of the canvas's own.
@@ -708,4 +717,21 @@ extern "C" fn draw_text(run: *const c_void, cg: &CGContext) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use day_spec::Color;
+
+    #[test]
+    fn only_a_small_simple_drawing_is_light() {
+        let dot = Shape::Ellipse(Rect::new(0.0, 0.0, 4.0, 4.0));
+        let dots = |n| vec![DrawOp::Fill(dot.clone(), Color::BLACK.into()); n];
+        let gauge = Size::new(60.0, 60.0);
+        assert!(light(&dots(3), gauge));
+        assert!(light(&dots(3), Size::new(120.0, 40.0)));
+        assert!(!light(&dots(50), gauge));
+        assert!(!light(&dots(3), Size::new(390.0, 200.0)));
+    }
 }

@@ -5029,6 +5029,23 @@ fn shape_records_fill_then_stroke() {
 }
 
 #[test]
+fn a_canvas_hands_its_renderer_to_the_toolkit() {
+    let probe = boot(|| {
+        column((
+            canvas(|_, _| {}).frame(10.0, 10.0),
+            // The builder still chains after a modifier.
+            canvas(|_, _| {})
+                .frame(10.0, 10.0)
+                .renderer(CanvasRenderer::Cpu),
+        ))
+        .any()
+    });
+    let log = probe.log().join("\n");
+    assert_eq!(log.matches("renderer=Cpu").count(), 1, "{log}");
+    assert_eq!(log.matches("renderer=").count(), 1, "{log}");
+}
+
+#[test]
 fn shape_rotate_wraps_geometry_in_a_transform() {
     let probe = boot(|| {
         rectangle()

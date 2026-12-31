@@ -181,7 +181,7 @@ one each piece uses.
 | [`cover()`](https://docs.rs/day-pieces/latest/day_pieces/fn.cover.html) | a full-screen `FrameLayout` shell |
 | [`image`](https://docs.rs/day-pieces/latest/day_pieces/fn.image.html) | [`ImageView`](https://developer.android.com/reference/android/widget/ImageView) |
 | [`vector`](https://docs.rs/day-pieces/latest/day_pieces/fn.vector.html) | [`ImageView`](https://developer.android.com/reference/android/widget/ImageView) loading a [`VectorDrawable`](https://developer.android.com/reference/android/graphics/drawable/VectorDrawable) staged into `res/drawable/` (art outside the VectorDrawable subset ships the raster instead, with a lint heads-up) |
-| [`canvas`](https://docs.rs/day-pieces/latest/day_pieces/fn.canvas.html) | a [`View`](https://developer.android.com/reference/android/view/View) subclass replaying the display list onto [`Canvas`](https://developer.android.com/reference/android/graphics/Canvas) |
+| [`canvas`](https://docs.rs/day-pieces/latest/day_pieces/fn.canvas.html) | a [`View`](https://developer.android.com/reference/android/view/View) subclass replaying the display list onto [`Canvas`](https://developer.android.com/reference/android/graphics/Canvas), on the GPU unless the app [asks for the CPU](/docs/reference/canvas#choosing-a-renderer) |
 | dialogs / alerts / prompts | [`MaterialAlertDialogBuilder`](https://developer.android.com/reference/com/google/android/material/dialog/MaterialAlertDialogBuilder) |
 | file dialogs | Storage Access Framework intents |
 | context menus | [`PopupMenu`](https://developer.android.com/reference/android/widget/PopupMenu) |

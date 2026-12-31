@@ -146,29 +146,29 @@ pub mod prelude {
     pub use crate::ToolbarEntry;
     pub use crate::routes;
     pub use crate::{
-        A11yBuilder, Alert, Ambient, BackRequest, BackResponse, Binding, ButtonBuilder,
-        ColumnBuilder, Command, Confirm, ContentList, Corner, Cover, Decorate, Decorated, Delete,
-        Drag, Draw, FileAccess, FileUrl, Form, FormSection, Grid, GridRow, HAlign, Inspector,
-        IntoFocusBinding, IntoFraction, IntoImageSource, IntoReactive, IntoText, ItemSlot,
-        LabelBuilder, Labeled, List, ListItem, ListItemBuilder, Loaded, Markdown, MarkdownBuilder,
-        MarkdownCode, MenuButton, MenuButtonBuilder, MenuContent, MenuEntry, Modifier, Move,
-        NativeRef, Nav, NavContent, NavDrag, NavDrop, NavItem, NavStack, NavStyle, NavTitleMode,
-        OpenFile, OpenFiles, OpenFolder, PageStyle, Pan, PathBuilder, Pinch, ProgressBuilder,
-        Prompt, Reactive, Reorder, ReorderVerdict, Rotate, Route, RoutePath, RowBuilder, RowFit,
-        SaveFile, Search, SearchReveal, Sections, SelectedText, ShapeKind, ShapePiece, Share,
-        ShareAction, StatusItem, Surface, SwipeAction, TextBuilder, VAlign, VectorWeight, When,
-        ZStack, adaptive, alert, app_environment, app_menu, arc, button, canvas, capsule, circle,
-        column, confirm, cover, current_route, divider, dock_menu, each, ellipse, environment,
-        focused_environment, form, grid, grid_row, image, inspector, item, items, keyed, label,
-        labeled, line, link, list, list_item, load, markdown, menu_button, menu_item, menu_role,
-        menu_separator, nav, nav_back, nav_items, nav_link, nav_link_to, nav_stack, navigate,
-        navigate_to, open_file, open_files, open_folder, open_link, picker, picker_optional,
-        polygon, progress, prompt, rectangle, rounded_rectangle, route, route_param, route_params,
-        row, save_file, scroll, section, secure_field, segment, shape, shape_group, shape_group_fn,
-        share_action, share_support, slider, spacer, spinner, split, status_item, sub_menu,
-        swipe_action, switch, symbol_label, text_area, text_field, toggle, toolbar_button,
-        toolbar_label, toolbar_menu, toolbar_segmented, toolbar_separator, toolbar_toggle, vector,
-        when, with_environment, zstack,
+        A11yBuilder, Alert, Ambient, BackRequest, BackResponse, Binding, ButtonBuilder, Canvas,
+        CanvasBuilder, ColumnBuilder, Command, Confirm, ContentList, Corner, Cover, Decorate,
+        Decorated, Delete, Drag, Draw, FileAccess, FileUrl, Form, FormSection, Grid, GridRow,
+        HAlign, Inspector, IntoFocusBinding, IntoFraction, IntoImageSource, IntoReactive, IntoText,
+        ItemSlot, LabelBuilder, Labeled, List, ListItem, ListItemBuilder, Loaded, Markdown,
+        MarkdownBuilder, MarkdownCode, MenuButton, MenuButtonBuilder, MenuContent, MenuEntry,
+        Modifier, Move, NativeRef, Nav, NavContent, NavDrag, NavDrop, NavItem, NavStack, NavStyle,
+        NavTitleMode, OpenFile, OpenFiles, OpenFolder, PageStyle, Pan, PathBuilder, Pinch,
+        ProgressBuilder, Prompt, Reactive, Reorder, ReorderVerdict, Rotate, Route, RoutePath,
+        RowBuilder, RowFit, SaveFile, Search, SearchReveal, Sections, SelectedText, ShapeKind,
+        ShapePiece, Share, ShareAction, StatusItem, Surface, SwipeAction, TextBuilder, VAlign,
+        VectorWeight, When, ZStack, adaptive, alert, app_environment, app_menu, arc, button,
+        canvas, capsule, circle, column, confirm, cover, current_route, divider, dock_menu, each,
+        ellipse, environment, focused_environment, form, grid, grid_row, image, inspector, item,
+        items, keyed, label, labeled, line, link, list, list_item, load, markdown, menu_button,
+        menu_item, menu_role, menu_separator, nav, nav_back, nav_items, nav_link, nav_link_to,
+        nav_stack, navigate, navigate_to, open_file, open_files, open_folder, open_link, picker,
+        picker_optional, polygon, progress, prompt, rectangle, rounded_rectangle, route,
+        route_param, route_params, row, save_file, scroll, section, secure_field, segment, shape,
+        shape_group, shape_group_fn, share_action, share_support, slider, spacer, spinner, split,
+        status_item, sub_menu, swipe_action, switch, symbol_label, text_area, text_field, toggle,
+        toolbar_button, toolbar_label, toolbar_menu, toolbar_segmented, toolbar_separator,
+        toolbar_toggle, vector, when, with_environment, zstack,
     };
     pub use crate::{DropTarget, InteractionState};
     pub use crate::{Radius, Space, TextPreset};
@@ -235,7 +235,7 @@ pub mod prelude {
     };
     pub use day_spec::{InputPurpose, SubmitLabel};
     // Canvas fonts and the platform font list (docs/fonts.md).
-    pub use day_spec::{CanvasFont, FontFace, FontFamilyInfo, TextMetrics};
+    pub use day_spec::{CanvasFont, CanvasRenderer, FontFace, FontFamilyInfo, TextMetrics};
     pub use day_spec::{Font, FontSpec, FontWeight, MaterialType, Role};
     // The styled-text document (docs/texteditor.md): what `.markdown()` parses into, what a
     // label's runs are, and what `day-piece-text-editor` edits, plus the Markdown / HTML / RTF

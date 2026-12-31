@@ -17,6 +17,7 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.text.Editable;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
@@ -36,9 +37,15 @@ public class DayCanvasView extends View {
      *  numbers, where the texts channel would otherwise carry them. */
     double[] geometry = new double[0];
 
-    public DayCanvasView(Context c, long id) {
+    /** Whether the app asked for the CPU (docs/canvas.md "Choosing a renderer"). */
+    private final boolean cpu;
+    /** Whether the list being shown casts shadows. */
+    private boolean shadows = false;
+
+    public DayCanvasView(Context c, long id, boolean cpu) {
         super(c);
         this.id = id;
+        this.cpu = cpu;
         // Focus, and with it the keyboard (docs/focus.md, docs/menus.md): a canvas is the one
         // built-in piece with no native control under it, so nothing else would ever make it
         // the focused view. Focusable IN TOUCH MODE, or `requestFocus` refuses it on a phone.
@@ -324,12 +331,25 @@ public class DayCanvasView extends View {
             else if (k == 25 || (k == 26 && n[i + 3] == 1)) blend = true;
         }
         blends = blend;
-        // Before API 28 a hardware canvas drops mask filters, and the blur of a shadow is one,
-        // so a list that casts shadows renders through a software layer there. The layer is
-        // also a compositing group, which is what the blend modes need.
-        int layer = shadow && Build.VERSION.SDK_INT < 28 ? LAYER_TYPE_SOFTWARE : LAYER_TYPE_NONE;
-        if (getLayerType() != layer) setLayerType(layer, null);
+        shadows = shadow;
+        chooseLayer(getWidth(), getHeight());
         invalidate();
+    }
+
+    @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+        chooseLayer(w, h);
+    }
+
+    /** The CPU draws a view through a software layer. Before API 28 so does a list that casts
+     *  shadows: a hardware canvas drops mask filters there, and the blur of a shadow is one. The
+     *  layer is also a compositing group, which is what the blend modes need. Android shows
+     *  nothing at all for a layer above its size limit, so a canvas that large stays without. */
+    private void chooseLayer(int w, int h) {
+        boolean software = (cpu || (shadows && Build.VERSION.SDK_INT < 28))
+                && 4L * w * h <= ViewConfiguration.get(getContext()).getScaledMaximumDrawingCacheSize();
+        int layer = software ? LAYER_TYPE_SOFTWARE : LAYER_TYPE_NONE;
+        if (getLayerType() != layer) setLayerType(layer, null);
     }
 
     /** Whether the list being shown sets a blend mode or masks (docs/canvas.md "Blend modes",

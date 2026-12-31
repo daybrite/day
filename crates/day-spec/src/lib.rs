@@ -6824,6 +6824,21 @@ impl TextAnchor {
     }
 }
 
+/// Whether the CPU or the GPU draws a canvas (docs/canvas.md "Choosing a renderer"). A request: a
+/// toolkit without the choice ignores it, and the picture is the same either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanvasRenderer {
+    /// The toolkit chooses, from what the canvas draws where it has both.
+    #[default]
+    Automatic,
+    /// The GPU, from the first drawing on. Each such canvas costs memory and a little time for
+    /// every frame, so this suits a few large canvases and not the rows of a list.
+    Gpu,
+    /// The CPU, which is slower for large or animated drawings. On Apple platforms it takes less
+    /// memory.
+    Cpu,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawOp {
     Fill(Shape, Paint),
@@ -8627,6 +8642,8 @@ pub mod props {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct CanvasProps {
         pub ops: Vec<DrawOp>,
+        /// Read once, when the canvas is realized.
+        pub renderer: crate::CanvasRenderer,
     }
 
     /// Progress indicator. `value` is the completed fraction in `0.0..=1.0`; `None` means

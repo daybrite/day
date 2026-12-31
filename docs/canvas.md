@@ -742,19 +742,62 @@ and ArkUI toolkits keep the native path they built for an outline, so moving it 
 [`transformed`](https://docs.rs/day-pieces/latest/day_pieces/struct.Draw.html#method.transformed) costs less than
 recording new points.
 
+### Choosing a renderer
+
+A canvas can be drawn by the CPU or by the GPU. Day chooses, and
+[`.renderer(…)`](https://docs.rs/day-pieces/latest/day_pieces/struct.Canvas.html#method.renderer) asks for one of them:
+
+```rust
+canvas(draw_chart).renderer(CanvasRenderer::Gpu)
+```
+
+- [`CanvasRenderer::Automatic`](https://docs.rs/day-spec/latest/day_spec/enum.CanvasRenderer.html), the default, leaves the choice to the toolkit.
+- `CanvasRenderer::Gpu` draws on the GPU from the first frame. Use it for a large canvas you know
+  will animate, so the change of painter does not land in the middle of the first animation.
+- `CanvasRenderer::Cpu` draws on the CPU. On iOS and macOS that takes less memory, which suits a
+  large canvas that rarely changes. On Android it takes more: the drawing is kept in a bitmap the
+  size of the canvas.
+
+The picture is the same either way. What the choice does depends on the toolkit:
+
+| Toolkit | `Automatic` | `Gpu` | `Cpu` |
+| --- | --- | --- | --- |
+| **[uikit](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit")**, **[appkit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit")** | CPU, then GPU for large or animated drawings ([below](#how-apple-platforms-draw)) | Supported | Supported |
+| **[android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")** | GPU | Same as `Automatic` | Supported, through a software layer. A canvas larger than Android's limit for one, about a screenful, stays on the GPU. |
+| **[winui](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui")** | GPU (Win2D) | Ignored | Ignored |
+| **[gtk](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk")** | CPU (cairo) | Ignored | Ignored |
+| **[qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt")** | CPU (`QPainter`) | Ignored | Ignored |
+| **[web](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom")** | The browser chooses | Ignored | Ignored |
+| **[arkui](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui")** | The system chooses | Ignored | Ignored |
+
+Keep `Gpu` for one or a few large canvases. On Apple platforms each canvas on the GPU has a fixed
+cost per frame, and creating one costs more: a screen that recreated 200 small canvases every
+frame fell from 60 to 8 frames a second on an iPhone 13 mini when all of them asked for `Gpu`.
+Leave gauges, sparklines and list rows on `Automatic`.
+
+A canvas keeps the renderer it was created with. Exports are not affected.
+
 ### How Apple platforms draw
 
 On iOS and macOS a canvas has two painters that draw the same picture from the same list:
 
-- **Core Graphics** draws still canvases of fewer than 1,000 shapes, and every export.
+- **Core Graphics** draws still canvases of fewer than 1,000 shapes, small simple ones even while
+  they animate, and every export.
 - **SwiftUI's [`Canvas`](https://developer.apple.com/documentation/swiftui/canvas)** draws on the
   GPU. Day moves a canvas there when its list reaches 1,000 shapes, or when it draws four times in
-  a row less than 150 ms apart, as an animation does. The canvas stays there afterwards.
+  a row less than half a second apart, as an animation does. The canvas stays there afterwards.
+
+A canvas is small and simple when its operations times its area come to 40,000 square points or
+less: up to 11 operations on a 60 × 60 gauge, or 8 on a 120 × 40 sparkline. Each canvas on the GPU
+has a fixed cost per frame, about 0.5 ms on an iPad mini 4, so a screen with dozens of them runs
+faster on Core Graphics.
 
 The change needs nothing from the app, and works on every version Day supports (iOS 15 and
-macOS 13). Core Graphics stays in use for a canvas with a side longer than 8,192 pixels. The GPU
-painter takes more memory: in release builds on an iPhone 13 mini, an app with one full-screen
-canvas typically used 176 MB with it and 37 MB without. To compare the two, set `DAY_CANVAS_GPU` to `never` or `always` when launching:
+macOS 13). Core Graphics stays in use for a canvas with a side longer than 8,192 pixels, even one
+that asks for `CanvasRenderer::Gpu`. The GPU painter takes more memory: in release builds on an
+iPhone 13 mini, an app with one full-screen canvas typically used 176 MB with it and 37 MB
+without. To compare the two across a whole app, set `DAY_CANVAS_GPU` to `never` or `always` when
+launching. It overrides what each canvas asks for:
 
 ```sh
 day launch -t ios-uikit --env DAY_CANVAS_GPU=never
