@@ -71,7 +71,7 @@ If `cargo` is also missing, install [Rust through rustup](https://rustup.rs), th
 terminal. Install the Day CLI:
 
 ```sh
-cargo install --git https://github.com/daybrite/day day-cli
+cargo install day-cli
 ```
 
 If installation succeeds but the shell cannot find `day`, open a new terminal. Rustup normally

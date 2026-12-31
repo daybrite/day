@@ -26,7 +26,7 @@ toolchain. The C++/WinRT shim is compiled by `build.rs` against the Windows SDK,
 
 ```powershell
 rustup default stable-msvc
-cargo install --git https://github.com/daybrite/day day-cli
+cargo install day-cli
 day new app my-app --toolkit windows-winui
 cd my-app
 day launch -t windows-winui

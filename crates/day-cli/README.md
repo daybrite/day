@@ -19,10 +19,10 @@ deprecated alias.
 
 ## Use
 
-Install the CLI from the current source, then create a project:
+Install the CLI, then create a project:
 
 ```bash
-cargo install --locked --git https://github.com/daybrite/day.git day-cli
+cargo install day-cli
 day new app hello
 cd hello
 day doctor

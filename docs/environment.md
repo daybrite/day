@@ -155,4 +155,4 @@ Day makes exactly two kinds of outbound call, both disableable:
 
 | Variable | Meaning |
 |---|---|
-| `DAY_NO_UPDATE_CHECK` | Set to any non-empty value to disable the background "a newer day-cli is on crates.io?" check, the only outbound call day makes, so setting it keeps day fully offline. |
+| `DAY_NO_UPDATE_CHECK` | Set to any non-empty value to disable the background "a newer day-cli is on crates.io?" check, the only outbound call day makes unasked. `day upgrade` checks for a newer version because you asked it to, so it ignores this variable. |

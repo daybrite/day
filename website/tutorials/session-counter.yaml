@@ -45,7 +45,7 @@ lessons:
         kind: run
         cwd: .
         command: |
-          cargo install day-cli --locked
+          cargo install day-cli
         compatibility: install
       - id: doctor
         kind: run

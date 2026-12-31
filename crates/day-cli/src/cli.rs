@@ -198,6 +198,13 @@ enum Cmd {
     /// Print the CLI version and build information
     #[command(after_help = "Docs: https://daybrite.dev/docs/reference/cli")]
     Version,
+    /// Upgrade the `day` CLI to the newest version, the way it was installed
+    #[command(after_help = "Docs: https://daybrite.dev/docs/reference/cli#upgrading-the-cli")]
+    Upgrade {
+        /// Report whether a newer version is available without installing it
+        #[arg(long)]
+        check: bool,
+    },
     /// Create an app, piece, or part; prompt when no kind is given
     #[command(after_help = "Docs: https://daybrite.dev/docs/reference/cli")]
     New {
@@ -1319,7 +1326,7 @@ const HELP_GROUPS: &[(&str, &[&str])] = &[
     ("Distribute", &["pack", "sign", "store"]),
     ("Devices", &["devices"]),
     ("Automate", &["drive", "screenshot", "web", "mcp-server"]),
-    ("Reference", &["version", "help"]),
+    ("Reference", &["version", "upgrade", "help"]),
 ];
 
 fn command() -> clap::Command {
@@ -1416,13 +1423,17 @@ pub fn run(snap_scrubbed: &[String]) -> i32 {
     // Before any project is loaded: `find_project` merges this flavor's manifest, and every
     // builder reads it back from `crate::flavor` (DESIGN.md §16.6).
     crate::flavor::set(cli.flavor.clone());
+    if cfg!(windows) {
+        crate::update::remove_set_aside();
+    }
     // Kick off the background crates.io update check now, so it runs while the command does. Silent for
-    // the build-system plumbing callbacks (Xcode/Gradle) and for machine `--format json` output.
+    // `day upgrade`, which does its own check, for the build-system plumbing callbacks (Xcode/Gradle)
+    // and for machine `--format json` output.
     let update = crate::update::spawn(
         cli.format != OutputFormat::Json
             && !matches!(
                 cli.command,
-                Cmd::XcodeBackend { .. } | Cmd::GradleBackend { .. }
+                Cmd::Upgrade { .. } | Cmd::XcodeBackend { .. } | Cmd::GradleBackend { .. }
             ),
     );
     let result = dispatch(cli);
@@ -1446,6 +1457,7 @@ fn dispatch(cli: Cli) -> Result<i32, CliError> {
             println!("day {}", env!("DAY_VERSION_LONG"));
             Ok(0)
         }
+        Cmd::Upgrade { check } => crate::update::upgrade(check, cli.format == OutputFormat::Json),
         Cmd::Doctor {
             toolkits,
             cmd: None,

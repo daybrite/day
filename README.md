@@ -34,7 +34,7 @@ Day is a "batteries-included" framework and includes tools for localization, tes
 Install the Day CLI with [Rust 1.100 or newer](https://rustup.rs/). `day doctor` checks for missing [platform tools](https://daybrite.dev/docs/reference/system-requirements/) and tells you how to install them.
 
 ```sh
-cargo install day-cli --locked
+cargo install day-cli
 day doctor
 ```
 

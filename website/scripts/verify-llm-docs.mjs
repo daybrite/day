@@ -80,7 +80,7 @@ export function tutorialCommands(recipe) {
     .filter((step) => ['run', 'launch'].includes(step.kind)).flatMap((step) => step.body.trim().split('\n')));
   // These setup commands are exercised by the native walkthrough runner. Keep an explicit
   // list so a newly introduced shell operation cannot silently inherit validation coverage.
-  const setup = new Set(["cargo install day-cli --locked", "cargo add 'day-app@0.*' --rename day",
+  const setup = new Set(["cargo install day-cli", "cargo add 'day-app@0.*' --rename day",
     "cargo add --build 'day-build@0.*'", 'mkdir -p first-app/src first-app/resource/locales/en',
     'cd first-app', 'mkdir -p dayscript',
     'New-Item -ItemType Directory -Path first-app/src, first-app/resource/locales/en',

@@ -25,7 +25,7 @@ The UI snippets use generated `res::str` accessors from an app's Fluent catalog;
 Install Day and check the toolkit you plan to use:
 
 ```bash
-cargo install --git https://github.com/daybrite/day day-cli
+cargo install day-cli
 day doctor --toolkit appkit
 ```
 
@@ -263,7 +263,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgtk-4-dev libadwaita-1-dev pkg-config xvfb
-      - run: cargo install --git https://github.com/daybrite/day day-cli
+      - run: cargo install day-cli
       - name: Drive the app
         run: |
           xvfb-run -a -s "-screen 0 1000x720x24" \

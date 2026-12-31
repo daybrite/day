@@ -84,6 +84,7 @@ day patch --local <checkout> # build against a local day (or piece) checkout; re
 day patch --git <url>[@<ref>] # build against a fork of day, for the whole graph; commit the table
 day mcp-server               # serve Day tools to AI agents (Model Context Protocol, stdio)
 day version                  # print the CLI version, build profile, and git ref (always the commit)
+day upgrade                  # install the newest day CLI, the way this one was installed (--check: only report)
 ```
 
 `--flavor <name>` applies to every command, not only `build`: it layers `Day-<name>.toml` over
@@ -158,7 +159,7 @@ directory tree whose file contents *and paths* are rendered with mustache-style 
 | `{{first_target}}` | the first chosen target, for the commands a README prints |
 
 The built-in template is embedded in the
-CLI (a fresh `cargo install --git https://github.com/daybrite/day day-cli` scaffolds offline); bring your own with:
+CLI (a fresh `cargo install day-cli` scaffolds offline); bring your own with:
 
 ```bash
 day new app my-app --template ./my-template          # a local directory
@@ -618,6 +619,36 @@ day new app my-app --day-version X.Y.Z      # day = { package = "day-app", versi
 
 A release selects the matching crates.io version. Add `--git` to select its `vX.Y.Z` Git tag
 instead. A branch or commit selects the Git source automatically.
+
+## Upgrading the CLI
+
+`day upgrade` installs the newest version of the `day` CLI. `day upgrade --check` reports whether
+there is one and installs nothing; add `--format json` to read the answer from a script.
+
+```bash
+day upgrade --check
+day upgrade
+```
+
+The command updates `day` from the place it was installed from, and prints the `cargo` command it
+runs. Cargo compiles the new version, which takes a few minutes.
+
+| Installed with | What `day upgrade` does |
+| --- | --- |
+| `cargo install day-cli` | Installs the newest crates.io release |
+| `cargo install --git … --branch <name>`, or the default branch | Rebuilds from the newest commit on that branch |
+| `cargo install --git … --tag <tag>` or `--rev <commit>` | Stops, because a tag or commit stays at one version |
+| A checkout of the `day` repository | Stops and names the checkout to update |
+| Anything else, such as a downloaded binary | Stops, because Cargo has no record of installing it |
+
+When it stops, it changes nothing, prints how to update that installation, and returns exit code 3.
+To move any of them to the newest release, run `cargo install day-cli --force`.
+
+`day upgrade` changes the CLI only. An app keeps its Day version in `Cargo.lock`; run
+`cargo update` in the app to move it.
+
+Other commands check crates.io in the background and mention a newer release when they finish.
+Set `DAY_NO_UPDATE_CHECK=1` to turn that check off; `day upgrade` still works.
 
 ## The conventional project
 
