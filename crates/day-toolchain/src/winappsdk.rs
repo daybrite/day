@@ -640,25 +640,25 @@ fn fetch_package(root: &Path, id: &str, version: &str) -> Result<(), String> {
     if let Some(src) = nuget_cache {
         copy_dir(&src, &staging).map_err(|e| format!("copying {}: {e}", src.display()))?;
     } else {
-        // A .nupkg is an OPC zip, which the in-box bsdtar extracts.
-        let nupkg = root.join(format!("{id}.{version}.nupkg"));
+        let nupkg = format!("{id}.{version}.nupkg");
         let url =
             format!("https://api.nuget.org/v3-flatcontainer/{id}/{version}/{id}.{version}.nupkg");
-        run("curl", &["-sSfL", "-o", &nupkg.to_string_lossy(), &url])?;
-        run(
-            "tar",
-            &[
-                "-xf",
-                &nupkg.to_string_lossy(),
-                "-C",
-                &staging.to_string_lossy(),
-            ],
-        )?;
-        let _ = std::fs::remove_file(&nupkg);
+        run(root, "curl", &["-sSfL", "-o", &nupkg, &url])?;
+        extract_package(root, &nupkg, &format!("{id}.{version}.partial"))?;
+        let _ = std::fs::remove_file(root.join(&nupkg));
     }
     std::fs::write(staging.join(".complete"), b"").map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::rename(&staging, &dest).map_err(|e| format!("publishing {}: {e}", dest.display()))
+}
+
+/// Extract the `.nupkg` named `archive` into the existing directory `into`, both inside `root`.
+///
+/// A .nupkg is an OPC zip, which the in-box bsdtar extracts. It cannot open a path the system code
+/// page has no characters for (a Chinese user name on an English Windows), so it runs inside
+/// `root` and is given the two names alone, which are ASCII.
+fn extract_package(root: &Path, archive: &str, into: &str) -> Result<(), String> {
+    run(root, "tar", &["-xf", archive, "-C", into])
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -692,9 +692,10 @@ fn cache_lock(root: &Path, name: &str) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
-fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
+fn run(dir: &Path, cmd: &str, args: &[&str]) -> Result<(), String> {
     let out = Command::new(cmd)
         .args(args)
+        .current_dir(dir)
         .output()
         .map_err(|e| format!("running {cmd}: {e}"))?;
     if out.status.success() {
@@ -742,6 +743,27 @@ mod tests {
         });
         assert_eq!(std::fs::read_to_string(root.join("count")).unwrap(), "80");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The cache sits under the user's profile, whose name need not fit the system code page.
+    #[cfg(windows)]
+    #[test]
+    fn a_package_extracts_under_a_non_ascii_folder() {
+        let root =
+            std::env::temp_dir().join(format!("day-winappsdk-用户-José-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("content")).unwrap();
+        std::fs::create_dir_all(root.join("staging")).unwrap();
+        std::fs::write(root.join("content/file.txt"), "day").unwrap();
+        run(
+            &root,
+            "tar",
+            &["-cf", "package.nupkg", "--format", "zip", "content"],
+        )
+        .unwrap();
+        extract_package(&root, "package.nupkg", "staging").unwrap();
+        let extracted = std::fs::read_to_string(root.join("staging/content/file.txt")).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(extracted, "day");
     }
 
     const FRAGMENT: &str = r#"<Fragment><Extensions>

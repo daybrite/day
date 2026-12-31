@@ -85,6 +85,10 @@ fn main() {
     }
     build
         .include(&cppwinrt)
+        // The sources are UTF-8 with no byte order mark. Without this MSVC reads them in the system
+        // code page: a non-ASCII literal comes out wrong, or, on a Chinese or Korean Windows,
+        // fails to compile (daybrite/day#102).
+        .flag("/utf-8")
         .flag("/EHsc") // C++/WinRT uses exceptions
         .flag("/bigobj") // the XAML cppwinrt headers blow past the default section limit
         .flag_if_supported("/permissive-");

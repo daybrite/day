@@ -45,6 +45,9 @@ day_bridge::bridge! {{
         }}
 
         void reset_native(void) {{ total = 0; }}
+
+        /* Read as UTF-8 whatever the host's code page: one character and the terminator. */
+        typedef char literal_is_utf8[sizeof(L"…") == 2 * sizeof(wchar_t) ? 1 : -1];
     "#,
     );
 

@@ -3269,6 +3269,7 @@ fn build_xaml() {
         // The SDK's cppwinrt headers, plus (for windows-winui, this crate's `winui` feature) the
         // generated Windows App SDK projection ahead of them.
         .includes(day_toolchain::winappsdk::shim_includes(&cppwinrt))
+        .flag("/utf-8") // the sources are UTF-8; without this MSVC reads them in the system code page
         .flag("/EHsc")
         .flag("/bigobj")
         .flag_if_supported("/permissive-");

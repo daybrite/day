@@ -437,6 +437,10 @@ fn emit_c(bridge: &Bridge, dir: &Path, crate_name: &str) -> Result<(), String> {
         if cpp {
             build.std("c++17");
         }
+        // The generated file is UTF-8; MSVC otherwise reads it in the system code page.
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            build.flag("/utf-8");
+        }
         build.compile(&format!("day_bridge_{}", crate_name.replace('-', "_")));
         for lib in arm
             .options

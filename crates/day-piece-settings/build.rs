@@ -64,6 +64,7 @@ fn build_xaml() {
         .define("_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS", None)
         .file("src/lib-xaml-shim.cpp")
         .includes(day_toolchain::winappsdk::shim_includes(&cppwinrt))
+        .flag("/utf-8") // the sources are UTF-8; without this MSVC reads them in the system code page
         .flag("/EHsc")
         .flag("/bigobj")
         .flag_if_supported("/permissive-");
