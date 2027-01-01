@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::cli::CliError;
+use crate::simulator::Driver;
 use crate::targets::{Target, TargetKind};
 
 /// The mobile targets this command reports on, in the order a listing shows them.
@@ -324,6 +325,22 @@ fn request_orientation(udid: &str, want: &str, orientation: &str) -> Result<Requ
 /// round still checks the screen first: a request that went through before devicectl hung on its
 /// reply has already turned the device.
 fn rotate(udid: &str, want: &str, orientation: &str) -> Result<(), CliError> {
+    if Driver::host() == Driver::X86Sim {
+        // x86Sim answers with the orientation the device ended up in, so there is no request to
+        // take on trust.
+        let mut turn = crate::simulator::x86sim_orientation(udid, Some(want));
+        let out = crate::ops::output_within(&mut turn, ORIENT_CALL_LIMIT);
+        let reached = out.as_ref().map(|out| orientation_line(&out.stdout));
+        if reached.as_deref() == Some(want) {
+            return Ok(());
+        }
+        let why = out.map(|out| String::from_utf8_lossy(&out.stderr).trim().to_string());
+        return Err(CliError::failure(format!(
+            "x86sim could not set the orientation to {orientation}: the device reports {:?} {}",
+            reached.unwrap_or_default(),
+            why.unwrap_or_default()
+        )));
+    }
     let want_landscape = want.starts_with("landscape");
     for round in 1..=ROTATE_ROUNDS {
         let request = request_orientation(udid, want, orientation)?;
@@ -404,6 +421,11 @@ fn simulator_is_landscape(udid: &str) -> Option<bool> {
 /// The device's own current orientation (`portrait`, `landscapeLeft`, …), ignoring face-up and
 /// face-down. `None` when devicectl cannot answer.
 pub(crate) fn device_orientation(udid: &str) -> Option<String> {
+    if Driver::host() == Driver::X86Sim {
+        let mut get = crate::simulator::x86sim_orientation(udid, None);
+        let out = crate::ops::output_within(&mut get, ORIENT_CALL_LIMIT)?;
+        return out.status.success().then(|| orientation_line(&out.stdout));
+    }
     // Bounded: an answer that takes longer than this is CoreDevice not finding the device,
     // and `None` is the honest reading of that.
     let mut get = Command::new("xcrun");
@@ -429,6 +451,12 @@ pub(crate) fn device_orientation(udid: &str) -> Option<String> {
         .get("deviceOrientationNonFlat")?
         .as_str()
         .map(str::to_string)
+}
+
+/// The orientation `x86sim orientation` printed: its last line.
+fn orientation_line(stdout: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stdout);
+    text.lines().last().unwrap_or_default().trim().to_string()
 }
 
 /// What `day devices boot` was asked for: an explicit id, or a device to resolve.
@@ -483,18 +511,20 @@ type Sim = (String, String, String);
 /// the same shape at a larger scale, 77 devices against simctl's 217. simctl reads `CoreSimulator`'s
 /// device set, which is exactly the set `simctl boot` can act on, so it is the authority here.
 fn simulators() -> Result<Vec<Sim>, CliError> {
-    let out = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "available", "--json"])
+    let driver = Driver::host();
+    let tool = driver.tool();
+    let out = driver
+        .list("available", true)
         .output()
-        .map_err(|e| CliError::failure(format!("could not run `xcrun simctl list`: {e}")))?;
+        .map_err(|e| CliError::failure(format!("could not run {tool} to list devices: {e}")))?;
     if !out.status.success() {
         return Err(CliError::failure(format!(
-            "`xcrun simctl list` failed: {}",
+            "listing devices with {tool} failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
     let parsed: Value = serde_json::from_slice(&out.stdout)
-        .map_err(|e| CliError::failure(format!("`xcrun simctl list` printed bad JSON: {e}")))?;
+        .map_err(|e| CliError::failure(format!("{tool} listed devices in bad JSON: {e}")))?;
     Ok(sims_from_simctl(&parsed))
 }
 
@@ -704,6 +734,13 @@ pub(crate) fn simulator_ui() -> Option<SimulatorUi> {
 /// Put `udid` on screen, best-effort: a window is a convenience, and failing to get one is never
 /// a failed boot.
 pub(crate) fn show_simulator(udid: &str) {
+    if Driver::host() == Driver::X86Sim {
+        crate::ops::status(
+            "Headless",
+            &format!("the simulator runs without a window; `x86sim open {udid}` shows it"),
+        );
+        return;
+    }
     match simulator_ui() {
         Some(SimulatorUi::Simulator(app)) => {
             let _ = Command::new("open").arg(&app).status();
@@ -749,6 +786,23 @@ fn device_hub_touchless(udid: &str) -> Option<String> {
     (major < 18).then(|| runtime.clone())
 }
 
+/// Whether the simulator `id` (a UDID or a name) is running.
+fn is_booted(id: &str) -> bool {
+    let Ok(out) = Driver::host().list("available", true).output() else {
+        return false;
+    };
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    parsed["devices"]
+        .as_object()
+        .into_iter()
+        .flat_map(|runtimes| runtimes.values())
+        .flat_map(|list| list.as_array().into_iter().flatten())
+        .any(|d| {
+            str_of(d, "state") == "Booted"
+                && (str_of(d, "udid").eq_ignore_ascii_case(id) || str_of(d, "name") == id)
+        })
+}
+
 /// How long one `simctl boot` may take. It answers within seconds on a developer's Mac. On
 /// GitHub's xcode-27 image a cold boot was measured at 72 s for an iPhone and 127 s for an iPad
 /// Pro 13-inch, so this is about twice the slowest boot that worked.
@@ -780,23 +834,33 @@ pub fn boot(target: &str, spec: &BootSpec<'_>) -> Result<i32, CliError> {
                     ));
                 }
             };
-            crate::ops::status("Booting", &format!("simulator {name}"));
-            let mut boot = Command::new("xcrun");
-            boot.args(["simctl", "boot", &udid]);
-            let out = crate::ops::output_within(&mut boot, SIM_BOOT_LIMIT).ok_or_else(|| {
-                CliError::failure(format!(
-                    "{name} did not boot: `xcrun simctl boot` had not returned after {}s",
-                    SIM_BOOT_LIMIT.as_secs()
-                ))
-            })?;
-            let err = String::from_utf8_lossy(&out.stderr);
-            // Already booted is the success this command means: the caller wanted a device it can
-            // install onto, and there is one.
-            if !out.status.success() && !err.contains("Unable to boot device in current state") {
-                return Err(CliError::failure(format!(
-                    "simctl boot failed: {}",
-                    err.trim()
-                )));
+            let driver = Driver::host();
+            // `x86sim start` on a running device starts it over, taking its apps down; simctl
+            // refuses, which is handled below.
+            if driver == Driver::X86Sim && is_booted(&udid) {
+                crate::ops::status("Booted", &format!("simulator {name} is already running"));
+            } else {
+                crate::ops::status("Booting", &format!("simulator {name}"));
+                let mut boot = driver.boot(&udid);
+                let out =
+                    crate::ops::output_within(&mut boot, SIM_BOOT_LIMIT).ok_or_else(|| {
+                        CliError::failure(format!(
+                            "{name} did not boot: {} had not returned after {}s",
+                            driver.tool(),
+                            SIM_BOOT_LIMIT.as_secs()
+                        ))
+                    })?;
+                let err = String::from_utf8_lossy(&out.stderr);
+                // Already booted is the success this command means: the caller wanted a device it
+                // can install onto, and there is one.
+                if !out.status.success() && !err.contains("Unable to boot device in current state")
+                {
+                    return Err(CliError::failure(format!(
+                        "{} boot failed: {}",
+                        driver.tool(),
+                        err.trim()
+                    )));
+                }
             }
             // An orientation implies the wait even when the caller did not ask for one: turning
             // a simulator that is still booting was measured being accepted by devicectl and then
@@ -810,8 +874,7 @@ pub fn boot(target: &str, spec: &BootSpec<'_>) -> Result<i32, CliError> {
             // wait for into a failure. A wait that does not settle costs the window, nothing else.
             let required = spec.wait || spec.orientation.is_some();
             let settled = if required || !spec.headless {
-                let mut status = Command::new("xcrun");
-                status.args(["simctl", "bootstatus", &udid, "-b"]);
+                let mut status = driver.wait_booted(&udid);
                 // Under a limit, like the boot itself: `bootstatus` waits for as long as the
                 // device takes, and a device that never finishes would hold the caller for good.
                 match crate::ops::status_within(&mut status, SIM_SETTLE_LIMIT) {
@@ -821,8 +884,8 @@ pub fn boot(target: &str, spec: &BootSpec<'_>) -> Result<i32, CliError> {
                     }
                     None if required => {
                         return Err(CliError::failure(format!(
-                            "{name} did not finish booting: `xcrun simctl bootstatus` had not \
-                             returned after {}s",
+                            "{name} did not finish booting: {} was still waiting after {}s",
+                            driver.tool(),
                             SIM_SETTLE_LIMIT.as_secs()
                         )));
                     }
@@ -1046,17 +1109,19 @@ pub fn shutdown(target: &str, id: &str) -> Result<i32, CliError> {
             // `simctl` resolves a name as readily as a UDID, so whatever `devices list` reported
             // and whatever a person typed both land here unchanged.
             crate::ops::status("Stopping", &format!("simulator {id}"));
-            let out = Command::new("xcrun")
-                .args(["simctl", "shutdown", id])
+            let driver = Driver::host();
+            let out = driver
+                .shutdown(id)
                 .output()
-                .map_err(|e| CliError::failure(format!("xcrun: {e}")))?;
+                .map_err(|e| CliError::failure(format!("{}: {e}", driver.tool())))?;
             let err = String::from_utf8_lossy(&out.stderr);
             // Already shut down is the success this command means: the caller wanted the
             // simulator not running, and it is not running.
             if !out.status.success() && !err.contains("Unable to shutdown device in current state")
             {
                 return Err(CliError::failure(format!(
-                    "simctl shutdown failed: {}",
+                    "{} shutdown failed: {}",
+                    driver.tool(),
                     err.trim()
                 )));
             }
@@ -2626,19 +2691,23 @@ fn enumerate(t: &'static Target) -> Report {
 
 /// Simulators from `simctl` plus physical devices from `devicectl`, which are different runtimes
 /// selected by different flags: the one place a target's devices are not interchangeable.
+///
+/// On Linux, x86Sim's simulators alone: reaching a phone takes Xcode's `devicectl`.
 fn ios() -> Report {
-    if !cfg!(target_os = "macos") {
+    let driver = Driver::host();
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
         return Report::unavailable("iOS devices are only reachable from macOS");
     }
-    let out = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "available", "--json"])
-        .output();
-    let Ok(out) = out else {
+    if driver == Driver::X86Sim && crate::simulator::find_x86sim().is_none() {
+        return Report::unavailable(crate::simulator::SETUP);
+    }
+    let Ok(out) = driver.list("available", true).output() else {
         return Report::unavailable("xcrun not found — install Xcode and its command-line tools");
     };
     if !out.status.success() {
         return Report::unavailable(format!(
-            "`xcrun simctl list` failed: {}",
+            "listing devices with {} failed: {}",
+            driver.tool(),
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }

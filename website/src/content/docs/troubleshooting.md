@@ -198,6 +198,9 @@ A physical iPhone or iPad also needs device setup and signing. See Apple’s
 [guide to running on simulated or physical devices](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
 and the [signing checks below](#signing-or-provisioning-fails).
 
+On Linux, where iOS builds are experimental, run `day doctor --toolkit uikit` and see
+[iOS on Linux](/docs/how-to/guide-ios-linux#fix-a-problem).
+
 ## [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") will not build or find a device
 
 Start with `day doctor --toolkit android`. A missing SDK or NDK requires the corresponding

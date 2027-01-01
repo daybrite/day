@@ -121,6 +121,10 @@ Day stamps the staging tree before archiving.
 
 `LC_UUID` still varies, as on [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit"). See [TN3178](https://developer.apple.com/documentation/technotes/tn3178-checking-for-and-resolving-build-uuid-problems) and the [macos-appkit](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") section above.
 
+> [!WARNING] Experimental: iOS packages from Linux
+> A package built [on Linux](/docs/how-to/guide-ios-linux) comes from a different toolchain, which its
+> build record names. `day rebuild` reproduces it on Linux and not on a Mac.
+
 ### [linux-gtk](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") and [linux-qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt")
 
 The compiled binary is reproducible. Neither the `.flatpak` bundle nor the `.appimage` is compared.

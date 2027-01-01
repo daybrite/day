@@ -30,6 +30,9 @@ pub struct Target {
     pub os: &'static str,
     /// Host OS that can build this target.
     pub host: &'static str,
+    /// Other host OSes that can build, run and pack it unsigned as an experiment. Signing, and
+    /// so anything to ship, stays on `host`.
+    pub experimental_hosts: &'static [&'static str],
     /// Human-friendly label for pickers/menus (e.g. `day new`'s interactive target chooser).
     pub label: &'static str,
     /// Not yet production-ready; surfaced with an `[EXPERIMENTAL]` tag in menus.
@@ -37,6 +40,21 @@ pub struct Target {
     /// Superseded: still builds, packs and runs, but new projects should not pick it. Names the
     /// target that replaces it, which menus and the build's warning point to.
     pub deprecated: Option<&'static str>,
+}
+
+impl Target {
+    /// Whether this machine can build the target: it runs the target's host OS, or an
+    /// experimental one with the toolchain that takes.
+    pub fn builds_here(&self) -> bool {
+        self.host == "any"
+            || self.host == host_os()
+            || (self.experimental_here() && crate::simulator::Toolchain::find().is_some())
+    }
+
+    /// Whether this host builds the target only as an experiment.
+    pub fn experimental_here(&self) -> bool {
+        self.experimental_hosts.contains(&host_os())
+    }
 }
 
 // Ordered for presentation: the phone OSes first (iOS, Android, HarmonyOS), then the desktops
@@ -51,6 +69,7 @@ pub const TARGETS: &[Target] = &[
         kind: TargetKind::IosSim,
         os: "ios",
         host: "macos",
+        experimental_hosts: &["linux"],
         label: "iOS",
         experimental: false,
         deprecated: None,
@@ -61,6 +80,7 @@ pub const TARGETS: &[Target] = &[
         kind: TargetKind::Android,
         os: "android",
         host: "any",
+        experimental_hosts: &[],
         label: "Android",
         experimental: false,
         deprecated: None,
@@ -71,6 +91,7 @@ pub const TARGETS: &[Target] = &[
         kind: TargetKind::HarmonyOs,
         os: "harmony",
         host: "any",
+        experimental_hosts: &[],
         label: "OpenHarmony ArkUI",
         experimental: false,
         deprecated: None,
@@ -81,6 +102,7 @@ pub const TARGETS: &[Target] = &[
         kind: TargetKind::Desktop,
         os: "macos",
         host: "macos",
+        experimental_hosts: &[],
         label: "macOS (AppKit)",
         experimental: false,
         deprecated: None,
@@ -91,6 +113,7 @@ pub const TARGETS: &[Target] = &[
         kind: TargetKind::Desktop,
         os: "macos",
         host: "macos",
+        experimental_hosts: &[],
         label: "macOS (GTK)",
         experimental: false,
         deprecated: None,
@@ -101,6 +124,7 @@ pub const TARGETS: &[Target] = &[
         kind: TargetKind::Desktop,
         os: "macos",
         host: "macos",
+        experimental_hosts: &[],
         label: "macOS (Qt)",
         experimental: false,
         deprecated: None,
@@ -111,6 +135,7 @@ pub const TARGETS: &[Target] = &[
         kind: TargetKind::Desktop,
         os: "linux",
         host: "linux",
+        experimental_hosts: &[],
         label: "Linux (GTK)",
         experimental: false,
         deprecated: None,
@@ -121,6 +146,7 @@ pub const TARGETS: &[Target] = &[
         kind: TargetKind::Desktop,
         os: "linux",
         host: "linux",
+        experimental_hosts: &[],
         label: "Linux (Qt)",
         experimental: false,
         deprecated: None,
@@ -133,6 +159,7 @@ pub const TARGETS: &[Target] = &[
         kind: TargetKind::Desktop,
         os: "windows",
         host: "windows",
+        experimental_hosts: &[],
         label: "Windows (WinUI 3)",
         experimental: false,
         deprecated: None,
@@ -146,6 +173,7 @@ pub const TARGETS: &[Target] = &[
         kind: TargetKind::Desktop,
         os: "windows",
         host: "windows",
+        experimental_hosts: &[],
         label: "Windows (XAML, deprecated)",
         experimental: false,
         deprecated: Some("windows-winui"),
@@ -156,6 +184,7 @@ pub const TARGETS: &[Target] = &[
         kind: TargetKind::Web,
         os: "web",
         host: "any",
+        experimental_hosts: &[],
         label: "Web (DOM)",
         experimental: true,
         deprecated: None,
@@ -440,6 +469,23 @@ mod tests {
 
         // No targets at all still answers something usable rather than an empty string.
         assert_eq!(suggested(&[]), host_default());
+    }
+
+    /// An experimental host builds the target when asked to, but is never offered it by default.
+    #[test]
+    fn linux_builds_ios_only_as_an_experiment() {
+        let ios = find("ios-uikit").unwrap();
+        assert_eq!(
+            (ios.host, ios.experimental_hosts),
+            ("macos", &["linux"][..])
+        );
+        let others = TARGETS.iter().filter(|t| !t.experimental_hosts.is_empty());
+        assert_eq!(others.count(), 1);
+        assert_eq!(ios.experimental_here(), host_os() == "linux");
+        if host_os() == "linux" {
+            let declared = ["ios-uikit".to_string(), "web-dom".to_string()];
+            assert_eq!(suggested(&declared), "web-dom");
+        }
     }
 
     #[test]

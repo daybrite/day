@@ -53,6 +53,7 @@ mod sessions;
 mod shortcuts;
 mod sign;
 mod signals;
+mod simulator;
 mod starter_l10n;
 mod store;
 mod targets;

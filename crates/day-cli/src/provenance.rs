@@ -19,6 +19,7 @@
 //!
 //! `day rebuild` reads the SBOM for *what to build* and the buildinfo for *what to build it with*.
 
+use crate::simulator::{Driver, Toolchain};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -341,7 +342,9 @@ pub fn tool_version(key: &str) -> Option<String> {
         // strings exactly, and every build of `main` used to record the same one, so two CLIs a
         // month apart verified as the same tool.
         "day" => Some(env!("DAY_VERSION_LONG").to_string()),
+        "xcode" if Driver::host() == Driver::X86Sim => Toolchain::find()?.version(),
         "xcode" => probe("xcodebuild", &["-version"]),
+        "clang" if Driver::host() == Driver::X86Sim => Toolchain::find()?.clang_version(),
         "clang" => probe("clang", &["--version"]),
         // PATH's gradle, which is what `day build` runs unless the app carries a `./gradlew`
         // (`pack::android::gradle_program`). This function is keyed only by tool name and is shared

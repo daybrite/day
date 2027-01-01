@@ -163,6 +163,7 @@ fn build_catalog(decls: Vec<(String, ToolkitMeta)>) -> Result<Vec<ExternalToolki
             kind: TargetKind::Desktop,
             os: leak(os.to_string()),
             host: leak(m.host.unwrap_or_else(|| "any".into())),
+            experimental_hosts: &[],
             label: leak(m.label.unwrap_or(name)),
             experimental: true,
             deprecated: None,

@@ -61,6 +61,10 @@ automatic signing through the App Store Connect key and exports the archive with
 Without signing configuration, it produces `<stem>-ios-uikit-unsigned.ipa` for subsequent signing
 or sideloading.
 
+> [!WARNING] Experimental: iOS packages from Linux
+> `day pack` can also write the unsigned `.ipa` [on Linux](/docs/how-to/guide-ios-linux). Distribute a
+> package that a Mac built.
+
 ### [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")
 
 Day runs Gradle’s `assembleRelease` and `bundleRelease` with the configured signing settings.

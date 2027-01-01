@@ -117,6 +117,10 @@ stage `Cargo.lock`, and run `git day-lock check`. The shared hooks provide these
 > [runner reference](https://github.com/daybrite/actions#targets-and-runners) before enabling
 > those targets.
 
+> [!WARNING] Experimental: iOS on a Linux runner
+> The shared workflow runs its iOS jobs on macOS. To build and test an iOS app on a Linux runner, add
+> a job of your own. See [Test on a CI runner](/docs/how-to/guide-ios-linux#test-on-a-ci-runner).
+
 ## Read the results
 
 Open the repository's **Actions** tab and select a run. The jobs execute in this order:

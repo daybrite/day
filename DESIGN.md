@@ -224,7 +224,7 @@ Seven **primary targets** (OS–toolkit combinations), all shipped:
 | target | OS | toolkit | status |
 |---|---|---|---|
 | `macos-appkit` | macOS | AppKit | shipped; walkthrough + pack (`.dmg`) in CI |
-| `ios-uikit` | iOS | UIKit | shipped; Simulator walkthrough + pack (`.ipa`) in CI |
+| `ios-uikit` | iOS | UIKit | shipped; Simulator walkthrough + pack (`.ipa`) in CI. Builds, runs on a Simulator and packs unsigned from Linux as an experiment ([§17.4](#174-the-build-callback-flutters-pattern-exactly--including-the-details-flutter-learned-the-slow-way)) |
 | `android-material` | Android | Material Components (M3 Expressive) / android.view | shipped; emulator walkthrough + pack (`.apk`/`.aab`) in CI |
 | `linux-gtk` | Linux | GTK 4 | shipped; headless walkthrough + pack (flatpak + appimage) in CI |
 | `linux-qt` | Linux | Qt 6 Widgets | shipped; headless walkthrough + pack (flatpak + appimage) in CI |
@@ -6080,7 +6080,9 @@ Apple Cargo builds sanitize Xcode's compiler environment. `DAY_BUILD_TOOL_PATH` 
 build-dependency tool directories ahead of system tools, after the Rust toolchain. The macOS
 CLI forwards it into Xcode's build callback, so code generators can use a current Python.
 See [docs/extending.md](docs/extending.md#apple-build-dependency-tools).
-Both Apple hosts require **Xcode 27 or newer**, checked by `day doctor` for AppKit and
+On Linux, `ios-uikit` builds and runs through x86Sim instead of Xcode, as an experiment that covers
+simulators and unsigned packages ([§17.4](#174-the-build-callback-flutters-pattern-exactly--including-the-details-flutter-learned-the-slow-way)).
+On a Mac, both Apple hosts require **Xcode 27 or newer**, checked by `day doctor` for AppKit and
 UIKit against the selected `xcodebuild` (including `DEVELOPER_DIR`). Built-in scaffolds
 and `add-target` omit `.xcodeproj` folders by default. `xcode::ensure` derives JSON5
 `build/day/xcode/<platform>/DayApp.xcodeproj/project.xcproj` from the built-in template,
@@ -7066,6 +7068,30 @@ manifest through `day metadata --json` (a versioned envelope), never by parsing 
   copies localizations into the bundle.
 - Recursion guard: the plumbing entrypoints never re-enter the native build; `DAY_BUILD_PARENT`
   marks provenance for diagnostics.
+
+**iOS on Linux (experimental, 2026-12).** `Target::experimental_hosts` names hosts that build a
+target only as an experiment; `ios-uikit` lists `linux`, where
+[x86Sim](https://github.com/x86sim/x86sim) runs Apple's simulator runtimes and stands in for
+Xcode. `day build`, `launch`, `test`, `screenshot` and `devices` work against its simulators.
+`day pack` writes the unsigned device `.ipa`, and `day rebuild` reproduces one packed on Linux; the
+build record names x86Sim and the Xcode whose SDK it used, so the two hosts' packages never pass
+for each other. Signing, a physical device and `day doctor verify` still need a macOS host. No CI
+job covers this path. [The how-to guide](website/src/content/docs/guide-ios-linux.md) has the setup.
+`crates/day-cli/src/simulator.rs` holds what differs:
+
+- `Driver` builds the command for each simulator operation, `xcrun simctl …` on a Mac and
+  `x86sim …` on Linux. No other module names either tool for a simulator, except
+  `ios_capture.rs`, the XCTest capture session, which is compiled on macOS only.
+- `Toolchain` gives both cargo runs (the porcelain's and the script phase's) the linker, C
+  compiler and SDK flags that rustc and `cc` ask `xcrun` for on a Mac.
+- x86Sim's `xcodebuild` takes `-scheme Runner`; it ignores `-target`. `xcode::derived_document`
+  spells the DayPieces package and the configuration files as paths there, which its project
+  converter needs. A checked-in `platform/ios/DayApp.xcodeproj` is app-owned and used as it is, so
+  its relative package path does not resolve on Linux.
+- Packing leaves out the two compiler settings only Apple's clang knows, and `zip` and LLVM's
+  `objcopy` do the work of `ditto`, `codesign` and `strip`.
+- x86Sim draws on the CPU, behind the app, so `Driver::settle` holds a capture until the processes
+  that draw have nothing left to do. A page that always moves is captured as it is.
 
 ### §17.5 Metadata conveyance (Day.toml → each build system)
 

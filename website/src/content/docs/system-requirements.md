@@ -53,7 +53,7 @@ Everything else depends on which targets you build.
 | Target | [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | [Linux](https://daybrite.dev/docs/reference/platforms "toolkit:linux-gtk,linux-qt") | [Windows](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") |
 |---|:--:|:--:|:--:|
 | [`macos-appkit`](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit") | ✅ | — | — |
-| [`ios-uikit`](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | ✅ | — | — |
+| [`ios-uikit`](https://daybrite.dev/docs/reference/platforms/ios-uikit "toolkit:ios-uikit") | ✅ | [Experimental](/docs/how-to/guide-ios-linux) | — |
 | [`windows-winui`](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") | — | — | ✅ |
 | [`linux-gtk`](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") / [`linux-qt`](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") | — | ✅ | in WSL 2 |
 | [`macos-gtk`](https://daybrite.dev/docs/reference/platforms "toolkit:macos-gtk") / [`macos-qt`](https://daybrite.dev/docs/reference/platforms "toolkit:macos-qt") | ✅ | — | — |
@@ -61,7 +61,7 @@ Everything else depends on which targets you build.
 | [`harmony-arkui`](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui") | ✅ | ✅ | ✅ |
 | [`web-dom`](https://daybrite.dev/docs/reference/platforms/web-dom "toolkit:web-dom") | ✅ | ✅ | ✅ |
 
-Apple's toolkits build only on [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit"), and [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") and legacy [system XAML](https://daybrite.dev/docs/reference/platforms "toolkit:windows-xaml") only on [Windows](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui"), because they compile
+Apple's toolkits build on [macOS](https://daybrite.dev/docs/reference/platforms/macos-appkit "toolkit:macos-appkit"), and [WinUI](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui") and legacy [system XAML](https://daybrite.dev/docs/reference/platforms "toolkit:windows-xaml") only on [Windows](https://daybrite.dev/docs/reference/platforms/windows-winui "toolkit:windows-winui"), because they compile
 against SDKs that exist only on the host OS. [GTK](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") and [Qt](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt") are portable, so a Mac can build and run them for
 development as [`macos-gtk`](https://daybrite.dev/docs/reference/platforms "toolkit:macos-gtk") and [`macos-qt`](https://daybrite.dev/docs/reference/platforms "toolkit:macos-qt"), even though you ship [`linux-gtk`](https://daybrite.dev/docs/reference/platforms/linux-gtk "toolkit:linux-gtk") and [`linux-qt`](https://daybrite.dev/docs/reference/platforms/linux-qt "toolkit:linux-qt").
 
@@ -295,6 +295,11 @@ xcrun simctl boot "iPhone 16 Pro"  # or open Simulator.app
 
 `day launch -t ios-uikit` installs into a booted simulator, so boot one first. Apps ship to a
 physical device through Xcode's normal signing setup.
+
+> [!WARNING] Experimental: iOS on Linux
+> An x86-64 Linux machine can build an iOS app and run it on a simulator through
+> [x86Sim](https://github.com/x86sim/x86sim). This is experimental and can change or stop working
+> between releases. See [iOS on Linux](/docs/how-to/guide-ios-linux) for the requirements and setup.
 
 ## [HarmonyOS](https://daybrite.dev/docs/reference/platforms/harmony-arkui "toolkit:harmony-arkui")
 

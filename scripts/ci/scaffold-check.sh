@@ -271,8 +271,15 @@ SWIFT
             # Two equivalent GOT slots can happen to get the same assignment in both
             # builds. Check the final device binary as well as comparing the rebuild.
             unzip -p "$ART" Payload/CiSample.app/CiSample > "$WORK/CiSample.macho"
-            slots=$(xcrun dyld_info -fixups "$WORK/CiSample.macho" |
-                awk '$2 == "__got" && $NF == "libobjc/_objc_msgSend" { n++ } END { print n+0 }')
+            if [ "$(uname -s)" = Linux ]; then
+                # x86Sim's toolchain has no dyld_info; LLVM prints the same table.
+                objdump="${X86SIM_DEV_HOME:-$HOME/.local/share/x86sim-dev}/swift/usr/bin/llvm-objdump"
+                slots=$("$objdump" --macho --dyld-info "$WORK/CiSample.macho" |
+                    awk '$2 == "__got" && $NF == "_objc_msgSend" { n++ } END { print n+0 }')
+            else
+                slots=$(xcrun dyld_info -fixups "$WORK/CiSample.macho" |
+                    awk '$2 == "__got" && $NF == "libobjc/_objc_msgSend" { n++ } END { print n+0 }')
+            fi
             [ "$slots" = 1 ] || {
                 echo "expected one _objc_msgSend GOT slot in the iOS scaffold, found $slots" >&2
                 exit 1

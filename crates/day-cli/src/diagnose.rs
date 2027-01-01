@@ -326,13 +326,8 @@ fn break_store_dir(project: &Project, target: &'static Target, app_id: &str) -> 
         }
         TargetKind::IosSim => {
             let out = crate::ops::output_within(
-                Command::new("xcrun").args([
-                    "simctl",
-                    "get_app_container",
-                    "booted",
-                    app_id,
-                    "data",
-                ]),
+                &mut crate::simulator::Driver::host()
+                    .data_container(&crate::mobile::booted_for_driver(), app_id),
                 DEVICE_CMD,
             )?;
             if !out.status.success() {

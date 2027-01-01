@@ -474,6 +474,11 @@ skips both the wait and the window.
 To tap and type in the app, use a simulator on iOS 18 or newer. Device Hub shows a simulator on
 iOS 17 or older but can't send it touches or keys, so Day prints a warning when it opens one.
 
+> [!WARNING] Experimental: iOS simulators on Linux
+> On Linux the same commands list, boot, and stop the simulators of
+> [x86Sim](https://github.com/x86sim/x86sim), which run without a window. `day devices boot` prints
+> the command that shows one. See [iOS on Linux](/docs/how-to/guide-ios-linux).
+
 `day devices shutdown` is the other direction. Both spellings of an Android emulator work — the adb
 serial the listing reports, or the AVD name you booted it by — and the command waits until the
 emulator has gone, so the next listing describes the machine you are about to act on. Stopping

@@ -825,6 +825,12 @@
     "type": "how-to",
     "audience": "app developer"
   },
+  "docs/guide-ios-linux": {
+    "route": "/docs/how-to/guide-ios-linux",
+    "source": "website/src/content/docs/guide-ios-linux.md",
+    "type": "how-to",
+    "audience": "app developer"
+  },
   "docs/guide-notifications": {
     "route": "/docs/how-to/guide-notifications",
     "source": "website/src/content/docs/guide-notifications.md",

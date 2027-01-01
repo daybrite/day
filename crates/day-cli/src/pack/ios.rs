@@ -31,6 +31,14 @@ pub fn pack(
         .signing
         .as_ref()
         .and_then(|s| s.ios.as_ref());
+    // Linux builds the same bundle through x86Sim, and Apple's signing tools are on a Mac.
+    if target.experimental_here() {
+        status(
+            "Warning",
+            "packing an UNSIGNED device .ipa: signing one takes a macos host",
+        );
+        return unsigned_ipa(project, target, opts, dist);
+    }
     if opts.no_sign || ios.is_none() {
         if ios.is_none() {
             status(
@@ -154,6 +162,7 @@ pub fn pack(
         // `archive` already implies DEPLOYMENT_POSTPROCESSING, but state it so the signed and
         // unsigned lanes ship the same shape of binary.
         .args(REPRODUCIBLE_BUILD_SETTINGS)
+        .args(NO_SELECTOR_STUBS)
         .arg(crate::mobile::apple_linker_setting(&project.root));
     // Xcode exports its build settings to the script phases, which is how `day xcode-backend`
     // learns which flavor it is building. Without it that phase reads Day.toml alone and rewrites
@@ -420,13 +429,61 @@ fn xml_attribute(value: &str) -> String {
 /// Cargo or prebuilt libraries can still reference `_objc_msgSend$<selector>`. Both pack paths
 /// also apply [`crate::mobile::apple_linker_setting`] at the final link so these stubs share
 /// the ordinary `_objc_msgSend` entry.
-const REPRODUCIBLE_BUILD_SETTINGS: [&str; 5] = [
+const REPRODUCIBLE_BUILD_SETTINGS: [&str; 3] = [
     "DEPLOYMENT_POSTPROCESSING=YES",
     "STRIP_INSTALLED_PRODUCT=YES",
     "STRIP_STYLE=debugging",
+];
+
+/// The part of [`REPRODUCIBLE_BUILD_SETTINGS`] only Apple's clang takes. The open-source clang on
+/// Linux rejects the flag, and does not make these stubs unless it is told a linker version.
+const NO_SELECTOR_STUBS: [&str; 2] = [
     "OTHER_CFLAGS=$(inherited) -fno-objc-msgsend-selector-stubs",
     "OTHER_SWIFT_FLAGS=$(inherited) -Xcc -fno-objc-msgsend-selector-stubs",
 ];
+
+/// Zip what `root` holds into `out`, where `ditto` is not there to: names sorted, links kept as
+/// links, and no owner or access time, so the same tree always makes the same file.
+fn zip_tree(root: &Path, out: &Path) -> Result<(), String> {
+    use std::io::Write as _;
+
+    let mut names = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let read =
+            std::fs::read_dir(&dir).map_err(|e| format!("reading {}: {e}", dir.display()))?;
+        for entry in read {
+            let entry = entry.map_err(|e| format!("reading {}: {e}", dir.display()))?;
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                stack.push(path.clone());
+            }
+            if let Some(name) = path.strip_prefix(root).ok().and_then(Path::to_str) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names.sort();
+    let mut zip = Command::new("zip")
+        .args(["-q", "-X", "-y", "-@"])
+        .arg(out)
+        .current_dir(root)
+        .env("TZ", "UTC") // a zip's times are local ones
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run `zip` (apt install zip): {e}"))?;
+    if let Some(mut stdin) = zip.stdin.take() {
+        stdin
+            .write_all((names.join("\n") + "\n").as_bytes())
+            .map_err(|e| format!("zip: {e}"))?;
+    }
+    let status = zip.wait().map_err(|e| format!("zip: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("zip {} failed ({status})", out.display()))
+    }
+}
 
 /// The unsigned fallback: a real device build (`-sdk iphoneos`, Release) with code signing
 /// disabled, packaged as `Payload/<App>.app` inside a `-unsigned.ipa`. It cannot launch until
@@ -447,13 +504,13 @@ fn unsigned_ipa(
     let symroot = build_dir.join("pack-unsigned");
     let day_bin = std::env::current_exe().map_err(|e| PackError::Other(e.to_string()))?;
     status("Building", "ios-uikit (xcodebuild, iphoneos, unsigned)");
-    let mut cmd = Command::new("xcodebuild");
+    let (mut cmd, runner) = crate::simulator::xcodebuild_runner().map_err(PackError::Other)?;
     crate::ops::apply_determinism(&mut cmd);
     crate::ops::apply_xcode_hygiene(&mut cmd);
     cmd.current_dir(project.root.join("platform/ios"))
         .arg("-project")
         .arg(crate::xcode::ensure(project, "ios").map_err(PackError::Other)?)
-        .args(["-target", "Runner"])
+        .args(runner)
         .args(["-configuration", "Release", "-sdk", "iphoneos"])
         .args(["-arch", "arm64"])
         .arg(format!("SYMROOT={}", symroot.display()))
@@ -467,6 +524,9 @@ fn unsigned_ipa(
         .arg(format!("DAY_BIN={}", day_bin.display()))
         .args(REPRODUCIBLE_BUILD_SETTINGS)
         .arg(crate::mobile::apple_linker_setting(&project.root));
+    if !target.experimental_here() {
+        cmd.args(NO_SELECTOR_STUBS);
+    }
     // The same crossing as the archive build above: the script phase calls `day` back.
     if let Some(setting) = crate::flavor::setting() {
         cmd.arg(setting);
@@ -496,13 +556,13 @@ fn unsigned_ipa(
     let payload = staging.join("Payload");
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&payload).map_err(|e| PackError::Other(e.to_string()))?;
-    run_tool(
-        Command::new("ditto")
-            .arg(&app)
-            .arg(payload.join(app.file_name().unwrap_or_default())),
-        "ditto stage",
-    )
-    .map_err(PackError::Other)?;
+    let staged = payload.join(app.file_name().unwrap_or_default());
+    if target.experimental_here() {
+        super::copy_tree(&app, &staged).map_err(PackError::Other)?;
+    } else {
+        run_tool(Command::new("ditto").arg(&app).arg(&staged), "ditto stage")
+            .map_err(PackError::Other)?;
+    }
     // The `unsigned` token survives into the release name; release CI strips it so the
     // published asset keeps one name whether or not the run had signing material.
     let out = dist.join(super::naming::artifact_file(
@@ -514,14 +574,18 @@ fn unsigned_ipa(
     ));
     let _ = std::fs::remove_file(&out);
     super::normalize_mtimes(&staging).map_err(PackError::Other)?;
-    run_tool(
-        Command::new("ditto")
-            .args(["-c", "-k"])
-            .arg(&staging)
-            .arg(&out),
-        "ditto zip",
-    )
-    .map_err(PackError::Other)?;
+    if target.experimental_here() {
+        zip_tree(&staging, &out).map_err(PackError::Other)?;
+    } else {
+        run_tool(
+            Command::new("ditto")
+                .args(["-c", "-k"])
+                .arg(&staging)
+                .arg(&out),
+            "ditto zip",
+        )
+        .map_err(PackError::Other)?;
+    }
     Ok(Artifact {
         path: out,
         kind: "ipa-unsigned",

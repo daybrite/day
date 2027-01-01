@@ -758,10 +758,8 @@ fn hardware(target: &Target, root: &Path) -> Value {
             let id = crate::ops::selected_ios_simulator();
             device["id"] = json!(id);
             if let Some(id) = id
-                && let Some(text) = probe(
-                    root,
-                    command("xcrun", &["simctl", "list", "devices", "booted", "--json"]),
-                )
+                && let Some(text) =
+                    probe(root, crate::simulator::Driver::host().list("booted", true))
                 && let Ok(data) = serde_json::from_str::<Value>(&text)
             {
                 for (runtime, list) in data["devices"].as_object().into_iter().flatten() {

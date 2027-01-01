@@ -2478,37 +2478,27 @@ impl VideoRecording {
     /// "Recording started" on stderr once its first frame is processed (that moment is time
     /// zero) and finishes the movie on an interrupt. The display's rounded corners and the
     /// camera cutout are recorded black (`--mask=black`): left to the framebuffer, the Dynamic
-    /// Island is in some recordings and not others.
+    /// Island is in some recordings and not others. x86Sim's recorder behaves the same way on
+    /// Linux and has no mask.
     fn simctl(target: &'static crate::targets::Target, path: &Path) -> Result<Self, String> {
         use std::io::BufRead as _;
-        use std::process::{Command, Stdio};
-        let udid = crate::ops::selected_ios_simulator()
-            .map(str::to_string)
-            .or_else(|| crate::mobile::booted_sims().into_iter().next())
-            .ok_or("no booted iOS Simulator to record")?;
-        let mut child = Command::new("xcrun")
-            .args([
-                "simctl",
-                "io",
-                &udid,
-                "recordVideo",
-                "--codec=hevc",
-                "--mask=black",
-            ])
-            .arg("--force")
-            .arg(path)
+        use std::process::Stdio;
+        let udid = crate::mobile::current_sim().ok_or("no booted iOS Simulator to record")?;
+        let driver = crate::simulator::Driver::host();
+        let mut child = driver
+            .record(&udid, path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("xcrun simctl: {e}"))?;
+            .map_err(|e| format!("{}: {e}", driver.tool()))?;
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let (started, wait) = std::sync::mpsc::channel::<u64>();
         if let Some(err) = child.stderr.take() {
             let log = log.clone();
             std::thread::spawn(move || {
                 for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
-                    if line.contains("Recording started") {
+                    if driver.recording(&line) {
                         let _ = started.send(unix_ms());
                     }
                     if let Ok(mut log) = log.lock() {
@@ -2522,7 +2512,10 @@ impl VideoRecording {
             let _ = child.kill();
             let _ = child.wait();
             let said = log.lock().map_or_default(|l| l.join("\n"));
-            return Err(format!("simctl did not start recording {udid}:\n{said}"));
+            return Err(format!(
+                "{} did not start recording {udid}:\n{said}",
+                driver.tool()
+            ));
         };
         crate::ops::status(
             "Recording",
@@ -2534,7 +2527,7 @@ impl VideoRecording {
             path: path.to_path_buf(),
             target: target.name,
             device: udid,
-            recorder: "simctl",
+            recorder: driver.tool(),
             started_at,
             log,
         })

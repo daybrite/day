@@ -723,10 +723,7 @@ pub(crate) fn device_screenshot(
             // The simulator this run launched on, else the first booted one, pinned either way
             // so multiple booted sims don't make `simctl … booted` ambiguous. Without the first
             // arm a `--ios-simulator` run photographed whichever sim happened to boot first.
-            let udid = crate::ops::selected_ios_simulator()
-                .map(str::to_string)
-                .or_else(|| crate::mobile::booted_sims().into_iter().next())
-                .unwrap_or_else(|| "booted".into());
+            let udid = crate::mobile::current_sim().unwrap_or_else(|| "booted".into());
             #[cfg(target_os = "macos")]
             if let Some(launch) = launched_at {
                 return crate::ios_capture::capture(&udid, path, launch);
@@ -2070,12 +2067,10 @@ pub(crate) fn terminate(project: &Project, target: &Target) {
         // run's variants, so a wedged emulator here stops the run rather than the app.
         TargetKind::IosSim => {
             let _ = crate::ops::status_within(
-                Command::new("xcrun").args([
-                    "simctl",
-                    "terminate",
-                    "booted",
+                &mut crate::simulator::Driver::host().terminate(
+                    &crate::mobile::booted_for_driver(),
                     &project.manifest.resolve(target.name).id,
-                ]),
+                ),
                 DEVICE_CMD,
             );
         }
@@ -2140,11 +2135,7 @@ pub(crate) fn device_alive(target: &Target) -> bool {
             c.args(["shell", "echo", "ok"]);
             c
         }
-        TargetKind::IosSim => {
-            let mut c = Command::new("xcrun");
-            c.args(["simctl", "list", "devices", "booted"]);
-            c
-        }
+        TargetKind::IosSim => crate::simulator::Driver::host().list("booted", false),
         TargetKind::Desktop | TargetKind::Web => return true,
     };
     crate::ops::output_within(&mut probe, DEVICE_CMD).is_some_and(|o| o.status.success())

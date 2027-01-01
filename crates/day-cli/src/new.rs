@@ -394,7 +394,7 @@ pub fn describe() -> serde_json::Value {
                 "value": t.name,
                 "label": t.label,
                 "detail": format!("{} · {}", t.os, t.toolkit),
-                "buildable_here": t.host == "any" || t.host == targets::host_os(),
+                "buildable_here": t.builds_here(),
                 "experimental": t.experimental,
                 "deprecated": t.deprecated,
             })

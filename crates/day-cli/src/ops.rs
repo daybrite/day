@@ -749,6 +749,13 @@ pub fn build_for_device(
     let start = std::time::Instant::now();
     match target.kind {
         TargetKind::IosSim => {
+            if target.experimental_here() {
+                return Err(
+                    "a build for a physical iPhone or iPad is signed, which takes a macos host; \
+                     without --ios-device the app runs on a simulator here"
+                        .into(),
+                );
+            }
             crate::patch::verify_graph(project)?;
             let outcome = crate::mobile::build_ios_for(project, target, profile, start, true)?;
             Ok(outcome)
@@ -817,7 +824,17 @@ pub fn build(
         crate::mobile::sync_macos_usage_descriptions(project)?;
     }
     let host = crate::targets::host_os();
-    if target.host != "any" && target.host != host {
+    if target.experimental_here() {
+        // The simulator's toolchain is the only one an experimental host needs today; without it
+        // the error says what to install.
+        crate::simulator::Toolchain::require()?;
+        crate::progress::above(|| {
+            eprintln!(
+                "warning: building {} on {host} is experimental; check a release on {}",
+                target.name, target.host
+            );
+        });
+    } else if target.host != "any" && target.host != host {
         return Err(format!(
             "target {} builds on a {} host (this is {})",
             target.name, target.host, host

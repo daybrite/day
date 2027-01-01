@@ -121,6 +121,9 @@ fn derived_document(
         .into();
     }
     value["packages"][0]["path"] = format!("../../{platform}/DayPieces").into();
+    if cfg!(target_os = "linux") && platform == "ios" {
+        use_x86sim_paths(&mut value, root, &source);
+    }
     value["build-settings"]["DAY_PROJECT_ROOT"] = "$(PROJECT_DIR)/../../../..".into();
     value["targets"][0]["build-settings"]["INFOPLIST_FILE"] =
         format!("$(DAY_PROJECT_ROOT)/platform/{platform}/Runner/Info.plist").into();
@@ -172,6 +175,17 @@ fn derived_document(
         .into();
     ProjectDocument::parse(serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())
+}
+
+/// Spell the two references x86Sim's project converter reads differently from Xcode. It resolves
+/// a local package's relative path from its own cache folder, and takes a configuration's `file`
+/// as a path from the project where Xcode takes the file's navigator name.
+fn use_x86sim_paths(value: &mut serde_json::Value, root: &Path, source: &str) {
+    let package = root.join("build/day/ios/DayPieces");
+    value["packages"][0]["path"] = package.to_string_lossy().into_owned().into();
+    for config in value["configurations"].as_array_mut().into_iter().flatten() {
+        config["file"] = format!("{source}/DayApp.xcconfig").into();
+    }
 }
 
 fn configure_identity(root: &Path, platform: &str, value: &mut serde_json::Value) {
@@ -434,7 +448,22 @@ fn validate_host(project: &ycode_project::Project, platform: &str) -> Vec<String
         sandbox == Some(&BuildSetting::from("NO")),
         "Day callbacks require ENABLE_USER_SCRIPT_SANDBOXING = NO",
     );
-    check(project.packages.iter().any(|p| matches!(&p.location, ycode_project::SwiftPackageLocation::Local { path } if [format!("../../build/day/{platform}/DayPieces"), format!("../../{platform}/DayPieces")].contains(path))), "missing generated local DayPieces package reference");
+    let generated = format!("build/day/{platform}/DayPieces");
+    let names_day_pieces = |path: &str| {
+        path == format!("../../{generated}")
+            || path == format!("../../{platform}/DayPieces")
+            // The spelling `use_x86sim_paths` writes, which only a derived project may have.
+            || (cfg!(target_os = "linux")
+                && Path::new(path).is_absolute()
+                && Path::new(path).ends_with(&generated))
+    };
+    check(
+        project.packages.iter().any(|p| {
+            matches!(&p.location, ycode_project::SwiftPackageLocation::Local { path }
+                if names_day_pieces(path))
+        }),
+        "missing generated local DayPieces package reference",
+    );
     check(
         target
             .package_product_members
@@ -773,6 +802,24 @@ mod tests {
             assert!(!persistent.exists());
             std::fs::remove_file(pbx).unwrap();
             assert!(ensure(&project, platform).is_err());
+        }
+    }
+
+    /// The rest of the document is the same on every host, so the test applies the Linux spelling
+    /// to a document derived wherever it runs.
+    #[test]
+    fn the_x86sim_spelling_names_the_package_and_configurations_by_path() {
+        let fixture = Fixture::new();
+        let project = fixture.project();
+        let doc = derived_document(&project, "ios").unwrap();
+        let mut value = doc.value().clone();
+        use_x86sim_paths(&mut value, &project.root, "../../../../platform/ios");
+        let package = project.root.join("build/day/ios/DayPieces");
+        assert_eq!(value["packages"][0]["path"], *package.to_string_lossy());
+        let configs = value["configurations"].as_array().unwrap();
+        assert_eq!(configs.len(), 2);
+        for config in configs {
+            assert_eq!(config["file"], "../../../../platform/ios/DayApp.xcconfig");
         }
     }
 

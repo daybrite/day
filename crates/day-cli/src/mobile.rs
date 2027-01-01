@@ -16,6 +16,7 @@ use crate::meta::{Project, find_project};
 use crate::ops::{
     BuildOutcome, INSTALL_TIMEOUT, LAUNCH_TIMEOUT, LaunchSpec, LogStream, emit_log, status,
 };
+use crate::simulator::{Driver, Toolchain};
 use crate::targets::Target;
 
 /// The name the app's Rust staticlib is staged under, inside `$(BUILT_PRODUCTS_DIR)/day`.
@@ -205,7 +206,7 @@ pub(crate) fn cargo_apple_staticlibs(
         // host compiles of proc-macro build scripts), and Xcode's PATH resolves `cc` to the raw
         // toolchain clang, which, unlike the /usr/bin/cc xcrun shim, does not auto-select an
         // SDK (ld: library 'System' not found). Reset both; rustc finds per-target SDKs via
-        // xcrun.
+        // xcrun, and `x86sim_env` below stands in for that on Linux.
         for var in [
             "SDKROOT",
             "LIBRARY_PATH",
@@ -235,15 +236,12 @@ pub(crate) fn cargo_apple_staticlibs(
             cmd.env(var, floor);
         }
         let home = std::env::var("HOME").unwrap_or_default();
+        let mut tool_dirs = std::env::var_os("DAY_BUILD_TOOL_PATH");
+        if Driver::host() == Driver::X86Sim {
+            tool_dirs = Some(x86sim_env(&mut cmd, triple, tool_dirs)?);
+        }
         cmd.current_dir(&project.root)
-            .env(
-                "PATH",
-                apple_build_path(
-                    &bin,
-                    &home,
-                    std::env::var_os("DAY_BUILD_TOOL_PATH").as_deref(),
-                ),
-            )
+            .env("PATH", apple_build_path(&bin, &home, tool_dirs.as_deref()))
             .env("CARGO_TARGET_DIR", &target_dir);
         crate::ops::apply_app_identity(&mut cmd, project, target_dir_name);
         // The DayPieces package staged before this build carries every bridged crate's Swift arm,
@@ -282,6 +280,32 @@ pub(crate) fn cargo_apple_staticlibs(
         );
     }
     Ok(arch_libs)
+}
+
+/// Point one cargo run at x86Sim's toolchain, for an iOS triple on Linux, and return the tool
+/// directories for its `PATH`: `extra`, then the toolchain's. A variable the caller has set
+/// is left alone, as `cc` and cargo would read it.
+fn x86sim_env(
+    cmd: &mut Command,
+    triple: &str,
+    extra: Option<std::ffi::OsString>,
+) -> Result<std::ffi::OsString, String> {
+    let tools = Toolchain::require()?;
+    let sdk = tools
+        .sdk(triple)
+        .ok_or("x86Sim has no iOS SDK yet: `x86sim dev setup sdk --xip Xcode.xip`")?;
+    for (key, value) in tools.cargo_env(triple, &sdk) {
+        if std::env::var_os(&key).is_none() {
+            cmd.env(key, value);
+        }
+    }
+    // `cc` rebuilds when these change, and only the script phase of the two runs has them.
+    cmd.env_remove("DEVELOPER_DIR").env_remove("TOOLCHAINS");
+    let extra = extra.unwrap_or_default();
+    std::env::join_paths(
+        std::env::split_paths(&extra).chain(tools.path().map(std::path::Path::to_path_buf)),
+    )
+    .map_err(|e| e.to_string())
 }
 
 pub fn xcode_backend_build() -> Result<(), CliError> {
@@ -1385,6 +1409,9 @@ pub(crate) fn ios_wants_push(project: &Project) -> Result<bool, String> {
 /// invocation downstream must pass it: a command-line setting reaches the app and the SwiftPM
 /// package targets, which is the only way to raise both without editing the scaffold.
 pub(crate) fn prepare_ios(project: &Project) -> Result<Option<String>, String> {
+    // `day pack` of a fresh copy comes here first. Xcode waits for the script phase that also does
+    // this; x86Sim's asset compiler reads the catalog while it plans the build.
+    crate::icon::ensure(project, &["ios-uikit"])?;
     // Refresh the Day.toml-derived settings before building the native host.
     crate::xcconfig::write_generated(project, "ios")?;
     // The resource caches the DayPieces catalog is generated from (docs/vectors.md): the glyph
@@ -1487,13 +1514,13 @@ pub fn build_ios_for(
     let has_extensions =
         !crate::extensions::resolve(project, crate::extensions::Os::Ios)?.is_empty();
     let xcodebuild = || {
-        let mut cmd = Command::new("xcodebuild");
+        let (mut cmd, runner) = crate::simulator::xcodebuild_runner()?;
         crate::ops::apply_determinism(&mut cmd);
         crate::ops::apply_xcode_hygiene(&mut cmd);
         cmd.current_dir(project.root.join("platform/ios"))
             .arg("-project")
             .arg(&xcodeproj)
-            .args(["-target", "Runner"])
+            .args(runner)
             .args([
                 "-configuration",
                 configuration,
@@ -1854,10 +1881,7 @@ fn simulator_needs_install(udid: &str, artifact: &Path) -> bool {
 /// UDIDs of every currently-booted iOS simulator (`simctl list devices booted`). All simulators on
 /// a given host share the host arch, so the one `aarch64-apple-ios-sim` build runs on each.
 pub(crate) fn booted_sims() -> Vec<String> {
-    let out = match Command::new("xcrun")
-        .args(["simctl", "list", "devices", "booted"])
-        .output()
-    {
+    let out = match Driver::host().list("booted", false).output() {
         Ok(o) if o.status.success() => o,
         _ => return Vec::new(),
     };
@@ -1872,6 +1896,22 @@ pub(crate) fn booted_sims() -> Vec<String> {
                 .map(str::to_string)
         })
         .collect()
+}
+
+/// The booted simulator a call means when no launch named one.
+pub(crate) fn current_sim() -> Option<String> {
+    crate::ops::selected_ios_simulator()
+        .map(str::to_string)
+        .or_else(|| booted_sims().into_iter().next())
+}
+
+/// [`current_sim`] as a device argument. simctl has its own word for the booted simulator and
+/// resolves it itself; x86Sim needs the device.
+pub(crate) fn booted_for_driver() -> String {
+    match Driver::host() {
+        Driver::Simctl => "booted".into(),
+        Driver::X86Sim => current_sim().unwrap_or_else(|| "booted".into()),
+    }
 }
 
 /// How long one `simctl io … screenshot` may take. It answers in under a second; a simulator
@@ -1898,13 +1938,10 @@ fn simulator_capture_output(
 /// `(primary)`, which is the cover display, the one a closed device shows. A simulator boots
 /// closed and nothing scriptable opens it, so that is the display a headless run uses.
 pub(crate) fn simulator_screenshot(udid: &str, path: &Path) -> Result<(), String> {
+    let driver = Driver::host();
+    driver.settle(udid, path);
     let capture = |display: Option<&str>| -> Result<(), String> {
-        let mut cmd = Command::new("xcrun");
-        cmd.args(["simctl", "io", udid, "screenshot", "--type=png"]);
-        if let Some(display) = display {
-            cmd.arg(format!("--display={display}"));
-        }
-        cmd.arg(path);
+        let mut cmd = driver.screenshot(udid, display, path);
         let out = simulator_capture_output(&mut cmd, SIM_CAPTURE_LIMIT)?;
         if out.status.success() {
             return Ok(());
@@ -1922,7 +1959,7 @@ pub(crate) fn simulator_screenshot(udid: &str, path: &Path) -> Result<(), String
     // what someone reading the log needs.
     again.map_err(|why| {
         let said: Vec<&str> = why.split_whitespace().collect();
-        format!("simctl screenshot failed: {}", said.join(" "))
+        format!("{} screenshot failed: {}", driver.tool(), said.join(" "))
     })
 }
 
@@ -1947,8 +1984,8 @@ fn select_sim(booted: &[String], want: &str) -> Result<Vec<String>, String> {
         return Ok(vec![want.to_string()]);
     }
     // Not a booted UDID; try it as a device name, which is what a human passes.
-    let listing = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "booted"])
+    let listing = Driver::host()
+        .list("booted", false)
         .output()
         .map_err(|e| format!("simctl list: {e}"))?;
     let named: Vec<String> = String::from_utf8_lossy(&listing.stdout)
@@ -1968,7 +2005,8 @@ fn select_sim(booted: &[String], want: &str) -> Result<Vec<String>, String> {
     if named.is_empty() {
         return Err(format!(
             "{want:?} is not a booted iOS simulator (booted: {}). Boot it first: \
-             `xcrun simctl boot {want:?}`; a physical iPhone or iPad takes --ios-device",
+             `day devices boot -t ios-uikit --device {want:?}`; a physical iPhone or iPad takes \
+             --ios-device",
             if booted.is_empty() {
                 "none".to_string()
             } else {
@@ -1982,6 +2020,9 @@ fn select_sim(booted: &[String], want: &str) -> Result<Vec<String>, String> {
 /// Physical iOS devices, from `devicectl`. A real device's UDID is 25 characters; simulators
 /// report a 36-character GUID through the same list, which is the trap this filter exists for.
 pub(crate) fn physical_ios_devices() -> Vec<(String, String)> {
+    if Driver::host() == Driver::X86Sim {
+        return Vec::new();
+    }
     let tmp = std::env::temp_dir().join("day-devicectl-devices.json");
     let ok = Command::new("xcrun")
         .args(["devicectl", "list", "devices", "--json-output"])
@@ -2224,12 +2265,13 @@ pub fn launch_ios(
         return launch_ios_device(project, outcome, spec);
     }
     let bundle_id = apple_app_id(project, outcome.target);
+    let driver = Driver::host();
     let sims = booted_sims();
     if sims.is_empty() {
         return Err(
-            "no booted iOS simulator (`day devices boot -t ios-uikit <id>`, or \
-                    `xcrun simctl boot <device>`); physical devices need code signing and \
-                    aren't supported here"
+            "no booted iOS simulator: `day devices list -t ios-uikit` names them, and \
+             `day devices boot -t ios-uikit <id> --wait` starts one; a physical iPhone or iPad \
+             takes --ios-device"
                 .into(),
         );
     }
@@ -2262,10 +2304,8 @@ pub fn launch_ios(
         // app reads what it last wrote.
         if simulator_needs_install(udid, &outcome.artifact) {
             run_logged_within(
-                Command::new("xcrun")
-                    .args(["simctl", "install", udid])
-                    .arg(&outcome.artifact),
-                &format!("simctl install ({udid})"),
+                &mut driver.install(udid, &outcome.artifact),
+                &format!("{} install ({udid})", driver.tool()),
                 INSTALL_TIMEOUT,
             )?;
         } else {
@@ -2286,23 +2326,13 @@ pub fn launch_ios(
                 &format!("{} ({service}) to {bundle_id} on simulator {udid}", g.name),
             );
             run_quiet(
-                Command::new("xcrun")
-                    .args(["simctl", "privacy", udid, "grant", service, &bundle_id]),
-                &format!("simctl privacy grant {service} ({udid})"),
+                &mut driver.grant(udid, service, &bundle_id),
+                &format!("{} privacy grant {service} ({udid})", driver.tool()),
                 LAUNCH_TIMEOUT,
             )?;
         }
-        let _ = Command::new("xcrun")
-            .args(["simctl", "terminate", udid, &bundle_id])
-            .status();
-        let mut cmd = Command::new("xcrun");
-        cmd.args(["simctl", "launch"]);
-        if spec.attached {
-            // `--console` (not `--console-pty`) keeps the app's stdout and stderr on
-            // simctl's separate fds, so we can color them apart.
-            cmd.arg("--console");
-        }
-        cmd.args([udid.as_str(), &bundle_id]);
+        let _ = driver.terminate(udid, &bundle_id).status();
+        let mut cmd = driver.launch(udid, &bundle_id, spec.attached);
         for (k, v) in &spec.envs {
             cmd.env(format!("SIMCTL_CHILD_{k}"), v);
         }
@@ -2316,8 +2346,21 @@ pub fn launch_ios(
         if spec.attached {
             cmd.stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
-            let mut child = cmd.spawn().map_err(|e| format!("simctl launch: {e}"))?;
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("{} launch: {e}", driver.tool()))?;
             crate::signals::register_child(child.id());
+            if driver == Driver::X86Sim {
+                // Ending x86Sim's console leaves the app running, so Ctrl-C has to stop the app
+                // itself, as on a phone.
+                let stop = driver.terminate(udid, &bundle_id);
+                crate::signals::register_remote_stop(
+                    std::iter::once(stop.get_program())
+                        .chain(stop.get_args())
+                        .map(|arg| arg.to_string_lossy().into_owned())
+                        .collect(),
+                );
+            }
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
             // Multi-sim runs tag each stream with the UDID so the interleaved logs read apart.
@@ -2342,7 +2385,11 @@ pub fn launch_ios(
                 code
             }));
         } else {
-            run_logged_within(&mut cmd, &format!("simctl launch ({udid})"), LAUNCH_TIMEOUT)?;
+            run_logged_within(
+                &mut cmd,
+                &format!("{} launch ({udid})", driver.tool()),
+                LAUNCH_TIMEOUT,
+            )?;
         }
     }
     Ok(std::thread::spawn(move || {

@@ -831,6 +831,10 @@
     "check_box": {
       "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/check_box/materialsymbolsoutlined/check_box_24px.svg",
       "sha256": "9c599b30ed93d5c24cbedae05f9d359290043ed92f7b20e41acbd7424b5127cb"
+    },
+    "mobile_code": {
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/mobile_code/materialsymbolsoutlined/mobile_code_24px.svg",
+      "sha256": "4e0a25a23706eb7470e0056a942f5b4dd6cc13b7430058721d96fa9773f96f85"
     }
   }
 }

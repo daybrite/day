@@ -92,6 +92,7 @@ Rust static library, so Xcode, `day launch`, and CI all build the same way. Day-
 development targets the Simulator; App Store `.ipa` export exists in `day pack` and needs your
 Apple credentials. Without `signing.ios` configuration, the output is an unsigned device archive
 with an `-unsigned.ipa` filename. Physical-device debugging gets less use than the Simulator.
+Building and testing on Linux is [experimental](/docs/how-to/guide-ios-linux) and outside this tier.
 
 ### [Android](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material") ([`android-material`](https://daybrite.dev/docs/reference/platforms/android-material "toolkit:android-material")) — [full page](/docs/reference/platforms/android-material)
 [Tier 1 · Supported](/docs/reference/platforms#support-tiers)

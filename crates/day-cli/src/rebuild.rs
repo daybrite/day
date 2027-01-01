@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::ops::status;
+use crate::simulator::{Driver, Toolchain};
 
 /// What a rebuild concluded, per tier.
 #[derive(Debug, PartialEq, Eq)]
@@ -463,7 +464,7 @@ fn preflight(target_name: &str) -> Result<&'static crate::targets::Target, Strin
     let target = crate::targets::find(target_name)
         .ok_or_else(|| format!("unknown target {target_name:?} — this day-cli may be too old"))?;
     let host = crate::targets::host_os();
-    if target.host != "any" && target.host != host {
+    if target.host != "any" && target.host != host && !target.experimental_here() {
         return Err(format!(
             "{} can only be rebuilt on a {} host; this is {}.\n  \
              Nothing about the environment can be adjusted to change that — rebuild on {} instead.",
@@ -472,6 +473,10 @@ fn preflight(target_name: &str) -> Result<&'static crate::targets::Target, Strin
     }
     // A present host OS is not enough: the platform toolchain has to exist too.
     let missing: Option<(&str, &str)> = match target.toolkit {
+        "uikit" if target.experimental_here() => {
+            Toolchain::require()?;
+            None
+        }
         "appkit" | "uikit" if which("xcodebuild").is_none() => Some((
             "Xcode",
             "install Xcode from https://developer.apple.com/download/all/?q=Xcode, then run \
@@ -966,6 +971,35 @@ fn find_project_dir(
 
 const LC_UUID: u32 = 0x1B;
 
+/// Mark every entry of a Mach-O's indirect symbol table as a local symbol, in place. The table
+/// tells a debugger which symbol a pointer or a stub is for, and nothing reads it to run the
+/// program. LLVM's tools leave one arbitrary index in the entries of local symbols, a different
+/// one in each build. Only the little-endian 64-bit form, the one Linux builds.
+fn clear_indirect_symbols(buf: &mut [u8]) {
+    const LC_DYSYMTAB: usize = 0xB;
+    const INDIRECT_SYMBOL_LOCAL: [u8; 4] = 0x8000_0000_u32.to_le_bytes();
+    let u32_at = |b: &[u8], at: usize| -> Option<usize> {
+        let word = b.get(at..at + 4)?.try_into().ok()?;
+        usize::try_from(u32::from_le_bytes(word)).ok()
+    };
+    if u32_at(buf, 0) != Some(0xFEED_FACF) {
+        return;
+    }
+    let mut command = 32;
+    for _ in 0..u32_at(buf, 16).unwrap_or(0) {
+        let (Some(kind), Some(size)) = (u32_at(buf, command), u32_at(buf, command + 4)) else {
+            return;
+        };
+        if kind == LC_DYSYMTAB
+            && let (Some(at), Some(count)) = (u32_at(buf, command + 56), u32_at(buf, command + 60))
+            && let Some(table) = buf.get_mut(at..at + 4 * count)
+        {
+            table.as_chunks_mut().0.fill(INDIRECT_SYMBOL_LOCAL);
+        }
+        command += size;
+    }
+}
+
 /// Zero the `LC_UUID` load command in a Mach-O, in place, for thin and fat binaries.
 ///
 /// Apple's linker derives the UUID from its inputs including object-file paths, so the same
@@ -1114,6 +1148,11 @@ fn normalize(path: &Path) -> Result<(), String> {
     if !looks_macho(&head) {
         return Ok(());
     }
+    if Driver::host() == Driver::X86Sim
+        && let Some(tools) = Toolchain::find()
+    {
+        return normalize_with_llvm(path, head, &tools);
+    }
     // The ad-hoc signature covers the UUID, so it has to go first or it will not match either.
     //
     // Its result is checked for the same reason `strip`'s is below: the signature hashes the very
@@ -1177,6 +1216,31 @@ fn normalize(path: &Path) -> Result<(), String> {
         std::fs::write(path, &buf).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// [`normalize`] for a Mach-O on Linux, where LLVM's `objcopy` stands in for `codesign` and
+/// `strip`. It takes the debug map off and then signs the file again, ad hoc and the same way
+/// each time, so the UUID is cleared first to stay out of that signature's hashes.
+fn normalize_with_llvm(path: &Path, mut buf: Vec<u8>, tools: &Toolchain) -> Result<(), String> {
+    zero_macho_uuid(&mut buf);
+    clear_indirect_symbols(&mut buf);
+    std::fs::write(path, &buf).map_err(|e| format!("{}: {e}", path.display()))?;
+    let out = tools
+        .llvm("objcopy")
+        .arg("--strip-debug")
+        .arg(path)
+        .output()
+        .map_err(|e| format!("running `llvm-objcopy` on {}: {e}", path.display()))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "`llvm-objcopy --strip-debug {}` failed ({}), so the debug map could not be removed and \
+         the comparison would report a difference that is not in the code: {}",
+        path.display(),
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
 }
 
 /// Unpack a container so its members can be compared. `false` when the format cannot be opened here.
@@ -2340,6 +2404,35 @@ image-type      : UDIF read-only [write once]
                 .unwrap()
                 .dirty
         );
+    }
+
+    #[test]
+    fn clearing_the_indirect_symbols_touches_that_table_only() {
+        // A 64-bit Mach-O with one LC_DYSYMTAB whose table of two entries is its last 8 bytes.
+        let mut buf = vec![0xAB_u8; 128];
+        for (at, word) in [
+            (0, 0xFEED_FACF_u32),
+            (16, 1),   // ncmds
+            (32, 0xB), // LC_DYSYMTAB
+            (36, 80),  // cmdsize
+            (88, 120), // indirectsymoff
+            (92, 2),   // nindirectsyms
+        ] {
+            buf[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let before = buf.clone();
+        clear_indirect_symbols(&mut buf);
+        assert_eq!(buf[..120], before[..120]);
+        assert_eq!(buf[120..], [0, 0, 0, 0x80, 0, 0, 0, 0x80]);
+
+        // A table that would run past the end is left alone, and so is anything else.
+        let mut cut = before.clone();
+        cut.truncate(124);
+        clear_indirect_symbols(&mut cut);
+        assert_eq!(cut, before[..124]);
+        let mut other = b"not a Mach-O".to_vec();
+        clear_indirect_symbols(&mut other);
+        assert_eq!(other, b"not a Mach-O");
     }
 
     /// The Rust port must agree with the retired scripts/ci/macho-normalize.py (last present at

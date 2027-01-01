@@ -51,6 +51,16 @@ With `signing.ios` configured you get a signed App Store export; without it you 
 device build (`<stem>-ios-uikit-unsigned.ipa`) for sideloading or your own signing. See
 [packaging](/docs/how-to/packaging).
 
+## Building on Linux (experimental)
+
+> [!WARNING] Experimental
+> iOS builds on Linux can change or stop working with a new release of Day, x86Sim, or Xcode. Build
+> and test every release on a Mac.
+
+`day build`, `day launch`, and `day test` can also run on x86-64 Linux, where
+[x86Sim](https://github.com/x86sim/x86sim) runs the simulator and stands in for Xcode. Signing and
+physical devices need a Mac. [iOS on Linux](/docs/how-to/guide-ios-linux) has the setup steps.
+
 ## Caveats
 
 - Development is Simulator-first. Device debugging works but gets far less use than the
